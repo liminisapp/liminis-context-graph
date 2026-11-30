@@ -13,7 +13,7 @@
 //! * registry ↔ core table: every registry tool's properties equal `lcg_core::methods`' `params`
 //!   for that method (core uses that list for unknown-param detection, and cannot see the
 //!   registry), so the two cannot drift apart;
-//! * table ↔ handlers: `lcg-core`'s `tests/method_table.rs` scans each handler body's literal
+//! * table ↔ handlers: `lcg-core`'s `tests/it/method_table.rs` scans each handler body's literal
 //!   param reads against the table.
 //!
 //! The schemas are *open* (no `additionalProperties: false`): the run-time contract for a stray key
@@ -348,7 +348,7 @@ mod tests {
     }
 
     /// The audited *ignored* params are not declared, so a client reading the schema sees at once
-    /// that lcg has no such param (and lcg reports them at run time: tests/unknown_params.rs).
+    /// that lcg has no such param (and lcg reports them at run time: tests/it/unknown_params.rs).
     #[test]
     fn audited_ignored_params_are_not_declared() {
         for (method, bad) in [

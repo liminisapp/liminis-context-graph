@@ -124,7 +124,7 @@ async fn dispatch(id: i64, method: &str, params: Value, state: Arc<AppState>) ->
 // `real_corpus_e2e.rs` rebuild (no HNSW/FTS index build here, just replay + a plain node/edge
 // dump), but still slow enough to exclude from the default `cargo test` run, matching every
 // other real-corpus-fixture test in this crate. Run explicitly:
-//   cargo test -p lcg-core --test wal_vector_stripping -- --ignored --nocapture
+//   cargo test -p lcg-core --test it -- wal_vector_stripping:: --ignored --nocapture
 #[tokio::test]
 #[ignore]
 async fn fresh_wal_dump_has_no_vector_params_and_is_dramatically_smaller() {

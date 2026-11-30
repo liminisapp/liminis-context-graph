@@ -1,5 +1,5 @@
-//! Helpers shared by integration tests (each test file is its own crate; `mod common;` pulls
-//! this in). Not every file uses every helper.
+//! Helpers shared by the consolidated `it` integration-test binary (declared once in `it/main.rs`;
+//! modules use `use crate::common;`). Not every module uses every helper.
 #![allow(dead_code)]
 
 /// The method names `handlers::handle()` dispatches, read from its `match req.method.as_str()`

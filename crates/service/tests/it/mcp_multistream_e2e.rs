@@ -32,7 +32,7 @@
 //! from-scratch replay, produced an unrecoverable hang in the spawned process during development
 //! of this issue. So the two raw-manipulation phases run only after phase 9, the last point at
 //! which no further live write to A ever occurs — matching the safety invariant
-//! `crates/core/tests/wal_generation_reset.rs` already relies on for the same kind of raw
+//! `crates/core/tests/it/wal_generation_reset.rs` already relies on for the same kind of raw
 //! manipulation one layer down:
 //!
 //! - **Cross-group merge** (#368/#371, ADR-0371) — inserted between the original phase 4 and

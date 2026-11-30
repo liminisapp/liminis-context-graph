@@ -603,7 +603,7 @@ fn cap_boundary_is_inclusive_and_measured_in_bytes() {
 // ── #862 measurement: cost of a document at the default 2 MiB cap ───────────
 //
 // `#[ignore]`d: run on demand to record numbers for ADR-0862, e.g.
-//   cargo test -p lcg-core --test document_mode --no-run
+//   cargo test -p lcg-core --test it --no-run
 //   /usr/bin/time -l <test-binary> --ignored --nocapture --test-threads=1 measure_
 // Mock providers only (`ScriptExtractor`, `MockEmbedder`), so the cost shown is the server's own:
 // chunker, diff, per-episode writes and the WAL.

@@ -1,7 +1,7 @@
 //! Shared `knowledge_lint` scale fixture (issue #755): `n` episodes, each primary with its own
 //! `doc_id`, producing one fact between two entities and mentioning both; every tenth is a derived
 //! page restating the previous episode's fact. Used by `benches/lint.rs` and the `#[ignore]`d
-//! scaling probe in `tests/knowledge_lint.rs`.
+//! scaling probe in `tests/it/knowledge_lint.rs`.
 
 use lcg_core::{Db, EntityRow, EpisodicRow, MentionsEdge, RelatesToEdge};
 use std::sync::Arc;

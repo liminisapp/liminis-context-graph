@@ -417,7 +417,7 @@ async fn reachable_while_db_is_degraded() {
 // #[ignore]: replays the full #217 capture fixture twice (once original, once stripped) — slow
 // enough to exclude from the default `cargo test` run, matching every other real-corpus-fixture
 // test in this crate. Run explicitly:
-//   cargo test -p lcg-core --test wal_strip_embeddings -- --ignored --nocapture
+//   cargo test -p lcg-core --test it -- wal_strip_embeddings:: --ignored --nocapture
 
 fn real_corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/real_corpus_wal")

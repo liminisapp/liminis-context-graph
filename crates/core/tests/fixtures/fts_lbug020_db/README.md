@@ -2,7 +2,7 @@
 
 A notebook written by the **published v0.15.0** `liminis-context-graph` (lbug 0.20.0, storage
 version 47) with non-ASCII terms in all three FTS-indexed tables. Used by
-`crates/core/tests/fts_lbug020_migration.rs` for issue #649 (the #646 regression: an FTS index
+`crates/core/tests/it/fts_lbug020_migration.rs` for issue #649 (the #646 regression: an FTS index
 built by lbug 0.20 cannot be maintained or searched by lbug 0.21 for non-ASCII terms).
 
 ## Contents of `t.db.tar.gz`
