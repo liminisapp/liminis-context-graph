@@ -8590,13 +8590,13 @@ async fn test_reprocess_entities_dry_run_failed_middle_batch_keeps_other_batches
     let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[1])), &workspace);
 
     let v = dispatch_val(
-        936_01,
+        9360001,
         "knowledge_reprocess_entity_types",
         json!({"scope": "off_ontology", "dry_run": true}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_01);
+    assert_ok_resp(&v, 9360001);
     let r = &v["result"];
     assert_eq!(r["failed_batches"], 1, "{v}");
     assert_eq!(r["failed_count"], 50, "{v}");
@@ -8615,13 +8615,13 @@ async fn test_reprocess_entities_real_run_applies_successful_batches_when_last_b
     let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[2])), &workspace);
 
     let v = dispatch_val(
-        936_02,
+        9360002,
         "knowledge_reprocess_entity_types",
         json!({"scope": "off_ontology"}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_02);
+    assert_ok_resp(&v, 9360002);
     let r = &v["result"];
     assert_eq!(r["success"], true, "{v}");
     assert_eq!(r["failed_batches"], 1, "{v}");
@@ -8647,13 +8647,13 @@ async fn test_reprocess_entities_all_batches_failed_is_failure() {
     );
 
     let v = dispatch_val(
-        936_03,
+        9360003,
         "knowledge_reprocess_entity_types",
         json!({"scope": "off_ontology", "dry_run": true}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_03);
+    assert_ok_resp(&v, 9360003);
     let r = &v["result"];
     assert_eq!(r["success"], false, "{v}");
     assert!(r["error"].as_str().unwrap().contains("all 3"), "{v}");
@@ -8670,13 +8670,13 @@ async fn test_reprocess_entities_no_failures_reports_zero_failed() {
     let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[])), &workspace);
 
     let v = dispatch_val(
-        936_04,
+        9360004,
         "knowledge_reprocess_entity_types",
         json!({"scope": "off_ontology", "dry_run": true}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_04);
+    assert_ok_resp(&v, 9360004);
     let r = &v["result"];
     assert_eq!(r["failed_batches"], 0, "{v}");
     assert_eq!(r["failed_count"], 0, "{v}");
@@ -8691,7 +8691,7 @@ async fn test_reprocess_entities_empty_scope_carries_zero_failure_fields() {
     let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[])), &workspace);
 
     let dry = dispatch_val(
-        936_05,
+        9360005,
         "knowledge_reprocess_entity_types",
         json!({"scope": "off_ontology", "dry_run": true}),
         Arc::clone(&state),
@@ -8700,7 +8700,7 @@ async fn test_reprocess_entities_empty_scope_carries_zero_failure_fields() {
     assert_eq!(dry["result"]["failed_count"], 0, "{dry}");
     assert_eq!(dry["result"]["failed_batches"], 0, "{dry}");
     let real = dispatch_val(
-        936_06,
+        9360006,
         "knowledge_reprocess_entity_types",
         json!({"scope": "off_ontology"}),
         state,
@@ -8721,13 +8721,13 @@ async fn test_reprocess_entities_many_batch_dry_run_finishes_despite_failed_batc
     let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[3])), &workspace);
 
     let v = dispatch_val(
-        936_07,
+        9360007,
         "knowledge_reprocess_entity_types",
         json!({"scope": "off_ontology", "dry_run": true}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_07);
+    assert_ok_resp(&v, 9360007);
     let r = &v["result"];
     assert_eq!(r["failed_batches"], 1, "{v}");
     assert_eq!(r["failed_count"], 50, "{v}");
@@ -8799,13 +8799,13 @@ async fn test_reprocess_relations_real_run_failed_batch_left_unchanged_not_uncla
         truncation_relation_state(&db, Arc::new(TruncatingClassifier::new(&[1])), &workspace);
 
     let v = dispatch_val(
-        936_08,
+        9360008,
         "knowledge_reprocess_relation_types",
         json!({"group_id": "liminis", "scope": "untyped"}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_08);
+    assert_ok_resp(&v, 9360008);
     let r = &v["result"];
     assert_eq!(r["success"], true, "{v}");
     assert_eq!(r["failed_batches"], 1, "{v}");
@@ -8840,13 +8840,13 @@ async fn test_reprocess_relations_dry_run_last_batch_failure() {
         truncation_relation_state(&db, Arc::new(TruncatingClassifier::new(&[2])), &workspace);
 
     let v = dispatch_val(
-        936_09,
+        9360009,
         "knowledge_reprocess_relation_types",
         json!({"group_id": "liminis", "scope": "untyped", "dry_run": true}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_09);
+    assert_ok_resp(&v, 9360009);
     let r = &v["result"];
     assert_eq!(r["failed_batches"], 1, "{v}");
     assert_eq!(r["failed_count"], 20, "{v}");
@@ -8868,13 +8868,13 @@ async fn test_reprocess_relations_all_failed_and_no_failure_shapes() {
         &workspace,
     );
     let v = dispatch_val(
-        936_10,
+        9360010,
         "knowledge_reprocess_relation_types",
         json!({"group_id": "liminis", "scope": "untyped"}),
         state,
     )
     .await;
-    assert_ok_resp(&v, 936_10);
+    assert_ok_resp(&v, 9360010);
     assert_eq!(v["result"]["success"], false, "{v}");
     assert_eq!(v["result"]["failed_batches"], 3, "{v}");
     assert_eq!(v["result"]["failed_count"], 120, "{v}");
@@ -8884,7 +8884,7 @@ async fn test_reprocess_relations_all_failed_and_no_failure_shapes() {
     let state =
         truncation_relation_state(&db, Arc::new(TruncatingClassifier::new(&[])), &workspace);
     let v = dispatch_val(
-        936_11,
+        9360011,
         "knowledge_reprocess_relation_types",
         json!({"group_id": "liminis", "scope": "untyped", "dry_run": true}),
         state,
