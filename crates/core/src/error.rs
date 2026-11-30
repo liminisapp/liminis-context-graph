@@ -21,6 +21,13 @@ pub enum Error {
     #[error("task join error: {0}")]
     Join(String),
 
+    /// A classification response (`classify_entities` / `classify_relations`) was cut off by the
+    /// output-token limit even after the one larger-limit retry (issue #936, ADR-0936).
+    /// `max_tokens` is the last limit tried. Distinct from `Error::Ipc` so `LlmRouter` can tell a
+    /// batch-level property from a provider outage and skip the permanent fallback latch.
+    #[error("classification response truncated at max_tokens={max_tokens}")]
+    ClassifyTruncated { max_tokens: u32 },
+
     #[error("WAL I/O error: {0}")]
     WalIo(#[from] std::io::Error),
 

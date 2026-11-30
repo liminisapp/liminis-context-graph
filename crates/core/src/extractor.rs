@@ -16,8 +16,8 @@ use crate::{
     prompts,
     telemetry::{cost_for_usage, now_ms, TelemetryEvent, TelemetrySink},
     token_budget::{
-        compute_initial_max_tokens, next_retry_max_tokens, resolve_max_tokens_ceiling,
-        ExtractionCallType,
+        classify_max_tokens, compute_initial_max_tokens, next_retry_max_tokens,
+        resolve_max_tokens_ceiling, ExtractionCallType,
     },
     types::{
         ExtractedEdge, ExtractedEntity, ExtractionOutcome, ExtractionResult, RequiredFieldsPresent,
@@ -817,9 +817,11 @@ impl AnthropicExtractor {
             .map(|(name, summary)| json!({"name": name, "summary": summary}))
             .collect();
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let initial_max_tokens = classify_max_tokens(entities.len(), 512);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 512,
+            "max_tokens": initial_max_tokens,
             "system": system_value,
             "messages": [
                 {
@@ -835,6 +837,7 @@ impl AnthropicExtractor {
         self.shape_body(&mut body);
 
         let mut attempt = 0u32;
+        let mut truncation_retried = false;
         loop {
             let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
             let status = http_resp.status();
@@ -852,7 +855,28 @@ impl AnthropicExtractor {
                 .json()
                 .await
                 .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
+            self.emit_token_usage_for("classify", &resp);
+
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if resp["stop_reason"].as_str() == Some("max_tokens") {
+                let current = body["max_tokens"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(initial_max_tokens);
+                match classify_retry_limit(current, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        body["max_tokens"] = json!(next);
+                        continue;
+                    }
+                    None => {
+                        return Err(Error::ClassifyTruncated {
+                            max_tokens: current,
+                        })
+                    }
+                }
+            }
 
             let content = resp["content"]
                 .as_array()
@@ -968,9 +992,11 @@ impl AnthropicExtractor {
             .map(|(fact, current_type)| json!({"fact": fact, "current_type": current_type}))
             .collect();
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let initial_max_tokens = classify_max_tokens(edges.len(), 1024);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 1024,
+            "max_tokens": initial_max_tokens,
             "system": system_value,
             "messages": [
                 {
@@ -986,6 +1012,7 @@ impl AnthropicExtractor {
         self.shape_body(&mut body);
 
         let mut attempt = 0u32;
+        let mut truncation_retried = false;
         loop {
             let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
             let status = http_resp.status();
@@ -1003,7 +1030,28 @@ impl AnthropicExtractor {
                 .json()
                 .await
                 .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
+            self.emit_token_usage_for("classify", &resp);
+
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if resp["stop_reason"].as_str() == Some("max_tokens") {
+                let current = body["max_tokens"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(initial_max_tokens);
+                match classify_retry_limit(current, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        body["max_tokens"] = json!(next);
+                        continue;
+                    }
+                    None => {
+                        return Err(Error::ClassifyTruncated {
+                            max_tokens: current,
+                        })
+                    }
+                }
+            }
 
             let content = resp["content"]
                 .as_array()
@@ -2211,8 +2259,26 @@ impl OaiExtractor {
                 .map_err(|e| Error::Ipc(format!("failed to serialize entities: {e}")))?
         );
 
-        let resp = self.send_chat(&system_text, &user_text, 512).await?;
-        self.emit_token_usage(&resp);
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut max_tokens = classify_max_tokens(entities.len(), 512);
+        let mut truncation_retried = false;
+        let resp = loop {
+            let resp = self.send_chat(&system_text, &user_text, max_tokens).await?;
+            self.emit_token_usage_for("classify", &resp);
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if oai_finish_reason(&resp) == Some("length") {
+                match classify_retry_limit(max_tokens, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        max_tokens = next;
+                        continue;
+                    }
+                    None => return Err(Error::ClassifyTruncated { max_tokens }),
+                }
+            }
+            break resp;
+        };
 
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("classify_entities response missing message content".to_string())
@@ -2299,8 +2365,26 @@ impl OaiExtractor {
                 .map_err(|e| Error::Ipc(format!("failed to serialize edges: {e}")))?
         );
 
-        let resp = self.send_chat(&system_text, &user_text, 1024).await?;
-        self.emit_token_usage(&resp);
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut max_tokens = classify_max_tokens(edges.len(), 1024);
+        let mut truncation_retried = false;
+        let resp = loop {
+            let resp = self.send_chat(&system_text, &user_text, max_tokens).await?;
+            self.emit_token_usage_for("classify", &resp);
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if oai_finish_reason(&resp) == Some("length") {
+                match classify_retry_limit(max_tokens, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        max_tokens = next;
+                        continue;
+                    }
+                    None => return Err(Error::ClassifyTruncated { max_tokens }),
+                }
+            }
+            break resp;
+        };
 
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("classify_relations response missing message content".to_string())
@@ -2383,6 +2467,16 @@ enum OaiChatOutcome<T> {
     },
     BudgetExhausted,
     ParseError(Error),
+}
+
+/// Next `max_tokens` for a truncated classification call (issue #936): one doubling retry, clamped
+/// to `ceiling`. `None` when the retry was already spent, or `current` is already at the ceiling
+/// (a larger request is impossible) — the caller then reports `Error::ClassifyTruncated`.
+fn classify_retry_limit(current: u32, ceiling: u32, already_retried: bool) -> Option<u32> {
+    if already_retried {
+        return None;
+    }
+    next_retry_max_tokens(current, ceiling)
 }
 
 fn oai_finish_reason(resp: &Value) -> Option<&str> {
