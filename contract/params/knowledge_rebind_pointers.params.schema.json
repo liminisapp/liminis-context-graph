@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_rebind_pointers. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "source_group_id": {
+      "description": "The source group whose pointers should be re-resolved (required).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_group_id"
+  ],
+  "title": "knowledge_rebind_pointers params",
+  "type": "object"
+}

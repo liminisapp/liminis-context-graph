@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_rebuild_from_wal. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_progress_token": {
+      "description": "Opt in to streamed progress: any non-null value makes the service write `{\"type\":\"progress\",...}` lines before the final result (see `<method>.progress.schema.json`). Reserved transport key; never reported as an unknown param.",
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "dry_run": {
+      "default": false,
+      "description": "Compute replay statistics without writing or touching indices. Still fails fast against a non-empty group on a from_seq: 0 request, regardless of force_clear, since a dry run must never mutate the database.",
+      "type": "boolean"
+    },
+    "force_clear": {
+      "default": false,
+      "description": "When true and from_seq is 0, clear group_id's own data before replaying if it already contains data, instead of failing fast — never touches any other group's data. Ignored for from_seq > 0 and for dry_run (which always fails fast on a non-empty group).",
+      "type": "boolean"
+    },
+    "from_seq": {
+      "default": 0,
+      "description": "Replay starting from this WAL sequence number.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "group_id": {
+      "default": "liminis",
+      "description": "Targets this group's own WAL directory and WalPosition row (issue #378) — no other group's position is read or written. Defaults to \"liminis\", matching a pre-378 single-stream deployment.",
+      "type": "string"
+    },
+    "to_seq": {
+      "description": "Inclusive upper bound: replay only lines with seq <= to_seq. Omit for unbounded replay to the end of the WAL (today's default behavior). Must not be less than from_seq. Not durable: WAL entries beyond to_seq remain on disk and will be reapplied by a later unbounded replay or an overlapping from_seq resume.",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "title": "knowledge_rebuild_from_wal params",
+  "type": "object"
+}

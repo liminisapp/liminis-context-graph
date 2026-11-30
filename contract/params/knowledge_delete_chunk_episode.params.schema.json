@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_delete_chunk_episode. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "chunk_id": {
+      "description": "Chunk ID to delete episodes for (required, non-empty).",
+      "type": "string"
+    },
+    "group_ids": {
+      "description": "Non-empty array of groups to restrict deletion to (required). An unscoped, all-groups delete is not supported.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "prune_orphans": {
+      "default": false,
+      "description": "If true, also delete the entities the delete left with no mentioning episode (superseded episodes still count as mentions), together with any edge left with no episodes. An entity an asserted edge, or an edge a surviving episode cites, still touches is not an orphan. Default false: orphans are only reported. Under --writable-groups, true also requires every group owning a cross-group pointer into the targeted groups to be writable.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "chunk_id",
+    "group_ids"
+  ],
+  "title": "knowledge_delete_chunk_episode params",
+  "type": "object"
+}

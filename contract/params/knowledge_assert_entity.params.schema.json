@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_assert_entity. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "attributes": {
+      "description": "Arbitrary JSON object, stored JSON-serialized. Fully replaces the prior value on update.",
+      "type": "object"
+    },
+    "entity_uuid": {
+      "description": "Optional: update this exact entity by UUID (strict group-scoped lookup, no create fallback) instead of resolving by name.",
+      "type": "string"
+    },
+    "group_id": {
+      "default": "liminis",
+      "type": "string"
+    },
+    "kind": {
+      "description": "Optional entity kind (identity-bearing, immutable; non-empty, no U+001F, not the reserved label \"Merged\"). Omitted: acts on the default kind \"Entity\" only.",
+      "type": "string"
+    },
+    "labels": {
+      "default": [
+        "Entity"
+      ],
+      "description": "Defaults to [\"Entity\"] when omitted or empty.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "name": {
+      "description": "The entity's name (required).",
+      "type": "string"
+    },
+    "summary": {
+      "default": "",
+      "description": "Fully replaces any prior summary on update; defaults to \"\" when omitted.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "knowledge_assert_entity params",
+  "type": "object"
+}

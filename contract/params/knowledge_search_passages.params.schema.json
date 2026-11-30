@@ -1,0 +1,91 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_search_passages. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "belief_aware": {
+      "description": "Belief-aware re-ranking: a `derived`/`answer` passage ranks below the `primary`/`external` note it cites by [[wikilink]], and a superseded passage below its successor. Superseded passages are demoted, never dropped. Default: true in both modes (issue #806). `false` restores the previous, non-belief ordering; omitted, the service default applies (LCG_PASSAGE_BELIEF_AWARE=off turns the default off; an explicit value here always wins).",
+      "type": "boolean"
+    },
+    "expand": {
+      "default": false,
+      "description": "Rewrite the query with a local LLM into lexical, semantic and hypothetical-answer variants and fuse their results with RRF (runs before rerank). Expected to cost on the order of a second (not yet measured); never on by default.",
+      "type": "boolean"
+    },
+    "group_ids": {
+      "description": "Optional group IDs to scope the operation to. Omitting this searches or lists across every group present in the graph — not a default group.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "min_score": {
+      "default": 0.5,
+      "description": "Minimum cosine similarity (clamped 0.0-1.0). When omitted, the operator-configured default applies (LCG_SEARCH_MIN_SCORE; 0.5 if unset, reported as `search_min_score_default` by knowledge_status). An explicit value, including 0.0, always wins. In hybrid mode it floors only the vector retriever's candidates; a passage found only by the lexical (BM25) retriever is not excluded by it.",
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "mode": {
+      "description": "Retrieval mode: `vector` (cosine, then belief-aware re-ranking unless `belief_aware` is false) or `hybrid` (BM25 + vector, weighted RRF). Omitted: the service default (LCG_PASSAGE_SEARCH_MODE, else `vector`). Unknown values are rejected.",
+      "enum": [
+        "vector",
+        "hybrid"
+      ],
+      "type": "string"
+    },
+    "num_results": {
+      "default": 10,
+      "description": "Maximum number of passages to return (clamped 1-100).",
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "origins": {
+      "description": "Optional origin filter (issue #752): keep only results supported by at least one episode with one of these origins (e.g. [\"primary\", \"external\"] to exclude an agent's own derived pages). Omitted: no filter. An empty list or unknown value is rejected.",
+      "items": {
+        "enum": [
+          "primary",
+          "external",
+          "derived",
+          "answer"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "queries": {
+      "description": "Optional extra query variants, at most 5, each non-empty, at most 2000 characters in total. Use when a direct search came back thin or the question describes something rather than naming it. Good variants: keywords the note would use, a likely name for the thing described, a one-sentence hypothetical answer. Every variant must keep the question's named entities (people, projects, policies, suppliers); no placeholders like \"[supplier name]\". Do not send variants for multi-part questions whose entities are already explicit.",
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 5,
+      "type": "array"
+    },
+    "query": {
+      "description": "Search text (required, non-empty). The primary query.",
+      "type": "string"
+    },
+    "rerank": {
+      "description": "Rescore the top candidates with a local cross-encoder, belief- and recency-aware. Overrides the workspace default (LCG_RERANK); omitted means the default, which is off.",
+      "type": "boolean"
+    },
+    "rerank_candidates": {
+      "description": "How many first-stage candidates the reranker rescores (default 50, which is also the maximum; LCG_RERANK_CANDIDATES). Results beyond it follow in first-stage order.",
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "title": "knowledge_search_passages params",
+  "type": "object"
+}

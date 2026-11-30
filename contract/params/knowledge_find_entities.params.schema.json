@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_find_entities. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "group_ids": {
+      "description": "Optional group IDs to scope the operation to. Omitting this searches or lists across every group present in the graph — not a default group.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include_episodes": {
+      "default": false,
+      "description": "When true, fill each node's `episode_uuids`, `source_descriptions` and `source_files` from its live mentioning episodes (newest first, at most 50; `episodes_truncated: true` when capped). Default false: those fields stay empty / absent.",
+      "type": "boolean"
+    },
+    "kind": {
+      "description": "Optional entity kind filter (issue #615). Omitted: all kinds are returned (reads are broad). Given: only entities of that kind.",
+      "type": "string"
+    },
+    "min_similarity": {
+      "description": "Optional minimum cosine similarity (clamped 0.0-1.0) for vector candidates, applied before fusion. Full-text matches are never dropped. No default: omitted means no floor.",
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "num_results": {
+      "default": 10,
+      "description": "Maximum number of entities to return.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "origins": {
+      "description": "Optional origin filter (issue #752): keep only results supported by at least one episode with one of these origins (e.g. [\"primary\", \"external\"] to exclude an agent's own derived pages). Omitted: no filter. An empty list or unknown value is rejected.",
+      "items": {
+        "enum": [
+          "primary",
+          "external",
+          "derived",
+          "answer"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "query": {
+      "description": "Search text.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "title": "knowledge_find_entities params",
+  "type": "object"
+}
