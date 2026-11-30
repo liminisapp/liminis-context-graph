@@ -286,7 +286,7 @@ mod is_fts_inconsistent_error_tests {
     use super::*;
 
     /// Text as reported in issue #646 (lbug 0.21.0). The fixture test in
-    /// `tests/fts_lbug020_migration.rs` asserts the same classifier against the real engine.
+    /// `tests/it/fts_lbug020_migration.rs` asserts the same classifier against the real engine.
     #[test]
     fn matches_reported_text() {
         let err = Error::QueryFailed(

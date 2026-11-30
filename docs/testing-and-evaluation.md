@@ -61,7 +61,7 @@ new cassette replays cleanly.
 concurrently. Not every key is independent of that. `extract` and `classify_*` hash only the chunk
 and call arguments, so they replay exactly in any order. `consolidate_summary` hashes the entity's
 *existing* summary and `judge_duplicates` hashes the candidate pairs, so both depend on the order
-chunks committed in. `crates/core/tests/cassette_concurrent_record_replay.rs` measures it with a
+chunks committed in. `crates/core/tests/it/cassette_concurrent_record_replay.rs` measures it with a
 stub extractor: a cassette recorded with four chunks in flight and replayed one at a time had 0
 `extract` and 0 `classify_*` misses and 3 of 3 `consolidate_summary` misses (a sequential cassette
 replayed sequentially had none). A `consolidate_summary` or `judge_duplicates` miss does not fail

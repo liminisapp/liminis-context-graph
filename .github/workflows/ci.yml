@@ -447,7 +447,7 @@ jobs:
       # Short retention: this artifact is consumed only by sibling jobs in this same
       # run, never across runs. `if-no-files-found: error` is a second, independent
       # guard against the staging step above silently producing fewer than expected.
-      - name: Upload e2e artifacts (5 test binaries + service binary)
+      - name: Upload e2e artifacts (6 test binaries + service binary)
         uses: actions/upload-artifact@v7
         with:
           name: e2e-artifacts
@@ -540,8 +540,9 @@ jobs:
 
       # With the full tree restored (including hidden `.fingerprint/`, see #657) and its
       # mtimes normalised (next step) this should be a pure cache hit: no compilation,
-      # only running the ~50 already-linked integration-test binaries (crates/core: 37,
-      # crates/service: 11, crates/eval: 2). The output is captured so the next step can
+      # only running the already-linked integration-test binaries (one consolidated
+      # `it` binary each in crates/core and crates/service, a few standalone ones, and
+      # crates/eval's six; #945). The output is captured so the next step can
       # assert that was actually true.
       # lbug's `INSTALL vector` / `INSTALL fts` would otherwise download extension
       # artifacts from extension.ladybugdb.com the first time any test opens a database,
