@@ -1,0 +1,211 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "AffectedCandidate": {
+      "description": "An episode ingested inside the belief interval that mentions one of the edge's endpoints.",
+      "properties": {
+        "chunk_id": {
+          "description": "The episode's chunk id; omitted on a legacy episode.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "When the episode was ingested (RFC 3339, UTC, microseconds).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "matched_entity_uuids": {
+          "description": "Which of the edge's endpoint entities (uuids) the episode mentions.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Episode name.",
+          "type": "string"
+        },
+        "source_description": {
+          "description": "The episode's `source_description`.",
+          "type": "string"
+        },
+        "source_file": {
+          "description": "The episode's stored source file; omitted on a legacy episode.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Episode UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "ingested_at",
+        "source_description",
+        "matched_entity_uuids"
+      ],
+      "type": "object"
+    },
+    "AffectedInterval": {
+      "description": "The belief interval of the edge (the period during which the graph believed the fact).\nDiscriminated by `state`.",
+      "oneOf": [
+        {
+          "description": "A producing episode is still live: the interval has no end and affected work is not\ndefined.",
+          "properties": {
+            "cause": {
+              "description": "Always `still_believed`.",
+              "type": "string"
+            },
+            "detail": {
+              "description": "Human-readable explanation.",
+              "type": "string"
+            },
+            "state": {
+              "const": "open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "cause",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No interval was recorded.",
+          "properties": {
+            "cause": {
+              "description": "`legacy` (pre-#705 row), `support_deleted` (every producing episode was hard-deleted)\nor `pending` (every surviving producer is an uncommitted document revision).",
+              "type": "string"
+            },
+            "detail": {
+              "description": "Human-readable explanation.",
+              "type": "string"
+            },
+            "state": {
+              "const": "no_record",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "cause",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A warranted (directly asserted) fact: believed until a retraction primitive exists.",
+          "properties": {
+            "cause": {
+              "description": "Always `warranted`.",
+              "type": "string"
+            },
+            "detail": {
+              "description": "Human-readable explanation.",
+              "type": "string"
+            },
+            "state": {
+              "const": "not_defined",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "cause",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The belief ended: `[start, end)`.",
+          "properties": {
+            "derived_from_surviving_support": {
+              "description": "`true` when the end was derived from the edge's surviving (not hard-deleted) support.",
+              "type": "boolean"
+            },
+            "end": {
+              "description": "When belief ended: the correction that closed it (RFC 3339, UTC, microseconds).",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+              "type": "string"
+            },
+            "start": {
+              "description": "When belief began: the edge's ingest time (RFC 3339, UTC, microseconds).",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+              "type": "string"
+            },
+            "state": {
+              "const": "closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "start",
+            "end",
+            "derived_from_surviving_support"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "description": "Result of knowledge_get_affected_work: for an edge no longer believed, the episodes ingested inside its belief interval that mention an endpoint.",
+  "properties": {
+    "basis": {
+      "description": "Always `entity_overlap`: candidates are matched by entity overlap, not recorded\ndependence.",
+      "type": "string"
+    },
+    "candidates": {
+      "description": "Episodes ingested inside the interval that mention an endpoint, ordered by ingest time.",
+      "items": {
+        "$ref": "#/definitions/AffectedCandidate"
+      },
+      "type": "array"
+    },
+    "count": {
+      "description": "Number of entries in `candidates`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edge_uuid": {
+      "description": "The edge asked about.",
+      "type": "string"
+    },
+    "group_id": {
+      "description": "The edge's group.",
+      "type": "string"
+    },
+    "interval": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AffectedInterval"
+        }
+      ],
+      "description": "The edge's belief interval."
+    },
+    "note": {
+      "description": "Human-readable caveat: candidates are not proven dependents.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "edge_uuid",
+    "group_id",
+    "interval",
+    "basis",
+    "candidates",
+    "count",
+    "note"
+  ],
+  "title": "knowledge_get_affected_work result",
+  "type": "object"
+}

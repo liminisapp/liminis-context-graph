@@ -13,6 +13,8 @@
           "type": "integer"
         },
         "created_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS` (the stored `TIMESTAMP`); for chunk-derived entities it\nis the chunk's `reference_time`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": "string"
         },
         "episode_uuids": {
@@ -30,6 +32,8 @@
           "type": "string"
         },
         "ingested_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`: when the service first wrote the record.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": "string"
         },
         "kind": {
@@ -48,7 +52,9 @@
           "$ref": "#/definitions/EntitySearchEvidence"
         },
         "source_descriptions": {
+          "description": "One per entry of `episode_uuids`. `<source_file>:<chunk_id>` for chunk writes, free-form for\n`knowledge_add_episode`.",
           "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
             "type": "string"
           },
           "type": "array"
@@ -163,6 +169,13 @@
     "nodes": {
       "items": {
         "$ref": "#/definitions/EntityNode"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
       },
       "type": "array"
     }

@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_wal_mark_delete: the checkpoint was tombstoned.",
+  "properties": {
+    "group_id": {
+      "description": "The group it belonged to.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The checkpoint that was deleted.",
+      "type": "string"
+    },
+    "success": {
+      "description": "Always `true`.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "name",
+    "group_id"
+  ],
+  "title": "knowledge_wal_mark_delete result",
+  "type": "object"
+}

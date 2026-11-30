@@ -1,6 +1,6 @@
 //! `knowledge_search_passages` result.
 
-use super::Nullable;
+use super::{Nullable, SourceDescription, ZonelessTimestamp};
 use schemars::JsonSchema;
 use serde_json::Value;
 
@@ -18,10 +18,14 @@ pub struct Passage {
     pub uuid: String,
     pub name: String,
     pub content: String,
-    pub source_description: String,
+    /// `<source_file>:<chunk_id>` for chunk writes; free-form (possibly empty) for
+    /// `knowledge_add_episode`.
+    pub source_description: SourceDescription,
     pub group_id: String,
-    pub created_at: String,
-    pub valid_at: Nullable<String>,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS`: the episode's `reference_time`.
+    pub created_at: ZonelessTimestamp,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` when the episode has none.
+    pub valid_at: Nullable<ZonelessTimestamp>,
     pub score: f64,
     /// Episode metadata: a JSON object serialized as a string.
     pub attributes: String,

@@ -1,0 +1,300 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ChunkClassification": {
+      "description": "How a chunk of the submitted document compares with the document's previous revision.",
+      "oneOf": [
+        {
+          "const": "added",
+          "description": "The chunk is new: it is extracted.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "The chunk's text changed: it is re-extracted and its old episodes are superseded.",
+          "type": "string"
+        },
+        {
+          "const": "unchanged",
+          "description": "The chunk's text is byte-identical to the previous revision: nothing is extracted and its\nepisodes carry forward.",
+          "type": "string"
+        }
+      ]
+    },
+    "DocumentChunk": {
+      "description": "One chunk of the submitted document.",
+      "properties": {
+        "byte_end": {
+          "description": "Byte offset one past the chunk's end in the submitted content (UTF-8 bytes).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "byte_start": {
+          "description": "Byte offset of the chunk's start in the submitted content (UTF-8 bytes).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "classification": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ChunkClassification"
+            }
+          ],
+          "description": "How the chunk compares with the previous revision."
+        },
+        "content_hash": {
+          "description": "Lowercase-hex SHA-256 of the chunk's text.",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes now holding this chunk's content (one per unit; the carried-forward\nepisodes for an unchanged chunk).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "heading_path": {
+          "description": "Headings from the document root down to this chunk's section; empty for the preamble.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "index": {
+          "description": "Zero-based position of the chunk in the document.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The chunk's episode name: stable across revisions while the chunk is unchanged or changed\n(`<doc_id>::<12 hex>`).",
+          "type": "string"
+        },
+        "previous_episode_uuids": {
+          "description": "UUIDs of the episodes this chunk replaced (empty for an added or unchanged chunk).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "units": {
+          "description": "Number of extraction units the chunk was split into (an oversized chunk is split).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "heading_path",
+        "byte_start",
+        "byte_end",
+        "content_hash",
+        "classification",
+        "units",
+        "episode_uuids",
+        "previous_episode_uuids"
+      ],
+      "type": "object"
+    },
+    "DocumentStatus": {
+      "description": "Outcome of a document ingest.",
+      "oneOf": [
+        {
+          "const": "committed",
+          "description": "A new revision was committed (possibly with zero extraction, when only metadata changed).",
+          "type": "string"
+        },
+        {
+          "const": "unchanged",
+          "description": "The submission was byte-identical to the latest revision with the same metadata: nothing\nwas extracted, committed or changed.",
+          "type": "string"
+        }
+      ]
+    },
+    "RemovedChunk": {
+      "description": "A chunk of the previous revision that the submitted document no longer contains; its episodes\nare retired.",
+      "properties": {
+        "classification": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RemovedClassification"
+            }
+          ],
+          "description": "Always `removed`."
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes retired with the chunk.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "heading_path": {
+          "description": "Headings from the document root down to the removed chunk's section.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The removed chunk's episode name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "heading_path",
+        "classification",
+        "episode_uuids"
+      ],
+      "type": "object"
+    },
+    "RemovedClassification": {
+      "description": "A chunk of the previous revision that is absent from the submitted document.",
+      "oneOf": [
+        {
+          "const": "removed",
+          "description": "Always `removed`.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "description": "Result of knowledge_process_document: the report of one whole-document ingest (committed, or an unchanged no-op).",
+  "properties": {
+    "chunker_version": {
+      "description": "Version of the chunking grammar that produced `chunks`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "chunks": {
+      "description": "Every chunk of the submitted document, in document order.",
+      "items": {
+        "$ref": "#/definitions/DocumentChunk"
+      },
+      "type": "array"
+    },
+    "committed_at": {
+      "description": "When the revision committed (service clock, UTC). Present only when `status` is\n`committed`.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": "string"
+    },
+    "deadline_exceeded": {
+      "description": "`true` only when the request's `deadline_ms` elapsed after the commit step began, so the\nwrite completed anyway. Omitted otherwise.",
+      "type": "boolean"
+    },
+    "doc_id": {
+      "description": "The document's `doc_id`, as submitted.",
+      "type": "string"
+    },
+    "duration_seconds": {
+      "description": "Wall-clock duration of the call, in seconds.",
+      "type": "number"
+    },
+    "edges_extracted": {
+      "description": "Relationships extracted across all calls of this ingest.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "extraction_calls": {
+      "description": "Number of extractor calls made (one per unit of every added or changed chunk); `0` when\nnothing needed extracting.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "group_id": {
+      "description": "The group the document was ingested into (the default group when the request named none).",
+      "type": "string"
+    },
+    "mode_transition_superseded_episode_uuids": {
+      "description": "Episodes written by chunk-mode ingest that this document-mode revision superseded.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "nodes_extracted": {
+      "description": "Entities extracted across all calls of this ingest (before deduplication).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "previous_revision_id": {
+      "description": "The revision that preceded `revision_id`; `null` for the document's first revision.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "removed": {
+      "description": "Chunks of the previous revision that the submitted document no longer contains.",
+      "items": {
+        "$ref": "#/definitions/RemovedChunk"
+      },
+      "type": "array"
+    },
+    "retired_episode_uuids": {
+      "description": "Episodes retired because their chunk was removed.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "revision_id": {
+      "description": "The revision this call committed, or (when `status` is `unchanged`) the latest existing\nrevision.",
+      "type": "string"
+    },
+    "stale_superseded_episode_uuids": {
+      "description": "Stale live episodes of the document (left by an earlier incomplete ingest) that this\nrevision superseded.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "status": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/DocumentStatus"
+        }
+      ],
+      "description": "`committed` (a revision was written) or `unchanged` (no-op resubmission)."
+    },
+    "success": {
+      "description": "Always `true`; failures are JSON-RPC errors.",
+      "type": "boolean"
+    },
+    "superseded_episode_uuids": {
+      "description": "Episodes superseded because their chunk changed.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "status",
+    "doc_id",
+    "group_id",
+    "revision_id",
+    "previous_revision_id",
+    "chunker_version",
+    "extraction_calls",
+    "chunks",
+    "removed",
+    "superseded_episode_uuids",
+    "retired_episode_uuids",
+    "stale_superseded_episode_uuids",
+    "mode_transition_superseded_episode_uuids",
+    "nodes_extracted",
+    "edges_extracted",
+    "duration_seconds"
+  ],
+  "title": "knowledge_process_document result",
+  "type": "object"
+}

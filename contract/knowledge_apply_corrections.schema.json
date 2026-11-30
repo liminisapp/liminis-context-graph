@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ApplyAction": {
+      "description": "What `knowledge_apply_corrections` did (or, for `dry_run:`, would do) for one correction.",
+      "oneOf": [
+        {
+          "const": "same_as",
+          "description": "A `same_as` correction was applied: the aliases were merged into the canonical entity.",
+          "type": "string"
+        },
+        {
+          "const": "retract",
+          "description": "A `retract` correction was applied: the edge was invalidated.",
+          "type": "string"
+        },
+        {
+          "const": "dry_run:same_as",
+          "description": "Dry run: a `same_as` correction would be applied; nothing was changed.",
+          "type": "string"
+        },
+        {
+          "const": "dry_run:retract",
+          "description": "Dry run: a `retract` correction would be applied; nothing was changed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ApplyDetail": {
+      "description": "One correction that was applied or (dry run) would be applied.",
+      "properties": {
+        "action": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ApplyAction"
+            }
+          ],
+          "description": "What was done."
+        },
+        "id": {
+          "description": "The correction's `id` from the corrections file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "action"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_apply_corrections: corrections applied (or, with dry_run, that would be applied) from the workspace corrections file.",
+  "properties": {
+    "applied": {
+      "description": "Number of corrections applied. Always 0 on a dry run.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "details": {
+      "description": "One entry per correction that was applied, or on a dry run would be applied.",
+      "items": {
+        "$ref": "#/definitions/ApplyDetail"
+      },
+      "type": "array"
+    },
+    "errors": {
+      "description": "One entry per correction that failed (`Correction '<id>': ...`), or the file's read/parse\nfailure (`Failed to read corrections file: ...`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "message": {
+      "description": "Present only when there was nothing to do: `No corrections file found` or\n`Corrections file is empty`.",
+      "type": "string"
+    },
+    "skipped": {
+      "description": "Number of corrections skipped because they already carry `applied_at`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "description": "`true` when `errors` is empty (also when there is no file or it has no corrections).",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "applied",
+    "skipped",
+    "errors",
+    "details"
+  ],
+  "title": "knowledge_apply_corrections result",
+  "type": "object"
+}

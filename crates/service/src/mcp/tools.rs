@@ -2314,6 +2314,20 @@ pub fn missing_required(schema: &Value, params: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The `_strict` input property (issue #937, ADR-0937): advertised on every MCP tool and in every
+/// published params schema. Core reads it as a reserved key; see `lcg_core::methods`.
+pub fn strict_property() -> Value {
+    json!({
+        "type": "boolean",
+        "default": false,
+        "description": "Strict mode. When true, a request carrying top-level params the method \
+                        does not read is rejected with JSON-RPC error -32602 before any side \
+                        effect (nothing is written). Default false: unknown params are ignored \
+                        and reported in the result's `warnings`. Reserved key; never reported as \
+                        an unknown param."
+    })
+}
+
 /// Names of the seven streaming methods that emit MCP progress notifications (FR-007).
 pub fn is_streaming_method(name: &str) -> bool {
     matches!(

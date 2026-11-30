@@ -92,11 +92,16 @@ async fn dispatch_inner(
     let request_id = req.id.clone();
     let start = Instant::now();
 
+    // Top-level params the method does not read (issue #937). In default mode they ride along as
+    // `warnings` on a successful result; `handle` rejects them first under `_strict`.
+    let unknown_params = crate::methods::unknown_params(&method, &req.params);
+
     let (response, success) =
         match handle(&req, Arc::clone(&state), progress_tx, policy, cancel).await {
             Ok(result) => {
                 let result =
                     crate::write_policy::annotate_implicit_default(&method, &req.params, result);
+                let result = crate::methods::merge_warnings(&method, &unknown_params, result);
                 (IpcResponse::ok(req.id, result), true)
             }
             Err(e) => {
@@ -193,6 +198,25 @@ async fn dispatch_inner(
                             false,
                         )
                     }
+                    // Strict mode (`_strict: true`) refused unknown top-level params (issue #937).
+                    Error::InvalidParams { params, .. } => (
+                        IpcResponse::err_with_data(
+                            req.id,
+                            -32602,
+                            e.to_string(),
+                            json!({"reason": "unknown_params", "params": params}),
+                        ),
+                        false,
+                    ),
+                    Error::InvalidStrict { .. } => (
+                        IpcResponse::err_with_data(
+                            req.id,
+                            -32602,
+                            e.to_string(),
+                            json!({"reason": "invalid_strict"}),
+                        ),
+                        false,
+                    ),
                     _ => (IpcResponse::err(req.id, -32000, e.to_string()), false),
                 }
             }
@@ -216,6 +240,33 @@ async fn handle(
     policy: Option<&crate::write_policy::WritableGroups>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Value, Error> {
+    // Method existence is checked before every other guard (issue #937, FR-013): a method lcg
+    // does not have is `Method not found` even when the database is unavailable, so a missing
+    // method cannot masquerade as a transient outage. The table is the dispatch table
+    // (`methods::METHODS`; a test ties it to the `match` below).
+    if crate::methods::find(&req.method).is_none() {
+        return Err(Error::Ipc(format!("Method not found: {}", req.method)));
+    }
+
+    // A `_strict` that is not a JSON boolean is a client bug; refuse it rather than silently
+    // running in the lenient default.
+    if let Some(got) = crate::methods::invalid_strict(&req.params) {
+        return Err(Error::InvalidStrict { got });
+    }
+
+    // Strict mode: refuse unknown top-level params before the degraded guard, the write-policy
+    // check and any handler work, so a rejected call has no side effect. Default mode only warns
+    // (see `dispatch_inner`).
+    if crate::methods::is_strict(&req.params) {
+        let unknown = crate::methods::unknown_params(&req.method, &req.params);
+        if !unknown.is_empty() {
+            return Err(Error::InvalidParams {
+                method: req.method.clone(),
+                params: unknown,
+            });
+        }
+    }
+
     // Degraded-mode guard: reject all methods except the recovery-safe subset
     // when the DB is unavailable. See ADR-0009.
     let exempt_in_degraded = matches!(

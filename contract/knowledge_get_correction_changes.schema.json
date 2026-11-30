@@ -1,0 +1,235 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "AddedFact": {
+      "description": "A fact the replacement supports that the old episode did not.",
+      "properties": {
+        "episodes": {
+          "description": "The edge's producing episode UUIDs (may be empty).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fact": {
+          "description": "The fact text.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The edge's stored name (`RelatesToNode_.name`): `<source> → <target>` for an extracted edge.",
+          "type": "string"
+        },
+        "source_node_uuid": {
+          "description": "Source entity UUID.",
+          "type": "string"
+        },
+        "target_node_uuid": {
+          "description": "Target entity UUID.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Edge UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "source_node_uuid",
+        "target_node_uuid",
+        "name",
+        "fact",
+        "episodes"
+      ],
+      "type": "object"
+    },
+    "CorrectionEpisode": {
+      "description": "The episode a correction read is about.",
+      "properties": {
+        "group_id": {
+          "description": "Group of the episode.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "When the episode was ingested (RFC 3339, UTC, microseconds), or `null` when unknown.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Episode name (the chunk id for chunk-written episodes).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it was superseded, e.g. `revision`, `chunk_removed`, `document_superseded` or\n`document_removed`; `null` when it has not been.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "superseded_at": {
+          "description": "When the episode was superseded (RFC 3339), or `null` when it has not been.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uuid": {
+          "description": "Episode UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "group_id",
+        "ingested_at",
+        "superseded_at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "CorrectionReplacement": {
+      "description": "The revision that replaced a superseded episode.",
+      "properties": {
+        "superseded_by": {
+          "description": "The direct superseder (the final unit of the revision).",
+          "type": "string"
+        },
+        "unit_episode_uuids": {
+          "description": "Every unit of the revision, ordered by ingest time (earlier units of a split revision\nfirst).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "superseded_by",
+        "unit_episode_uuids"
+      ],
+      "type": "object"
+    },
+    "RemovedFact": {
+      "description": "A fact the old episode supported that its replacement does not.",
+      "properties": {
+        "episodes": {
+          "description": "The edge's producing episode UUIDs (may be empty).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fact": {
+          "description": "The fact text.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The edge's stored name (`RelatesToNode_.name`): `<source> → <target>` for an extracted edge.",
+          "type": "string"
+        },
+        "source_node_uuid": {
+          "description": "Source entity UUID.",
+          "type": "string"
+        },
+        "still_believed": {
+          "description": "`true` when another live producing episode outside the replacement still supports the\nfact, so it left the replacement but is still believed.",
+          "type": "boolean"
+        },
+        "target_node_uuid": {
+          "description": "Target entity UUID.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Edge UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "source_node_uuid",
+        "target_node_uuid",
+        "name",
+        "fact",
+        "episodes",
+        "still_believed"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_get_correction_changes: the facts a superseded episode supported that its replacement does not, and the reverse.",
+  "properties": {
+    "added": {
+      "description": "Facts only the replacement supports, ordered by uuid.",
+      "items": {
+        "$ref": "#/definitions/AddedFact"
+      },
+      "type": "array"
+    },
+    "added_count": {
+      "description": "Number of entries in `added`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "episode": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CorrectionEpisode"
+        }
+      ],
+      "description": "The episode asked about."
+    },
+    "note": {
+      "description": "Human-readable caveat about how facts are matched.",
+      "type": "string"
+    },
+    "removed": {
+      "description": "Facts only the old episode supports, ordered by uuid.",
+      "items": {
+        "$ref": "#/definitions/RemovedFact"
+      },
+      "type": "array"
+    },
+    "removed_count": {
+      "description": "Number of entries in `removed`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "replacement": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/CorrectionReplacement"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The replacing revision; `null` when `status` is `not_superseded` or the episode was\nremoved without a replacement."
+    },
+    "status": {
+      "description": "`superseded` or `not_superseded`.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "episode",
+    "replacement",
+    "removed",
+    "removed_count",
+    "added",
+    "added_count",
+    "note"
+  ],
+  "title": "knowledge_get_correction_changes result",
+  "type": "object"
+}

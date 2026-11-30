@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_walk. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "answer_type": {
+      "description": "An entity type name, or \"value\". On the last hop (not in history mode) far ends of this type are preferred; if the hops end short of it a completion hop runs. With \"value\" (or when absent), the last hop also offers the frontier entities' own literal-valued facts (self-loops such as a budget or price) as candidates.",
+      "type": "string"
+    },
+    "direction_mode": {
+      "default": "soft",
+      "description": "soft: matching edges get a +0.05 ranking bonus; hard: only matching edges are kept (falls back to all if no moving edge matches). A frontier entity's own self-loop (a value fact, offered on the last hop of a value walk) matches either direction: it gets the soft bonus, is always kept in hard mode, and never decides the fallback.",
+      "enum": [
+        "soft",
+        "hard"
+      ],
+      "type": "string"
+    },
+    "group_ids": {
+      "description": "Groups to walk in (names are resolved in each). Omitted: the default group `liminis`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "hops": {
+      "description": "The planned hops, in order. Required unless `answer_type` is an entity type and `query` is set, in which case it may be omitted or `[]` to run only the completion hop from the start entities.",
+      "items": {
+        "properties": {
+          "direction": {
+            "default": "any",
+            "description": "As the relation type reads: `out` = the frontier entity is the edge's source, `in` = its target.",
+            "enum": [
+              "out",
+              "in",
+              "any"
+            ],
+            "type": "string"
+          },
+          "phrase": {
+            "description": "Short description of the hop, used for ranking, e.g. \"supplier of the project\" (required).",
+            "type": "string"
+          },
+          "relation_types": {
+            "description": "Relation types to follow at this hop. Empty: no relation filter. If none match, all candidates are used (reported).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "phrase"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "include_provenance": {
+      "default": false,
+      "description": "When true, each returned edge also carries `episodes` (UUIDs of its LIVE producing episodes only, at most 20), `episodes_truncated` (true when more than 20 live producers exist) and `source_files` (distinct source files of all live producers; legacy episodes and edges fall back to their stored source description; for an edge with no recorded producers the fallback list is itself capped at 20 and `episodes_truncated` then means sources were dropped). Superseded or deleted episodes are never listed. Default false: the response is unchanged.",
+      "type": "boolean"
+    },
+    "mode": {
+      "default": "single",
+      "description": "single: top 3 per hop; list: top 10; history: top 10 and includes invalidated edges.",
+      "enum": [
+        "single",
+        "list",
+        "history"
+      ],
+      "type": "string"
+    },
+    "query": {
+      "description": "The question text; ranks the completion hop (which does not run without it).",
+      "type": "string"
+    },
+    "start": {
+      "description": "Start entity: a name or an entity UUID (required). An ambiguous name walks from every match.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "start"
+  ],
+  "title": "knowledge_walk params",
+  "type": "object"
+}

@@ -1,0 +1,182 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "OntologyEntityType": {
+      "description": "One declared entity type.",
+      "properties": {
+        "description": {
+          "description": "Description, or `null` when none was declared.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extract": {
+          "description": "`false` for an assert-only type (#637), omitted from the listing unless\n`include_asserted` is set.",
+          "type": "boolean"
+        },
+        "identity": {
+          "description": "Identity-bearing (#616): an entity of this type keeps a distinct `kind`.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Type name.",
+          "type": "string"
+        },
+        "parent": {
+          "description": "Parent type name, or `null` for a root type.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "parent",
+        "identity",
+        "extract"
+      ],
+      "type": "object"
+    },
+    "OntologyRelationType": {
+      "description": "One declared relation type.",
+      "properties": {
+        "aliases": {
+          "description": "Exact name variants that map to this type.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "Description, or `null` when none was declared.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extract": {
+          "description": "`false` for an assert-only relation (#637), omitted from the listing unless\n`include_asserted` is set.",
+          "type": "boolean"
+        },
+        "inverse_aliases": {
+          "description": "Names that read this relation backwards: they resolve to this type with source and\ntarget swapped.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "keywords": {
+          "description": "Lowercase keywords for fuzzy name matching.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Type name (SCREAMING_SNAKE_CASE).",
+          "type": "string"
+        },
+        "source_type": {
+          "description": "Declared source entity types; empty means any type.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "symmetric": {
+          "description": "Endpoint order carries no meaning.",
+          "type": "boolean"
+        },
+        "target_type": {
+          "description": "Declared target entity types; empty means any type.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "source_type",
+        "target_type",
+        "inverse_aliases",
+        "symmetric",
+        "aliases",
+        "keywords",
+        "extract"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_get_ontology: the effective ontology of a group.",
+  "properties": {
+    "entity_type_count": {
+      "description": "Number of entries in `entity_types`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "entity_types": {
+      "description": "The declared entity types (assert-only ones only with `include_asserted`).",
+      "items": {
+        "$ref": "#/definitions/OntologyEntityType"
+      },
+      "type": "array"
+    },
+    "group_id": {
+      "description": "The group the ontology was resolved for (the request's `group_id`, or the default\ngroup).",
+      "type": "string"
+    },
+    "has_ontology": {
+      "description": "Whether an ontology is in effect for the group.",
+      "type": "boolean"
+    },
+    "include_asserted": {
+      "description": "The request's `include_asserted`, echoed back.",
+      "type": "boolean"
+    },
+    "mode": {
+      "description": "`open` or `strict`; `free-form` when there is no ontology.",
+      "type": "string"
+    },
+    "ontology_hash": {
+      "description": "Semantic content hash of the whole ontology (independent of `include_asserted`), or\n`none` when there is no ontology.",
+      "type": "string"
+    },
+    "relation_type_count": {
+      "description": "Number of entries in `relation_types`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "relation_types": {
+      "description": "The declared relation types (assert-only ones only with `include_asserted`).",
+      "items": {
+        "$ref": "#/definitions/OntologyRelationType"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "has_ontology",
+    "mode",
+    "ontology_hash",
+    "entity_type_count",
+    "entity_types",
+    "relation_type_count",
+    "relation_types",
+    "group_id",
+    "include_asserted"
+  ],
+  "title": "knowledge_get_ontology result",
+  "type": "object"
+}

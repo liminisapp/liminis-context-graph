@@ -1,0 +1,113 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "SourceEntity": {
+      "description": "An entity mentioned by an episode of the requested source.",
+      "properties": {
+        "attributes": {
+          "description": "The entity's attributes: a JSON object serialized as a string.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "The entity's creation time (database `TIMESTAMP`).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes mentioning the entity (all of them, not only the requested\nsource's).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "The group the entity belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "When the service first wrote the entity (service clock).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The entity's single identity-bearing kind (`Entity` when none was assigned).",
+          "type": "string"
+        },
+        "labels": {
+          "description": "The entity's labels (always includes `kind`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The entity's name.",
+          "type": "string"
+        },
+        "source_descriptions": {
+          "description": "The `source_description` of each mentioning episode.",
+          "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "The entity's summary text.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "The entity's UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "group_id",
+        "labels",
+        "kind",
+        "created_at",
+        "ingested_at",
+        "summary",
+        "attributes",
+        "episode_uuids",
+        "source_descriptions"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_get_entities_by_source: entities mentioned by one source's episodes.",
+  "properties": {
+    "count": {
+      "description": "Number of entities returned (`nodes.len()`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nodes": {
+      "description": "The entities, at most `num_results` (default 100); empty when no live episode matches.",
+      "items": {
+        "$ref": "#/definitions/SourceEntity"
+      },
+      "type": "array"
+    },
+    "source": {
+      "description": "The `source` the request named, echoed.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "source",
+    "nodes",
+    "count"
+  ],
+  "title": "knowledge_get_entities_by_source result",
+  "type": "object"
+}

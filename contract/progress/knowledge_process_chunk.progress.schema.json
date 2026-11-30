@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/IngestPhaseFrame"
+    },
+    {
+      "$ref": "#/definitions/HeartbeatFrame"
+    }
+  ],
+  "definitions": {
+    "HeartbeatFrame": {
+      "description": "Keep-alive written by the **transport** (`lcg-service` `connection.rs`), not by the handler,\nevery 10 seconds while a streaming request is in flight, so an idle client socket does not\ntime out during a slow phase. Exactly `{\"type\":\"progress\",\"phase\":\"heartbeat\"}`; it carries\nno counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the\ncooperative methods, `knowledge_process_chunk` and `knowledge_process_document`, get one.",
+      "properties": {
+        "phase": {
+          "const": "heartbeat",
+          "description": "Always `heartbeat`.",
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "IngestPhaseFrame": {
+      "description": "A start-of-phase marker (issue #861). `embed` and `extract` are sent back to back when Phase A\nstarts (they run concurrently); `commit` is sent only once the write lock is held: it means\nthe commit has started and will finish whatever the client does. A re-submitted unchanged\nchunk sends no frames.",
+      "properties": {
+        "phase": {
+          "description": "`embed`, `extract` or `commit`.",
+          "enum": [
+            "embed",
+            "extract",
+            "commit"
+          ],
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_process_chunk: one start-of-phase marker per ingest phase (`embed`, `extract`, `commit`), plus the transport heartbeat.",
+  "title": "knowledge_process_chunk progress frame"
+}

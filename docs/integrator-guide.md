@@ -142,6 +142,20 @@ when the service is degraded:
 
 The feature table is in [Capabilities](ipc-mcp-reference.md#capabilities).
 
+**Contract-test your client against the schemas.** Every method has a published params schema and
+result schema (and streaming methods a progress-frame schema), so validate the requests you build
+and the responses you read against the release you pin; see
+[Response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937). Two run-time
+behaviours help while you do:
+
+- A request key the method does not read (a typo, or a name lcg does not support, such as `offset`
+  where lcg reads `cursor`) is **not** silently dropped: the result carries a `warnings` entry naming
+  it. Treat a `warnings` entry on a call you wrote as a bug in the call. In tests, send
+  `"_strict": true` to have such a request rejected (`-32602`) before it does anything.
+  See [Unknown params](ipc-mcp-reference.md#unknown-params-warnings-and-strict-mode).
+- A method lcg does not have answers `Method not found: <name>` even when the database is degraded,
+  so a missing method is never mistaken for an outage.
+
 ## Groups
 
 A **group** (`group_id`) is a separate graph inside one workspace, with its own entities, episodes
@@ -289,8 +303,8 @@ passages = call("knowledge_search_passages",
 
 `knowledge_find_entities` and `knowledge_get_entity_neighbors` return `nodes` (and `count`; the
 neighbours call also returns `edges`, `center_uuid`, `node_count` and `edge_count`). The snippets
-show the call shape; the response schemas are in
-[Response contract](ipc-mcp-reference.md#response-contract-json-schemas-issue-852).
+show the call shape; the params, result and progress-frame schemas for every method are in
+[Response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937).
 
 ## Provenance and citations
 

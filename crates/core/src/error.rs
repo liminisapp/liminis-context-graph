@@ -46,6 +46,16 @@ pub enum Error {
     #[error("{}", deadline_message(.phase, *.document))]
     DeadlineExceeded { phase: &'static str, document: bool },
 
+    /// Strict mode (`_strict: true`, issue #937, ADR-0937): the request carried top-level params
+    /// the method does not read. Rejected before any side effect, as JSON-RPC `-32602`.
+    #[error("{}", invalid_params_message(.method, .params))]
+    InvalidParams { method: String, params: Vec<String> },
+
+    /// `_strict` was present but not a JSON boolean (issue #937). Rejected as `-32602` rather than
+    /// silently treated as "not strict", so the opt-in safety switch cannot quietly downgrade.
+    #[error("invalid `_strict`: expected a JSON boolean (true/false), got {got}")]
+    InvalidStrict { got: String },
+
     /// An error produced once and shared by several requests (issue #914): a joined
     /// `knowledge_process_chunk` receives the failure of the request it joined. Forwards `Display`;
     /// the IPC layer looks through it so structured codes are preserved.
@@ -155,6 +165,15 @@ pub enum Error {
         group_ids: Vec<String>,
         message: String,
     },
+}
+
+fn invalid_params_message(method: &str, params: &[String]) -> String {
+    let names = params
+        .iter()
+        .map(|p| format!("'{p}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("unknown param(s) for {method}: {names} (strict mode)")
 }
 
 fn deadline_message(phase: &str, document: bool) -> String {

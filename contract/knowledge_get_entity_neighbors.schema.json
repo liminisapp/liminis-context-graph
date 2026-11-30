@@ -1,0 +1,327 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "GraphBelief": {
+      "description": "The `belief` annotation attached to each edge when `believed_only` or `as_of` was passed.",
+      "properties": {
+        "believed": {
+          "description": "Whether the fact counts as believed at the evaluated instant (`believed` and `legacy`\ndo).",
+          "type": "boolean"
+        },
+        "in_force": {
+          "description": "Whether the fact was true in the world at the evaluated instant (issue #707),\nindependent of `believed`; `null` when it was corrected and so never true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "producing_episode_uuids": {
+          "description": "The episodes that produced the fact (may be empty for an assertion or a legacy row).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "description": "`believed`, `superseded`, `legacy`, `support_deleted` or `not_yet_ingested`.",
+          "type": "string"
+        },
+        "supersession": {
+          "$ref": "#/definitions/GraphSupersession",
+          "description": "Present only when every surviving producing episode has been superseded."
+        },
+        "valid_at_source": {
+          "description": "`text` or `reference_time`: where an extracted fact's `valid_at` came from; omitted when\nnot applicable.",
+          "type": "string"
+        },
+        "warrant": {
+          "description": "`assertion` or `cross_group` for a fact with no producing episode; omitted otherwise.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "believed",
+        "producing_episode_uuids",
+        "in_force"
+      ],
+      "type": "object"
+    },
+    "GraphEdge": {
+      "description": "One `RELATES_TO` fact as the graph reads serialize it. It carries no `expired_at`. The\nembedding is never included.",
+      "properties": {
+        "attributes": {
+          "description": "JSON object serialized as a string.",
+          "type": "string"
+        },
+        "belief": {
+          "$ref": "#/definitions/GraphBelief",
+          "description": "Belief annotation; present only when `believed_only` or `as_of` was passed."
+        },
+        "created_at": {
+          "description": "Database `TIMESTAMP` the edge was created at (caller-supplied event time).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "Episodes mentioning either endpoint entity (deduplicated). NOT evidence for this\nrelationship: use `episodes` or `belief.producing_episode_uuids` for provenance. Populated\nonly by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`; empty\notherwise.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "episodes": {
+          "description": "The producing episode(s); omitted when empty, and not read by every method.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fact": {
+          "description": "The fact text.",
+          "type": "string"
+        },
+        "group_id": {
+          "description": "Group the edge belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "Service-clock time the edge was first written (issue #673), zone-less like `created_at`;\nthe empty string for a row written before the column existed.",
+          "type": "string"
+        },
+        "invalid_at": {
+          "description": "When the fact stopped being true, or `null` while it still holds. Database `TIMESTAMP`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The edge's stored name (`RelatesToNode_.name`): `<source name> → <target name>` for an\nextracted edge, not the reclassifiable `relation_type`.",
+          "type": "string"
+        },
+        "relation_type": {
+          "description": "The canonical relation type, or `null` for an unclassified edge.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_descriptions": {
+          "description": "`source_description` of each episode in `episode_uuids`; empty when that is.",
+          "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source_node_uuid": {
+          "description": "UUID of the source entity.",
+          "type": "string"
+        },
+        "target_node_uuid": {
+          "description": "UUID of the target entity.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Edge UUID.",
+          "type": "string"
+        },
+        "valid_at": {
+          "description": "When the fact became true in the world, or `null` when unknown. Database `TIMESTAMP`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valid_at_source": {
+          "description": "`text` or `reference_time`; omitted when not applicable.",
+          "type": "string"
+        },
+        "warrant": {
+          "description": "`assertion` or `cross_group` for a fact with no producing episode; omitted otherwise.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "source_node_uuid",
+        "target_node_uuid",
+        "group_id",
+        "fact",
+        "created_at",
+        "ingested_at",
+        "valid_at",
+        "invalid_at",
+        "attributes",
+        "relation_type",
+        "episode_uuids",
+        "source_descriptions"
+      ],
+      "type": "object"
+    },
+    "GraphEntity": {
+      "description": "One entity (`Entity` node) as the graph reads serialize it. Embeddings are never included.",
+      "properties": {
+        "attributes": {
+          "description": "JSON object serialized as a string.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Database `TIMESTAMP` the entity was created at (caller-supplied event time).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes that mention the entity. Populated only by reads that enrich it\n(`knowledge_get_entity_neighbors`, `knowledge_list_entities`); empty for\n`knowledge_get_nodes_by_group` and `knowledge_resolve_entity`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "Group the entity belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "Service-clock time the entity was first written (issue #673), same zone-less format as\n`created_at`; the empty string for a row written before the column existed.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The single identity-bearing kind (issue #615); always one of `labels`, never empty.",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Type labels, always starting with the `Entity` root label.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Entity name as stored (case preserved).",
+          "type": "string"
+        },
+        "source_descriptions": {
+          "description": "`source_description` of each mentioning episode, index-aligned with `episode_uuids` when\nboth are populated; empty otherwise.",
+          "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "Entity summary text.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Entity UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "group_id",
+        "labels",
+        "kind",
+        "created_at",
+        "ingested_at",
+        "summary",
+        "attributes",
+        "episode_uuids",
+        "source_descriptions"
+      ],
+      "type": "object"
+    },
+    "GraphSupersession": {
+      "description": "Stored supersession state of a fact (present only when it has been superseded).",
+      "properties": {
+        "cause": {
+          "description": "Why belief ended: `corrected` (revision or removal: the fact was never true),\n`document_superseded` (true until the replacing document took effect) or\n`document_removed` (the document was retired with no replacement: true until\n`superseded_at`).",
+          "type": "string"
+        },
+        "in_force_until": {
+          "description": "When the fact stopped being true in the world (RFC 3339): the document's effective date,\nor `superseded_at` for `document_removed`. Absent for a plain correction.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "recorded_at": {
+          "description": "When the document supersession was recorded (RFC 3339); present only with a document\nsupersession record.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "superseded_at": {
+          "description": "When the producing episode's supersession was recorded (RFC 3339, UTC, microseconds).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "superseded_by_document": {
+          "description": "The superseding document; present only for `document_superseded`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "superseded_at"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_get_entity_neighbors: an entity's incident facts and its neighbouring entities.",
+  "properties": {
+    "center_uuid": {
+      "description": "The `entity_uuid` the request asked about, echoed back.",
+      "type": "string"
+    },
+    "count": {
+      "description": "Same as `node_count` (kept for older clients).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edge_count": {
+      "description": "Number of entries in `edges`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges": {
+      "description": "The facts incident to the entity; filtered by `believed_only` when passed.",
+      "items": {
+        "$ref": "#/definitions/GraphEdge"
+      },
+      "type": "array"
+    },
+    "node_count": {
+      "description": "Number of entries in `nodes`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nodes": {
+      "description": "The neighbouring entities (with `episode_uuids` and `source_descriptions` populated).",
+      "items": {
+        "$ref": "#/definitions/GraphEntity"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "center_uuid",
+    "nodes",
+    "edges",
+    "count",
+    "node_count",
+    "edge_count"
+  ],
+  "title": "knowledge_get_entity_neighbors result",
+  "type": "object"
+}

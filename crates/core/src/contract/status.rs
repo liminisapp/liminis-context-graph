@@ -1,6 +1,6 @@
 //! `knowledge_status` result (handlers.rs `handle_knowledge_status`).
 
-use super::Nullable;
+use super::{Nullable, OffsetTimestamp, ZonelessTimestamp};
 use schemars::JsonSchema;
 use std::collections::BTreeMap;
 
@@ -210,10 +210,12 @@ pub struct StatusQueryable {
     pub relationship_count: u64,
     pub legacy_edge_count: u64,
     pub episode_count: u64,
-    pub last_index_time: Nullable<String>,
-    /// Absent on an empty graph.
+    /// Newest episode's `created_at`, zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` on an empty graph.
+    pub last_index_time: Nullable<ZonelessTimestamp>,
+    /// Oldest episode's `created_at`, in a DIFFERENT form from `last_index_time`: RFC 3339 with a
+    /// `Z` offset and whole seconds (`YYYY-MM-DDTHH:MM:SSZ`). Absent on an empty graph.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub index_created_at: Option<String>,
+    pub index_created_at: Option<OffsetTimestamp>,
     pub context_graph_initialized: bool,
     pub connected: bool,
     pub queryable: bool,
@@ -248,8 +250,10 @@ pub struct StatusNotQueryable {
     pub entity_count: Nullable<u64>,
     pub relationship_count: Nullable<u64>,
     pub episode_count: Nullable<u64>,
-    pub last_index_time: Nullable<String>,
-    pub index_created_at: Nullable<String>,
+    /// Always `null` here (the graph is not queryable). Otherwise zone-less UTC.
+    pub last_index_time: Nullable<ZonelessTimestamp>,
+    /// Always `null` here. Otherwise RFC 3339 with a `Z` offset.
+    pub index_created_at: Nullable<OffsetTimestamp>,
     pub context_graph_initialized: bool,
     pub connected: bool,
     pub queryable: bool,

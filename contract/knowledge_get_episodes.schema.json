@@ -1,0 +1,328 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/EpisodesPagedPage"
+    },
+    {
+      "$ref": "#/definitions/EpisodesPage"
+    }
+  ],
+  "definitions": {
+    "Episode": {
+      "description": "One episode, as `knowledge_get_episodes` returns it when no `fields` projection was asked\nfor. Timestamps are database `TIMESTAMP` values: UTC, whole seconds, no offset.",
+      "properties": {
+        "attributes": {
+          "description": "Caller-supplied structured metadata: a JSON object serialized as a string (`\"{}\"` when\nnone).",
+          "type": "string"
+        },
+        "byte_end": {
+          "description": "Document mode only: byte offset one past the episode's text in its revision.",
+          "type": "integer"
+        },
+        "byte_start": {
+          "description": "Document mode only: byte offset of the episode's text in its revision.",
+          "type": "integer"
+        },
+        "chunk_hash": {
+          "description": "Document mode only: SHA-256 of the logical chunk's text.",
+          "type": "string"
+        },
+        "chunk_id": {
+          "description": "The chunk id (equal to `name`) of a chunk-ingest episode. Omitted on legacy rows.",
+          "type": "string"
+        },
+        "content": {
+          "description": "The episode's text.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "The episode's event time (the `reference_time` it was ingested with).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "doc_id": {
+          "description": "The logical document this episode came from. Omitted when none was supplied.",
+          "type": "string"
+        },
+        "entity_edges": {
+          "description": "UUIDs of the entities this episode mentions (despite the name, not edge UUIDs).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "The group the episode belongs to.",
+          "type": "string"
+        },
+        "heading_path": {
+          "description": "Document mode only: headings down to the episode's section (empty for the preamble).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ingested_at": {
+          "description": "When the service first wrote the episode (service clock).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The episode's name: the `chunk_id` for chunk ingest, the minted chunk name for document\ningest, whatever the caller gave `knowledge_add_episode`.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "`primary`, `external`, `derived` or `answer`. Omitted on rows that predate origins (read\nas `primary`).",
+          "type": "string"
+        },
+        "revision_committed_at": {
+          "description": "Document mode only: when that revision committed.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "revision_id": {
+          "description": "Document mode only: the revision the episode was written under.",
+          "type": "string"
+        },
+        "source": {
+          "description": "The source type: `text`, `json` or `message`.",
+          "type": "string"
+        },
+        "source_description": {
+          "description": "Provenance label (see its own description).",
+          "type": "string"
+        },
+        "source_file": {
+          "description": "The source file the episode came from. Omitted on legacy rows and on episodes written by\n`knowledge_add_episode`.",
+          "type": "string"
+        },
+        "superseded_at": {
+          "description": "When the graph stopped believing the episode. Omitted while it is live.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "superseded_by": {
+          "description": "What superseded it: an episode uuid (`superseded_by_kind` `episode`) or a `doc_id`\n(`document`). Omitted while live or when nothing replaced it.",
+          "type": "string"
+        },
+        "superseded_by_kind": {
+          "description": "Kind of `superseded_by`: `episode` or `document`.",
+          "type": "string"
+        },
+        "supersession_reason": {
+          "description": "Why belief ended: `revision`, `chunk_removed`, `document_superseded` or\n`document_removed`.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "The episode's UUID.",
+          "type": "string"
+        },
+        "valid_at": {
+          "description": "The episode's valid-at time (the `reference_time` it was ingested with).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "group_id",
+        "created_at",
+        "ingested_at",
+        "source",
+        "source_description",
+        "content",
+        "valid_at",
+        "entity_edges",
+        "attributes"
+      ],
+      "type": "object"
+    },
+    "EpisodesPage": {
+      "description": "An un-paged read (none of `cursor`, `fields`, `name_prefix` given): complete episodes, newest\nfirst, no cursor.",
+      "properties": {
+        "count": {
+          "description": "Number of episodes returned (`episodes.len()`).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "episodes": {
+          "description": "Up to `last_n` episodes, newest first (by `created_at`, then uuid).",
+          "items": {
+            "$ref": "#/definitions/Episode"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "episodes",
+        "count"
+      ],
+      "type": "object"
+    },
+    "EpisodesPagedPage": {
+      "description": "A paged read (any of `cursor`, `fields`, `name_prefix` given, even empty).",
+      "properties": {
+        "count": {
+          "description": "Number of episodes returned (`episodes.len()`).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "episodes": {
+          "description": "Up to `last_n` episodes, newest first, each projected to the requested `fields` (all keys\nwhen `fields` was not given).",
+          "items": {
+            "$ref": "#/definitions/ProjectedEpisode"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Opaque cursor for the next page; `null` on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "episodes",
+        "count",
+        "next_cursor"
+      ],
+      "type": "object"
+    },
+    "ProjectedEpisode": {
+      "description": "One episode in a paged read: with `fields`, only the requested keys that exist on the episode\nare present; without it, every key of [`Episode`]. Every key therefore is optional here and has\nthe type and meaning it has in [`Episode`].",
+      "properties": {
+        "attributes": {
+          "description": "See `Episode.attributes`.",
+          "type": "string"
+        },
+        "byte_end": {
+          "description": "See `Episode.byte_end`.",
+          "type": "integer"
+        },
+        "byte_start": {
+          "description": "See `Episode.byte_start`.",
+          "type": "integer"
+        },
+        "chunk_hash": {
+          "description": "See `Episode.chunk_hash`.",
+          "type": "string"
+        },
+        "chunk_id": {
+          "description": "See `Episode.chunk_id`.",
+          "type": "string"
+        },
+        "content": {
+          "description": "See `Episode.content`.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "See `Episode.created_at`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "doc_id": {
+          "description": "See `Episode.doc_id`.",
+          "type": "string"
+        },
+        "entity_edges": {
+          "description": "See `Episode.entity_edges`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "See `Episode.group_id`.",
+          "type": "string"
+        },
+        "heading_path": {
+          "description": "See `Episode.heading_path`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ingested_at": {
+          "description": "See `Episode.ingested_at`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "name": {
+          "description": "See `Episode.name`.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "See `Episode.origin`.",
+          "type": "string"
+        },
+        "revision_committed_at": {
+          "description": "See `Episode.revision_committed_at`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "revision_id": {
+          "description": "See `Episode.revision_id`.",
+          "type": "string"
+        },
+        "source": {
+          "description": "See `Episode.source`.",
+          "type": "string"
+        },
+        "source_description": {
+          "description": "See `Episode.source_description`.",
+          "type": "string"
+        },
+        "source_file": {
+          "description": "See `Episode.source_file`.",
+          "type": "string"
+        },
+        "superseded_at": {
+          "description": "See `Episode.superseded_at`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "superseded_by": {
+          "description": "See `Episode.superseded_by`.",
+          "type": "string"
+        },
+        "superseded_by_kind": {
+          "description": "See `Episode.superseded_by_kind`.",
+          "type": "string"
+        },
+        "supersession_reason": {
+          "description": "See `Episode.supersession_reason`.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "See `Episode.uuid`.",
+          "type": "string"
+        },
+        "valid_at": {
+          "description": "See `Episode.valid_at`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_get_episodes: a page of episodes, paged or un-paged.",
+  "title": "knowledge_get_episodes result"
+}

@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RecoverFullDone"
+        }
+      ],
+      "description": "No-op or completed recovery."
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RecoverFullFailed"
+        }
+      ],
+      "description": "Recovery failed."
+    }
+  ],
+  "definitions": {
+    "RecoverFullDone": {
+      "description": "`knowledge_recover_full` outcome when no recovery failed: either a no-op because the database\nis already open, or a completed recovery.",
+      "properties": {
+        "episodes_after": {
+          "description": "Number of episodes after recovery (equal to `episodes_before` for a no-op).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "episodes_before": {
+          "description": "Number of episodes in the database before recovery (the current count for a no-op).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexes_rebuilt": {
+          "description": "Whether the indexes were rebuilt; `false` for a no-op.",
+          "type": "boolean"
+        },
+        "mutations_replayed": {
+          "description": "WAL lines replayed during recovery; `0` for a no-op.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recovery_needed": {
+          "description": "`false` when the database was already open (nothing was done); `true` when a recovery ran.",
+          "type": "boolean"
+        },
+        "success": {
+          "description": "Always `true`.",
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "success",
+        "recovery_needed",
+        "episodes_before",
+        "mutations_replayed",
+        "episodes_after",
+        "indexes_rebuilt"
+      ],
+      "type": "object"
+    },
+    "RecoverFullFailed": {
+      "description": "`knowledge_recover_full` failure: the recovery sequence failed and the service is still\ndegraded.",
+      "properties": {
+        "error": {
+          "description": "Why the recovery failed.",
+          "type": "string"
+        },
+        "success": {
+          "description": "Always `false`.",
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "success",
+        "error"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_recover_full: a no-op (the database is already open), a completed recovery, or a failed recovery (`success: false`).",
+  "title": "knowledge_recover_full result"
+}

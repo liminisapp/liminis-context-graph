@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "WalCheckpoint": {
+      "description": "One active checkpoint, as listed by `knowledge_wal_mark_list`.",
+      "properties": {
+        "generation": {
+          "description": "The WAL stream generation recorded when the checkpoint was created, or `null`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Checkpoint name.",
+          "type": "string"
+        },
+        "reachable": {
+          "description": "Whether a bounded replay to this checkpoint is still possible: the WAL still starts at\nseq 0, still reaches `seq`, and the stream generation has not been reset since. A cheap\nbounds check, not a full gap scan.",
+          "type": "boolean"
+        },
+        "seq": {
+          "description": "WAL line number the checkpoint was taken at (inclusive), or `null` for \"nothing applied\".",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wal_max_seq": {
+          "description": "Highest seq present in the WAL on disk, or `null` when the WAL is empty.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wal_min_seq": {
+          "description": "Lowest seq present in the WAL on disk, or `null` when the WAL is empty.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "seq",
+        "reachable",
+        "wal_min_seq",
+        "wal_max_seq",
+        "generation"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_wal_mark_list: the active checkpoints of one group.",
+  "properties": {
+    "checkpoints": {
+      "description": "Active (non-deleted) checkpoints, sorted by name; empty when none exist.",
+      "items": {
+        "$ref": "#/definitions/WalCheckpoint"
+      },
+      "type": "array"
+    },
+    "group_id": {
+      "description": "The group listed (`liminis` when the request omitted it).",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "group_id",
+    "checkpoints"
+  ],
+  "title": "knowledge_wal_mark_list result",
+  "type": "object"
+}

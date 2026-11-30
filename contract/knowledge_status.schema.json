@@ -356,6 +356,13 @@
         },
         "search_min_score_default": {
           "type": "number"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -462,6 +469,8 @@
           "type": "array"
         },
         "index_created_at": {
+          "description": "Always `null` here. Otherwise RFC 3339 with a `Z` offset.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
           "type": [
             "string",
             "null"
@@ -474,6 +483,8 @@
           "type": "boolean"
         },
         "last_index_time": {
+          "description": "Always `null` here (the graph is not queryable). Otherwise zone-less UTC.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
             "null"
@@ -517,6 +528,13 @@
             "$ref": "#/definitions/WalGroup"
           },
           "type": "object"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -625,7 +643,8 @@
           "type": "array"
         },
         "index_created_at": {
-          "description": "Absent on an empty graph.",
+          "description": "Oldest episode's `created_at`, in a DIFFERENT form from `last_index_time`: RFC 3339 with a\n`Z` offset and whole seconds (`YYYY-MM-DDTHH:MM:SSZ`). Absent on an empty graph.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
           "type": "string"
         },
         "indices_built": {
@@ -635,6 +654,8 @@
           "type": "boolean"
         },
         "last_index_time": {
+          "description": "Newest episode's `created_at`, zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` on an empty graph.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
             "null"
@@ -676,6 +697,13 @@
           },
           "description": "Per-group WAL positions keyed by group id; empty when no WAL root is configured.",
           "type": "object"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

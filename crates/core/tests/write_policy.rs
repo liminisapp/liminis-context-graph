@@ -702,19 +702,24 @@ async fn recover_is_gated_on_a_healthy_db_but_open_when_degraded() {
 }
 
 #[tokio::test]
-async fn unclassified_method_is_refused_when_a_list_is_set() {
+async fn unknown_method_is_not_found_whether_or_not_a_list_is_set() {
+    // Method existence is checked before the write-policy gate (#937, FR-013), so a method that is
+    // not dispatched reports `Method not found` rather than an `unclassified_method` refusal. A
+    // *dispatched* method missing from `CLASSIFICATION` is still refused; the exact-match test
+    // below keeps that state from arising.
     let f = fixture();
-    let v = call(
-        &f,
-        Some(&policy("a")),
-        "knowledge_brand_new_writer",
-        json!({}),
-    )
-    .await;
-    assert_refused(&v, "unclassified_method");
-    // Unset: the pre-existing "method not found" behaviour.
-    let v = call(&f, None, "knowledge_brand_new_writer", json!({})).await;
-    assert_eq!(v["error"]["code"], -32000, "{v}");
+    for p in [Some(policy("a")), None] {
+        let v = call(&f, p.as_ref(), "knowledge_brand_new_writer", json!({})).await;
+        assert_eq!(v["error"]["code"], -32000, "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Method not found: knowledge_brand_new_writer"),
+            "{v}"
+        );
+        assert_not_refused(&v);
+    }
 }
 
 /// `CLASSIFICATION` and the dispatcher must name exactly the same methods: a stale or misspelled

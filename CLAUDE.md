@@ -191,6 +191,8 @@ Tests live in `crates/core/tests/*.rs` AND inline `#[cfg(test)] mod tests { }` b
 
 Adding a new match arm to `handle()` in `crates/core/src/handlers.rs` also requires a new `ToolSpec` entry in `crates/service/src/mcp/tools.rs` (name, description, JSON input schema, scope bucket) — the MCP-over-stdio tool surface (`--mcp-stdio`, see [ADR-0035](docs/adr/0035-mcp-stdio-transport.md)) is a hand-maintained registry, not derived by reflection over the dispatch table. Pick the scope bucket per the table in the README's "MCP-over-stdio transport" section: `read` for queries, `write` for content mutations, `admin` for WAL/lifecycle/index-maintenance operations, or the dedicated `cypher` scope only for a genuine arbitrary-query/mutation escape hatch. `crates/service/src/mcp/tools.rs`'s own tests assert the registry's total count and per-scope bucket sizes — update those counts alongside the new entry.
 
+It also needs a row in `crates/core/src/methods.rs` (name, every top-level param the handler reads, `streams`), the regenerated schemas (`contract/params/`, the result mirror in `crates/core/src/contract/`, and a progress mirror if it streams), and tests — see [CONTRIBUTING.md](CONTRIBUTING.md#published-method-schemas). `crates/core/tests/method_table.rs` and `contract_completeness.rs` fail, naming the method, when any of these is missing (ADR-0937).
+
 ## Toolchain
 
 - Install via `rustup`. Ensure `cargo` and `rustc` are on `PATH` — typically `~/.cargo/bin`, or `/opt/homebrew/opt/rustup/bin` on Apple Silicon with Homebrew-managed rustup.

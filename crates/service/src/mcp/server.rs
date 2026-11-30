@@ -72,10 +72,15 @@ impl<B: McpBackend> LcgMcpServer<B> {
 
     fn to_mcp_tool(spec: &ToolSpec) -> Tool {
         let schema = (spec.input_schema)();
-        let schema_obj = match schema {
+        let mut schema_obj = match schema {
             Value::Object(map) => map,
             other => unreachable!("tool schema must be a JSON object, got {other:?}"),
         };
+        // Issue #937: every tool accepts the reserved strict-mode switch; advertise it centrally
+        // rather than in all 60 `input_schema`s.
+        if let Some(Value::Object(props)) = schema_obj.get_mut("properties") {
+            props.insert("_strict".to_string(), tools::strict_property());
+        }
         // Issue #856: a defaulting write that omits `group_id` writes to `liminis` and returns a
         // `warnings` entry; say so in the one place every such tool description is surfaced.
         let description =

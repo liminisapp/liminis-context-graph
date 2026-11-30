@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_build_indices: the FTS, vector and constraint indexes were (re)built. A failed build is a JSON-RPC error, not a result.",
+  "properties": {
+    "indices_built": {
+      "description": "Always `true`: the build succeeded (a failure is a JSON-RPC error).",
+      "type": "boolean"
+    },
+    "status": {
+      "description": "Always `ok`.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "indices_built"
+  ],
+  "title": "knowledge_build_indices result",
+  "type": "object"
+}

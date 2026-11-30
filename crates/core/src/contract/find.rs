@@ -1,6 +1,6 @@
 //! `knowledge_find_entities` and `knowledge_find_relationships` results.
 
-use super::Nullable;
+use super::{Nullable, OffsetTimestamp, SourceDescription, ZonelessTimestamp};
 use schemars::JsonSchema;
 
 /// `support` annotation: distinct supporting documents per origin.
@@ -33,15 +33,20 @@ pub struct EntityNode {
     pub group_id: String,
     pub labels: Vec<String>,
     pub kind: String,
-    pub created_at: String,
-    pub ingested_at: String,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS` (the stored `TIMESTAMP`); for chunk-derived entities it
+    /// is the chunk's `reference_time`.
+    pub created_at: ZonelessTimestamp,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS`: when the service first wrote the record.
+    pub ingested_at: ZonelessTimestamp,
     pub summary: String,
     /// JSON object serialized as a string.
     pub attributes: String,
     /// Mentioning episodes. With `include_episodes` (#857) these are the live episodes, newest
     /// first, capped; `episode_uuids` and `source_descriptions` are then index-aligned.
     pub episode_uuids: Vec<String>,
-    pub source_descriptions: Vec<String>,
+    /// One per entry of `episode_uuids`. `<source_file>:<chunk_id>` for chunk writes, free-form for
+    /// `knowledge_add_episode`.
+    pub source_descriptions: Vec<SourceDescription>,
     /// Present only with `include_episodes` (#857): de-duplicated source files, not index-aligned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_files: Option<Vec<String>>,
@@ -74,15 +79,18 @@ pub struct EdgeSearchEvidence {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub struct Supersession {
-    /// `corrected` or `document_superseded`.
+    /// `corrected`, `document_superseded` or `document_removed`.
     pub cause: String,
-    pub superseded_at: String,
+    /// RFC 3339 with offset, microsecond precision, always `Z` (belief time, formatted by lcg).
+    pub superseded_at: OffsetTimestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub superseded_by_document: Option<String>,
+    /// RFC 3339 with offset (`Z`, microseconds).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub in_force_until: Option<String>,
+    pub in_force_until: Option<OffsetTimestamp>,
+    /// RFC 3339 with offset (`Z`, microseconds).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub recorded_at: Option<String>,
+    pub recorded_at: Option<OffsetTimestamp>,
 }
 
 /// Belief annotation, present only when `believed_only` or `as_of` was passed.
@@ -112,14 +120,20 @@ pub struct RelationshipEdge {
     pub target_node_uuid: String,
     pub group_id: String,
     pub fact: String,
-    pub created_at: String,
-    pub ingested_at: String,
-    pub valid_at: Nullable<String>,
-    pub invalid_at: Nullable<String>,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS`.
+    pub created_at: ZonelessTimestamp,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS`: when the service first wrote the record.
+    pub ingested_at: ZonelessTimestamp,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` when unknown. A caller-supplied RFC 3339 value
+    /// is normalised to UTC and read back in this form.
+    pub valid_at: Nullable<ZonelessTimestamp>,
+    /// Zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` while the fact has not ended.
+    pub invalid_at: Nullable<ZonelessTimestamp>,
     pub attributes: String,
     pub relation_type: Nullable<String>,
     pub episode_uuids: Vec<String>,
-    pub source_descriptions: Vec<String>,
+    /// `<source_file>:<chunk_id>` for chunk writes, free-form for `knowledge_add_episode`.
+    pub source_descriptions: Vec<SourceDescription>,
     /// Producing episode(s); omitted when empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episodes: Option<Vec<String>>,

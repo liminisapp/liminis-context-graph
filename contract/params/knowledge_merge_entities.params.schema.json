@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_merge_entities. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "alias_names": {
+      "description": "Names of entities to merge away.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "alias_uuids": {
+      "description": "UUIDs of entities to merge away.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "canonical_name": {
+      "description": "Name of the entity to merge into (alternative to canonical_uuid).",
+      "type": "string"
+    },
+    "canonical_uuid": {
+      "description": "UUID of the entity to merge into.",
+      "type": "string"
+    },
+    "dry_run": {
+      "default": false,
+      "description": "Preview the merge plan without writing.",
+      "type": "boolean"
+    },
+    "group_id": {
+      "default": "liminis",
+      "type": "string"
+    },
+    "kind": {
+      "description": "Optional kind restricting canonical_name / alias_names lookups. Omitted: those names span all kinds (a multi-kind canonical_name is an ambiguity error; an alias set spanning kinds is refused).",
+      "type": "string"
+    },
+    "merge_all_by_name": {
+      "default": false,
+      "description": "If true, merge all entities of the canonical's kind sharing its name as aliases.",
+      "type": "boolean"
+    }
+  },
+  "title": "knowledge_merge_entities params",
+  "type": "object"
+}

@@ -1,0 +1,150 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "BindingState": {
+      "description": "Resolution state of a cross-group pointer.",
+      "oneOf": [
+        {
+          "const": "bound",
+          "description": "Resolves to exactly one entity.",
+          "type": "string"
+        },
+        {
+          "const": "unbound",
+          "description": "No current match in the source group.",
+          "type": "string"
+        },
+        {
+          "const": "ambiguous",
+          "description": "More than one candidate currently matches.",
+          "type": "string"
+        }
+      ]
+    },
+    "CrossGroupPointer": {
+      "description": "A semantic pointer to an entity in another group: the assertion (`source_group_id`,\n`endpoint_name`, optional `endpoint_kind`) plus the cached outcome of the last resolution.",
+      "properties": {
+        "binding_state": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BindingState"
+            }
+          ],
+          "description": "Resolution state."
+        },
+        "bound_at_seq": {
+          "description": "The source group's applied WAL sequence number at the last resolution (used by\n`knowledge_rebind_pointers` for its staleness gate); absent if unrecorded.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "endpoint_kind": {
+          "description": "Kind assertion; absent when the pointer resolves across all kinds.",
+          "type": "string"
+        },
+        "endpoint_name": {
+          "description": "Normalized (lower-cased) name of the endpoint entity in that group; this is not\nnecessarily the spelling the request used.",
+          "type": "string"
+        },
+        "resolved_uuid": {
+          "description": "UUID last resolved to; present only when `binding_state` is `bound`.",
+          "type": "string"
+        },
+        "source_group_id": {
+          "description": "The group the endpoint entity lives in.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_group_id",
+        "endpoint_name",
+        "binding_state"
+      ],
+      "type": "object"
+    },
+    "CrossGroupPointers": {
+      "description": "The foreign-endpoint pointers of a new cross-group edge.",
+      "properties": {
+        "dst": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CrossGroupPointer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pointer for the target endpoint; `null` when the target endpoint was given as a `{uuid}`\nin the edge's own group."
+        },
+        "src": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CrossGroupPointer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pointer for the source endpoint; `null` when the source endpoint was given as a `{uuid}`\nin the edge's own group."
+        }
+      },
+      "required": [
+        "src",
+        "dst"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_add_cross_group_edge: the created edge and its foreign endpoint pointers.",
+  "properties": {
+    "cross_group_pointers": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CrossGroupPointers"
+        }
+      ],
+      "description": "Pointers for whichever endpoints are foreign."
+    },
+    "fact": {
+      "description": "The edge's fact text, as supplied.",
+      "type": "string"
+    },
+    "group_id": {
+      "description": "The group that owns the edge (the request's `group_id`).",
+      "type": "string"
+    },
+    "name": {
+      "description": "The edge's name (relation label), from the request's `name`.",
+      "type": "string"
+    },
+    "source_node_uuid": {
+      "description": "UUID of the edge's source entity as currently resolved; the empty string when a foreign\nsource endpoint is `unbound` or `ambiguous` (the edge is still created).",
+      "type": "string"
+    },
+    "target_node_uuid": {
+      "description": "UUID of the edge's target entity as currently resolved; the empty string when a foreign\ntarget endpoint is `unbound` or `ambiguous` (the edge is still created).",
+      "type": "string"
+    },
+    "uuid": {
+      "description": "UUID of the new edge.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "uuid",
+    "name",
+    "group_id",
+    "source_node_uuid",
+    "target_node_uuid",
+    "fact",
+    "cross_group_pointers"
+  ],
+  "title": "knowledge_add_cross_group_edge result",
+  "type": "object"
+}

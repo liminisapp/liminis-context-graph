@@ -1,0 +1,409 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/WalkFound"
+    },
+    {
+      "$ref": "#/definitions/WalkNotFound"
+    }
+  ],
+  "definitions": {
+    "WalkEdgeOut": {
+      "description": "One edge returned by a hop. The provenance keys (`episodes`, `source_files`,\n`episodes_truncated`) appear together, and only with `include_provenance`.",
+      "properties": {
+        "direction_matched": {
+          "description": "Whether the edge direction matched the hop's `out`/`in` direction; `null` for an `any`\nhop and for a self-loop.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "episodes": {
+          "description": "Live producing episodes in recorded order, at most 20. Present only with\n`include_provenance`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "episodes_truncated": {
+          "description": "`true` when more than 20 live producing episodes exist. Present only with\n`include_provenance`.",
+          "type": "boolean"
+        },
+        "fact": {
+          "description": "The fact text.",
+          "type": "string"
+        },
+        "invalid_at": {
+          "description": "When the fact stopped being true (database `TIMESTAMP`), or `null`. Non-null only in\n`history` mode.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relation_type": {
+          "description": "The edge's relation type, falling back to its name; `null` when it has neither.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "score": {
+          "description": "Cosine similarity of the hop phrase to the fact, plus the direction bonus when the edge\ndirection matched.",
+          "type": "number"
+        },
+        "signature_mismatch": {
+          "description": "The edge's endpoint types violate its relation's declared signature.",
+          "type": "boolean"
+        },
+        "source": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WalkEndpointOut"
+            }
+          ],
+          "description": "The edge's source entity."
+        },
+        "source_files": {
+          "description": "Distinct sources (`source_file`, else the composed `source_description`) of all live\nproducing episodes, not only the capped list. Present only with `include_provenance`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WalkEndpointOut"
+            }
+          ],
+          "description": "The edge's target entity."
+        },
+        "uuid": {
+          "description": "Edge UUID.",
+          "type": "string"
+        },
+        "valid_at": {
+          "description": "When the fact became true (database `TIMESTAMP`), or `null`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "uuid",
+        "relation_type",
+        "fact",
+        "source",
+        "target",
+        "valid_at",
+        "invalid_at",
+        "score",
+        "direction_matched",
+        "signature_mismatch"
+      ],
+      "type": "object"
+    },
+    "WalkEndpointOut": {
+      "description": "One end of a walked edge.",
+      "properties": {
+        "name": {
+          "description": "Entity name; empty when the entity could not be read.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Primary entity type; empty when none.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Entity UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "type"
+      ],
+      "type": "object"
+    },
+    "WalkFallbacksOut": {
+      "description": "Which hops (1-based) had a filter fall back to \"all candidates\".",
+      "properties": {
+        "answer_type": {
+          "description": "Hops whose `answer_type` filter matched nothing.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "direction": {
+          "description": "Hops whose hard direction filter matched nothing.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "relation_type": {
+          "description": "Hops whose `relation_types` filter matched nothing.",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "relation_type",
+        "direction",
+        "answer_type"
+      ],
+      "type": "object"
+    },
+    "WalkFound": {
+      "description": "The walk ran.",
+      "properties": {
+        "completion_hop_ran": {
+          "description": "Whether the automatic completion hop ran.",
+          "type": "boolean"
+        },
+        "dead_end_at": {
+          "description": "1-based hop at which the walk could not move; `null` when it did not dead-end.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "direction_mode": {
+          "description": "`soft` or `hard`.",
+          "type": "string"
+        },
+        "facts_text": {
+          "description": "The walked facts as a human-readable bullet list.",
+          "type": "string"
+        },
+        "fallbacks": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WalkFallbacksOut"
+            }
+          ],
+          "description": "Filters that fell back to \"all candidates\"."
+        },
+        "found": {
+          "const": true,
+          "description": "Always `true` in this shape.",
+          "type": "boolean"
+        },
+        "group_ids": {
+          "description": "The groups walked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hops": {
+          "description": "The executed hops, plus the completion hop when it ran.",
+          "items": {
+            "$ref": "#/definitions/WalkHopOut"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "description": "`single`, `list` or `history`.",
+          "type": "string"
+        },
+        "start": {
+          "description": "The request's `start`, echoed back.",
+          "type": "string"
+        },
+        "start_entities": {
+          "description": "Every entity `start` resolved to (an ambiguous name starts the walk from all matches).",
+          "items": {
+            "$ref": "#/definitions/WalkStartEntity"
+          },
+          "type": "array"
+        },
+        "start_entity_count": {
+          "description": "Number of entries in `start_entities`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "found",
+        "start",
+        "group_ids",
+        "mode",
+        "direction_mode",
+        "start_entity_count",
+        "start_entities",
+        "hops",
+        "fallbacks",
+        "completion_hop_ran",
+        "dead_end_at",
+        "facts_text"
+      ],
+      "type": "object"
+    },
+    "WalkHopOut": {
+      "description": "One executed hop.",
+      "properties": {
+        "candidate_count": {
+          "description": "Candidate edges remaining before filtering and orientation dedup.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "completion": {
+          "description": "`true` for the automatic completion hop.",
+          "type": "boolean"
+        },
+        "count": {
+          "description": "Number of entries in `edges`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edges": {
+          "description": "The edges the hop kept, best first.",
+          "items": {
+            "$ref": "#/definitions/WalkEdgeOut"
+          },
+          "type": "array"
+        },
+        "hop": {
+          "description": "1-based hop number; the completion hop is the number of planned hops plus one.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hop",
+        "completion",
+        "candidate_count",
+        "count",
+        "edges"
+      ],
+      "type": "object"
+    },
+    "WalkNotFound": {
+      "description": "`start` did not resolve to any entity.",
+      "properties": {
+        "completion_hop_ran": {
+          "description": "Always `false` in this shape.",
+          "type": "boolean"
+        },
+        "dead_end_at": {
+          "description": "Always `null` in this shape.",
+          "type": "null"
+        },
+        "facts_text": {
+          "description": "Always the empty string in this shape.",
+          "type": "string"
+        },
+        "fallbacks": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WalkFallbacksOut"
+            }
+          ],
+          "description": "All empty in this shape."
+        },
+        "found": {
+          "const": false,
+          "description": "Always `false` in this shape.",
+          "type": "boolean"
+        },
+        "hops": {
+          "description": "Always empty in this shape.",
+          "items": {
+            "$ref": "#/definitions/WalkHopOut"
+          },
+          "type": "array"
+        },
+        "message": {
+          "description": "Human-readable explanation naming `start` and the groups searched.",
+          "type": "string"
+        },
+        "start": {
+          "description": "The request's `start`, echoed back.",
+          "type": "string"
+        },
+        "start_entities": {
+          "description": "Always empty in this shape.",
+          "items": {
+            "$ref": "#/definitions/WalkStartEntity"
+          },
+          "type": "array"
+        },
+        "start_entity_count": {
+          "description": "Always 0 in this shape.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "found",
+        "start",
+        "message",
+        "start_entities",
+        "start_entity_count",
+        "hops",
+        "fallbacks",
+        "completion_hop_ran",
+        "dead_end_at",
+        "facts_text"
+      ],
+      "type": "object"
+    },
+    "WalkStartEntity": {
+      "description": "A resolved walk start entity.",
+      "properties": {
+        "group_id": {
+          "description": "Group of the entity.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Entity name.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Primary entity type: the last label that is not the `Entity` root; empty when none.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Entity UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "type",
+        "group_id"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_walk: a caller-planned typed walk, or `found: false` when the start did not resolve.",
+  "title": "knowledge_walk result"
+}

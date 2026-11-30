@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_process_document. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_progress_token": {
+      "description": "Opt in to streamed progress: any non-null value makes the service write `{\"type\":\"progress\",...}` lines before the final result (see `<method>.progress.schema.json`). Reserved transport key; never reported as an unknown param.",
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "attributes": {
+      "description": "Arbitrary JSON object, stored on every episode of this revision and on the revision record.",
+      "type": "object"
+    },
+    "content": {
+      "description": "The whole document (markdown or plain text), required.",
+      "type": "string"
+    },
+    "deadline_ms": {
+      "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true); units already committed stay and nothing is retired. A commit that has started finishes and the result carries deadline_exceeded: true.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "doc_id": {
+      "description": "Stable identity of the document within the group (required, non-empty). The diff is always against this document's last committed revision.",
+      "type": "string"
+    },
+    "effective_at": {
+      "description": "When this revision took effect; recorded on the revision only (never valid_at, never belief time).",
+      "format": "date-time",
+      "type": "string"
+    },
+    "group_id": {
+      "default": "liminis",
+      "type": "string"
+    },
+    "origin": {
+      "description": "What kind of content this episode is (issue #752): `primary` (a human-written note — the default when omitted), `external` (clipped or imported third-party material), `derived` (an agent-written page or a consolidation) or `answer` (a filed Q&A response). A claim by the caller, not authenticated. `derived` and `answer` episodes are cited but never counted as corroboration, never override primary/external content, and every episode of one `doc_id` must share one origin.",
+      "enum": [
+        "primary",
+        "external",
+        "derived",
+        "answer"
+      ],
+      "type": "string"
+    },
+    "reference_time": {
+      "description": "Extraction reference time, as for knowledge_process_chunk; defaults to now.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "source_path": {
+      "description": "Source path or URL, recorded on the revision and used in each episode's source_description.",
+      "type": "string"
+    },
+    "title": {
+      "description": "Document title, given to the extractor as context and recorded on the revision.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "doc_id",
+    "content"
+  ],
+  "title": "knowledge_process_document params",
+  "type": "object"
+}

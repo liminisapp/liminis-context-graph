@@ -20,6 +20,8 @@
           "type": "string"
         },
         "created_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`: the episode's `reference_time`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": "string"
         },
         "group_id": {
@@ -60,6 +62,7 @@
           "type": "number"
         },
         "source_description": {
+          "description": "`<source_file>:<chunk_id>` for chunk writes; free-form (possibly empty) for\n`knowledge_add_episode`.",
           "type": "string"
         },
         "source_file": {
@@ -70,6 +73,8 @@
           "type": "string"
         },
         "valid_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` when the episode has none.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
             "null"
@@ -118,6 +123,13 @@
     "rerank": {
       "description": "Rerank stage report; present only when reranking ran. Free-form.",
       "type": "object"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
