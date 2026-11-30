@@ -8465,3 +8465,432 @@ async fn parity_hard_delete_rejects_non_boolean_prune_orphans() {
         "{eps}"
     );
 }
+
+// ── #936: reprocess runs survive failed (truncated) classification batches ────
+
+/// Test extractor whose `classify_*` calls fail with `ClassifyTruncated` for the 0-based call
+/// indexes in `fail_calls` (calls are counted per kind) and otherwise assign a fixed verdict to
+/// every item. Models a provider whose cut-off batch is still cut off after its own retry.
+struct TruncatingClassifier {
+    fail_calls: Vec<usize>,
+    entity_label: String,
+    relation_label: String,
+    entity_calls: AtomicUsize,
+    relation_calls: AtomicUsize,
+}
+
+impl TruncatingClassifier {
+    fn new(fail_calls: &[usize]) -> Self {
+        Self {
+            fail_calls: fail_calls.to_vec(),
+            entity_label: "Person".to_string(),
+            relation_label: "AUTHORED".to_string(),
+            entity_calls: AtomicUsize::new(0),
+            relation_calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Extractor for TruncatingClassifier {
+    fn extract<'a>(
+        &'a self,
+        _opts: ExtractOptions<'a>,
+    ) -> BoxFuture<'a, Result<ExtractionOutcome, LcgError>> {
+        Box::pin(async { Ok(ExtractionOutcome::from(ExtractionResult::default())) })
+    }
+
+    fn classify_entities<'a>(
+        &'a self,
+        entities: &'a [(&'a str, &'a str)],
+        _allowed_types: Option<&'a [String]>,
+    ) -> BoxFuture<'a, Result<Vec<String>, LcgError>> {
+        let idx = self.entity_calls.fetch_add(1, Ordering::SeqCst);
+        let fail = self.fail_calls.contains(&idx);
+        let label = self.entity_label.clone();
+        let n = entities.len();
+        Box::pin(async move {
+            if fail {
+                Err(LcgError::ClassifyTruncated { max_tokens: 1728 })
+            } else {
+                Ok(vec![label; n])
+            }
+        })
+    }
+
+    fn classify_relations<'a>(
+        &'a self,
+        edges: &'a [(&'a str, &'a str)],
+        _allowed_types: &'a [(String, Option<String>)],
+    ) -> BoxFuture<'a, Result<Vec<String>, LcgError>> {
+        let idx = self.relation_calls.fetch_add(1, Ordering::SeqCst);
+        let fail = self.fail_calls.contains(&idx);
+        let label = self.relation_label.clone();
+        let n = edges.len();
+        Box::pin(async move {
+            if fail {
+                Err(LcgError::ClassifyTruncated { max_tokens: 1728 })
+            } else {
+                Ok(vec![label; n])
+            }
+        })
+    }
+}
+
+fn seed_council_entities(db: &Arc<Db>, n: usize) {
+    let conn = db.connect().unwrap();
+    for i in 0..n {
+        conn.insert_entity(&EntityRow {
+            uuid: format!("trunc-ent-{i:05}"),
+            name: format!("Entity {i:05}"),
+            group_id: "liminis".to_string(),
+            labels: vec!["Entity".to_string(), "Council".to_string()],
+            created_at: "2026-01-01 00:00:00".to_string(),
+            name_embedding: vec![1.0, 0.0, 0.0, 0.0],
+            summary: format!("summary {i}"),
+            attributes: "{}".to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+}
+
+fn count_entities_with_label(db: &Arc<Db>, n: usize, label: &str) -> usize {
+    let conn = db.connect().unwrap();
+    (0..n)
+        .filter(|i| {
+            conn.get_entity_by_uuid(&format!("trunc-ent-{i:05}"))
+                .unwrap()
+                .unwrap()
+                .labels
+                .iter()
+                .any(|l| l == label)
+        })
+        .count()
+}
+
+fn truncation_entity_state(
+    db: &Arc<Db>,
+    classifier: Arc<TruncatingClassifier>,
+    workspace: &TempDir,
+) -> Arc<AppState> {
+    make_state_with_ontology_and_extractor(
+        db.clone(),
+        make_person_ontology(),
+        classifier,
+        workspace.path().to_path_buf(),
+    )
+}
+
+/// Dry run: a middle batch cut off on every attempt; the other batches' plan entries are kept.
+#[tokio::test]
+async fn test_reprocess_entities_dry_run_failed_middle_batch_keeps_other_batches() {
+    let (db, _dir) = make_db(4);
+    seed_council_entities(&db, 120); // batches of 50, 50, 20
+    let workspace = TempDir::new().unwrap();
+    let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[1])), &workspace);
+
+    let v = dispatch_val(
+        936_01,
+        "knowledge_reprocess_entity_types",
+        json!({"scope": "off_ontology", "dry_run": true}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_01);
+    let r = &v["result"];
+    assert_eq!(r["failed_batches"], 1, "{v}");
+    assert_eq!(r["failed_count"], 50, "{v}");
+    assert_eq!(r["would_reclassify_count"], 70, "{v}");
+    assert_eq!(r["plan"].as_array().unwrap().len(), 70, "{v}");
+    // Dry run mutates nothing.
+    assert_eq!(count_entities_with_label(&db, 120, "Council"), 120);
+}
+
+/// Real run: successful batches are applied; the failed (last, short) batch is untouched.
+#[tokio::test]
+async fn test_reprocess_entities_real_run_applies_successful_batches_when_last_batch_fails() {
+    let (db, _dir) = make_db(4);
+    seed_council_entities(&db, 120);
+    let workspace = TempDir::new().unwrap();
+    let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[2])), &workspace);
+
+    let v = dispatch_val(
+        936_02,
+        "knowledge_reprocess_entity_types",
+        json!({"scope": "off_ontology"}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_02);
+    let r = &v["result"];
+    assert_eq!(r["success"], true, "{v}");
+    assert_eq!(r["failed_batches"], 1, "{v}");
+    assert_eq!(r["failed_count"], 20, "{v}");
+    assert_eq!(r["reclassified_count"], 100, "{v}");
+    // Failed items are not folded into unchanged_count (FR-007).
+    assert_eq!(r["unchanged_count"], 0, "{v}");
+    assert_eq!(count_entities_with_label(&db, 120, "Person"), 100);
+    // The failed batch's entities are exactly as they were.
+    assert_eq!(count_entities_with_label(&db, 120, "Council"), 20);
+}
+
+/// Every batch fails → `success: false` with an error and the failure counts (FR-012).
+#[tokio::test]
+async fn test_reprocess_entities_all_batches_failed_is_failure() {
+    let (db, _dir) = make_db(4);
+    seed_council_entities(&db, 120);
+    let workspace = TempDir::new().unwrap();
+    let state = truncation_entity_state(
+        &db,
+        Arc::new(TruncatingClassifier::new(&[0, 1, 2])),
+        &workspace,
+    );
+
+    let v = dispatch_val(
+        936_03,
+        "knowledge_reprocess_entity_types",
+        json!({"scope": "off_ontology", "dry_run": true}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_03);
+    let r = &v["result"];
+    assert_eq!(r["success"], false, "{v}");
+    assert!(r["error"].as_str().unwrap().contains("all 3"), "{v}");
+    assert_eq!(r["failed_batches"], 3, "{v}");
+    assert_eq!(r["failed_count"], 120, "{v}");
+}
+
+/// No failures → counts are zero and the assignments are as before (FR-011, SC-005).
+#[tokio::test]
+async fn test_reprocess_entities_no_failures_reports_zero_failed() {
+    let (db, _dir) = make_db(4);
+    seed_council_entities(&db, 120);
+    let workspace = TempDir::new().unwrap();
+    let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[])), &workspace);
+
+    let v = dispatch_val(
+        936_04,
+        "knowledge_reprocess_entity_types",
+        json!({"scope": "off_ontology", "dry_run": true}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_04);
+    let r = &v["result"];
+    assert_eq!(r["failed_batches"], 0, "{v}");
+    assert_eq!(r["failed_count"], 0, "{v}");
+    assert_eq!(r["would_reclassify_count"], 120, "{v}");
+}
+
+/// Empty scope still carries the failure fields (stable schema).
+#[tokio::test]
+async fn test_reprocess_entities_empty_scope_carries_zero_failure_fields() {
+    let (db, _dir) = make_db(4);
+    let workspace = TempDir::new().unwrap();
+    let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[])), &workspace);
+
+    let dry = dispatch_val(
+        936_05,
+        "knowledge_reprocess_entity_types",
+        json!({"scope": "off_ontology", "dry_run": true}),
+        Arc::clone(&state),
+    )
+    .await;
+    assert_eq!(dry["result"]["failed_count"], 0, "{dry}");
+    assert_eq!(dry["result"]["failed_batches"], 0, "{dry}");
+    let real = dispatch_val(
+        936_06,
+        "knowledge_reprocess_entity_types",
+        json!({"scope": "off_ontology"}),
+        state,
+    )
+    .await;
+    assert_eq!(real["result"]["failed_count"], 0, "{real}");
+    assert_eq!(real["result"]["failed_batches"], 0, "{real}");
+}
+
+/// SC-001 (scaled down): a many-batch dry run finishes with one batch cut off. Seeding rows is the
+/// cost (about 40 ms each in debug), and the failure path is per-batch, independent of run size,
+/// so 8 batches stand in for the reported ~60-batch / 3,000-entity run.
+#[tokio::test]
+async fn test_reprocess_entities_many_batch_dry_run_finishes_despite_failed_batch() {
+    let (db, _dir) = make_db(4);
+    seed_council_entities(&db, 400); // 8 batches of 50
+    let workspace = TempDir::new().unwrap();
+    let state = truncation_entity_state(&db, Arc::new(TruncatingClassifier::new(&[3])), &workspace);
+
+    let v = dispatch_val(
+        936_07,
+        "knowledge_reprocess_entity_types",
+        json!({"scope": "off_ontology", "dry_run": true}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_07);
+    let r = &v["result"];
+    assert_eq!(r["failed_batches"], 1, "{v}");
+    assert_eq!(r["failed_count"], 50, "{v}");
+    assert_eq!(r["would_reclassify_count"], 350, "{v}");
+}
+
+fn seed_untyped_edges(db: &Arc<Db>, n: usize) {
+    insert_test_entity(
+        db,
+        "trunc-src",
+        "Alice",
+        "liminis",
+        vec!["Entity".to_string()],
+    );
+    insert_test_entity(
+        db,
+        "trunc-dst",
+        "Report",
+        "liminis",
+        vec!["Entity".to_string()],
+    );
+    for i in 0..n {
+        insert_test_edge(
+            db,
+            &format!("trunc-edge-{i:05}"),
+            "trunc-src",
+            "trunc-dst",
+            "liminis",
+            &format!("fact {i:05}"),
+            None,
+        );
+    }
+}
+
+fn edge_relation_types(db: &Arc<Db>, n: usize) -> Vec<Option<String>> {
+    let conn = db.connect().unwrap();
+    (0..n)
+        .map(|i| {
+            conn.get_edge_by_uuid(&format!("trunc-edge-{i:05}"))
+                .unwrap()
+                .unwrap()
+                .relation_type
+                .filter(|t| !t.is_empty())
+        })
+        .collect()
+}
+
+fn truncation_relation_state(
+    db: &Arc<Db>,
+    classifier: Arc<TruncatingClassifier>,
+    workspace: &TempDir,
+) -> Arc<AppState> {
+    make_state_with_ontology_and_extractor(
+        db.clone(),
+        make_relation_ontology(),
+        classifier,
+        workspace.path().to_path_buf(),
+    )
+}
+
+/// Relations, real run: a failed batch's edges keep their `relation_type` (never UNCLASSIFIED,
+/// ADR-0037), and the other batches are applied.
+#[tokio::test]
+async fn test_reprocess_relations_real_run_failed_batch_left_unchanged_not_unclassified() {
+    let (db, _dir) = make_db(4);
+    seed_untyped_edges(&db, 120); // batches of 50, 50, 20
+    let workspace = TempDir::new().unwrap();
+    let state =
+        truncation_relation_state(&db, Arc::new(TruncatingClassifier::new(&[1])), &workspace);
+
+    let v = dispatch_val(
+        936_08,
+        "knowledge_reprocess_relation_types",
+        json!({"group_id": "liminis", "scope": "untyped"}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_08);
+    let r = &v["result"];
+    assert_eq!(r["success"], true, "{v}");
+    assert_eq!(r["failed_batches"], 1, "{v}");
+    assert_eq!(r["failed_count"], 50, "{v}");
+    assert_eq!(r["reclassified_count"], 70, "{v}");
+    assert_eq!(r["unchanged_count"], 0, "{v}");
+    assert!(r["breakdown"]["UNCLASSIFIED"].is_null(), "{v}");
+
+    let types = edge_relation_types(&db, 120);
+    assert_eq!(
+        types
+            .iter()
+            .filter(|t| t.as_deref() == Some("AUTHORED"))
+            .count(),
+        70
+    );
+    assert_eq!(
+        types.iter().filter(|t| t.is_none()).count(),
+        50,
+        "failed batch's edges must be untouched: {types:?}"
+    );
+    assert!(types.iter().all(|t| t.as_deref() != Some("UNCLASSIFIED")));
+}
+
+/// Relations, dry run with the last batch failing: other plan entries kept, counts reported.
+#[tokio::test]
+async fn test_reprocess_relations_dry_run_last_batch_failure() {
+    let (db, _dir) = make_db(4);
+    seed_untyped_edges(&db, 120);
+    let workspace = TempDir::new().unwrap();
+    let state =
+        truncation_relation_state(&db, Arc::new(TruncatingClassifier::new(&[2])), &workspace);
+
+    let v = dispatch_val(
+        936_09,
+        "knowledge_reprocess_relation_types",
+        json!({"group_id": "liminis", "scope": "untyped", "dry_run": true}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_09);
+    let r = &v["result"];
+    assert_eq!(r["failed_batches"], 1, "{v}");
+    assert_eq!(r["failed_count"], 20, "{v}");
+    assert_eq!(r["would_reclassify_count"], 100, "{v}");
+    assert_eq!(r["plan"].as_array().unwrap().len(), 100, "{v}");
+    assert_eq!(r["breakdown"]["AUTHORED"], 100, "{v}");
+}
+
+/// Relations: every batch fails → `success: false` (FR-012); no failures → zero counts.
+#[tokio::test]
+async fn test_reprocess_relations_all_failed_and_no_failure_shapes() {
+    let (db, _dir) = make_db(4);
+    seed_untyped_edges(&db, 120);
+    let workspace = TempDir::new().unwrap();
+
+    let state = truncation_relation_state(
+        &db,
+        Arc::new(TruncatingClassifier::new(&[0, 1, 2])),
+        &workspace,
+    );
+    let v = dispatch_val(
+        936_10,
+        "knowledge_reprocess_relation_types",
+        json!({"group_id": "liminis", "scope": "untyped"}),
+        state,
+    )
+    .await;
+    assert_ok_resp(&v, 936_10);
+    assert_eq!(v["result"]["success"], false, "{v}");
+    assert_eq!(v["result"]["failed_batches"], 3, "{v}");
+    assert_eq!(v["result"]["failed_count"], 120, "{v}");
+    assert!(v["result"]["error"].is_string(), "{v}");
+    assert!(edge_relation_types(&db, 120).iter().all(|t| t.is_none()));
+
+    let state =
+        truncation_relation_state(&db, Arc::new(TruncatingClassifier::new(&[])), &workspace);
+    let v = dispatch_val(
+        936_11,
+        "knowledge_reprocess_relation_types",
+        json!({"group_id": "liminis", "scope": "untyped", "dry_run": true}),
+        state,
+    )
+    .await;
+    assert_eq!(v["result"]["failed_batches"], 0, "{v}");
+    assert_eq!(v["result"]["failed_count"], 0, "{v}");
+    assert_eq!(v["result"]["would_reclassify_count"], 120, "{v}");
+}
