@@ -10,7 +10,7 @@ HNSW vector search, and full-text search in a single embedded service, built on
 search cluster: everything runs in one process, on your machine, against files in your
 workspace.
 
-This page documents **v0.21.0**, built directly from that release tag's `docs/`
+This page documents **v0.21.1**, built directly from that release tag's `docs/`
 tree — not from `main`. Unreleased changes merged to `main` since this tag are not reflected
 here; use the version switcher in the footer to browse other published releases.
 
@@ -363,6 +363,20 @@ when the service is degraded:
 
 The feature table is in [Capabilities](ipc-mcp-reference.md#capabilities).
 
+**Contract-test your client against the schemas.** Every method has a published params schema and
+result schema (and streaming methods a progress-frame schema), so validate the requests you build
+and the responses you read against the release you pin; see
+[Response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937). Two run-time
+behaviours help while you do:
+
+- A request key the method does not read (a typo, or a name lcg does not support, such as `offset`
+  where lcg reads `cursor`) is **not** silently dropped: the result carries a `warnings` entry naming
+  it. Treat a `warnings` entry on a call you wrote as a bug in the call. In tests, send
+  `"_strict": true` to have such a request rejected (`-32602`) before it does anything.
+  See [Unknown params](ipc-mcp-reference.md#unknown-params-warnings-and-strict-mode).
+- A method lcg does not have answers `Method not found: <name>` even when the database is degraded,
+  so a missing method is never mistaken for an outage.
+
 ## Groups
 
 A **group** (`group_id`) is a separate graph inside one workspace, with its own entities, episodes
@@ -510,8 +524,8 @@ passages = call("knowledge_search_passages",
 
 `knowledge_find_entities` and `knowledge_get_entity_neighbors` return `nodes` (and `count`; the
 neighbours call also returns `edges`, `center_uuid`, `node_count` and `edge_count`). The snippets
-show the call shape; the response schemas are in
-[Response contract](ipc-mcp-reference.md#response-contract-json-schemas-issue-852).
+show the call shape; the params, result and progress-frame schemas for every method are in
+[Response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937).
 
 ## Provenance and citations
 
@@ -1627,9 +1641,10 @@ during a rebuild and under any `--writable-groups` policy.
               "literal_object_edges", "move_document", "ontology_edge_direction", "ontology_hash",
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
-              "request_size_limits", "retire_document", "search_min_score_env",
-              "status_episode_breakdown", "test_providers", "unchanged_noop", "walk",
-              "walk_provenance", "writable_groups", "zero_vector_record"],
+              "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
+              "status_episode_breakdown", "strict_params", "test_providers", "unchanged_noop",
+              "unknown_method_degraded", "unknown_params_warnings", "walk", "walk_provenance",
+              "writable_groups", "zero_vector_record"],
  "methods": ["health_check", "knowledge_add_episode", "…"]}
 ```
 
@@ -1679,12 +1694,16 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `process_deadline` | #914 ([ADR-0914](adr/0914-process-deadline-and-inflight-join.md)) | `knowledge_process_chunk` and `knowledge_process_document` accept `deadline_ms`; a request that cannot reach commit in time returns error code `-32006` with `reason: "deadline_exceeded"` and writes nothing, and a deadline that passes once commit has started marks the completed result with `deadline_exceeded: true`. |
 | `process_document` | #785 | `knowledge_process_document` document mode. |
 | `ready_for_reads` | #809, #855 ([ADR-0855](adr/0855-health-check-ready-for-reads.md)) | `health_check` carries `ready_for_reads`, present in every state. |
+| `reprocess_partial_failure` | #936 ([ADR-0936](adr/0936-classify-truncation-recovery.md)) | `knowledge_reprocess_entity_types` and `knowledge_reprocess_relation_types` report `failed_batches` and `failed_count` on every success-shaped response (`0` when nothing failed). `success: true` can therefore mean a **partial** run: classification batches that fail (truncated output, provider error) are left unchanged while the other batches are applied or planned, and `success: false` is returned only when every batch fails. Clients that need a complete run check `failed_count == 0`. |
 | `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are not exposed. See [Request limits](#request-limits). |
 | `retire_document` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_retire_document` supersedes every live episode of a document with reason `document_removed`, deleting nothing. |
 | `search_min_score_env` | #812 ([ADR-0812](adr/0812-search-min-score-env-default.md)) | The default passage-search `min_score` floor can be set by the operator with `LCG_SEARCH_MIN_SCORE`. The configured value is not exposed. |
 | `status_episode_breakdown` | #884 ([ADR-0884](adr/0884-status-episode-breakdown-opt-in.md)) | `knowledge_status` can report a per-group live/superseded episode breakdown. |
+| `strict_params` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A request carrying `"_strict": true` is rejected with `-32602` (`data.reason: "unknown_params"`) when it has a top-level param the method does not read, before any side effect. `_strict` must be a JSON boolean; any other value is `-32602` with `data.reason: "invalid_strict"`. |
 | `test_providers` | #851 ([ADR-0851](adr/0851-test-providers-mode.md)) | This build supports the built-in deterministic `--embedder test` / `--extractor test` mode. It does not mean the mode is active; the active providers are visible in `providers`. |
 | `unchanged_noop` | #858 ([ADR-0858](adr/0858-unchanged-chunk-resubmission-noop.md)) | Resubmitting an unchanged chunk is a no-op reported with status `unchanged`. |
+| `unknown_method_degraded` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A method lcg does not have answers `Method not found: <name>` (`-32000`) in degraded mode as well; the method-existence check runs before the degraded guard. Before, such a call answered `DbUnavailable` (`-32001`). Existing methods keep their degraded behaviour. |
+| `unknown_params_warnings` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A request carrying a top-level param the method does not read still runs as before, and the result gains a `warnings` array naming each such param. A request with only known params gets no `warnings` key from this. |
 | `walk` | #820 ([ADR-0820](adr/0820-caller-plans-walk-no-lcg-llm.md)) | `knowledge_walk` follows typed relations from an entity. |
 | `walk_provenance` | #860 | `knowledge_walk` can include provenance episodes. |
 | `writable_groups` | #742 ([ADR-0742](adr/0742-per-group-write-allow-list.md)) | The `--writable-groups` per-group write allow-list policy. |
@@ -1803,36 +1822,57 @@ about 12 MiB after worst-case JSON escaping). Startup refuses a configuration wh
 variable and `knowledge_process_document`. A `chunk_text` at or under the cap behaves as before,
 including the advisory `warning` (see `knowledge_process_chunk`).
 
-## Response contract (JSON Schemas, issue #852)
+## Response contract (JSON Schemas, issues #852 and #937)
 
-Method *names* are discoverable from the dispatch table; method *result shapes* used to be known
-only from the code that built them, so consumers guessed key names. One such guess shipped a bug:
-a notebook-health view read `knowledge_lint` details by the wrong keys (`details.derived_document`,
-the `causes` map and `finding.reason` were each missed). lcg now publishes a
-[JSON Schema (draft-07)](https://json-schema.org/draft-07/schema) for the result of each of these
-methods, and its own test suite fails when a real response stops validating:
+Method *names* are discoverable from the dispatch table; method *param and result shapes* used to be
+known only from the code that read and built them, so consumers guessed key names. Guesses shipped
+bugs: a notebook-health view read `knowledge_lint` details by the wrong keys, and an audit of one
+consumer against v0.21.0 found about twenty latent mismatches (a progress counter read as
+`mutations_replayed` instead of `mutations_replayed_so_far`, `corrections.aliases` sent as objects,
+`offset` sent where lcg reads `cursor`, a method that does not exist). lcg now publishes
+[JSON Schemas (draft-07)](https://json-schema.org/draft-07/schema) for **every method in the
+dispatch table**, in three kinds, and its own test suite fails when a real request, response or
+progress frame stops validating:
 
-`health_check`, `knowledge_status` (including `wal` and `wal_groups`), `knowledge_search_passages`,
-`knowledge_find_entities`, `knowledge_find_relationships`, `knowledge_process_chunk` and
-`knowledge_lint` (with a per-category `details` shape, discriminated by `category`, and by `reason`
-where one category has two shapes).
+| Kind | File in the release | What it describes |
+|---|---|---|
+| `result` | `<method>.schema.json` | The JSON-RPC `result` of a successful call |
+| `params` | `<method>.params.schema.json` | The `params` object: every top-level key the method reads (aliases included), types, required-ness, defaults and units |
+| `progress` | `<method>.progress.schema.json` | The `{"type":"progress",...}` lines a streaming method writes before its result (only the nine methods that stream: `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_rebuild_from_wal`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reembed_missing`, `knowledge_backfill_summary_embeddings`, `knowledge_reprocess_relation_types`) |
+
+A test fails when a method in the dispatch table lacks a params or result schema (or a streaming
+method lacks a progress schema), and when a schema file exists for a method that is not dispatched,
+so a new method cannot ship without them. See the
+[adding-a-method checklist](https://github.com/liminisapp/liminis-context-graph/blob/main/CONTRIBUTING.md#published-response-schemas).
 
 The schemas live in [`contract/`](https://github.com/liminisapp/liminis-context-graph/tree/main/contract)
-as `<method>.schema.json` and are attached to every GitHub release, next to the binaries, together
-with a `contract-manifest.json` that names the lcg version they belong to:
+(results at the top level, `params/` and `progress/` beneath it) and are attached to every GitHub
+release, flattened next to the binaries under the names above, together with a
+two manifests that name the lcg version they belong to:
+
+- `contract-manifest.json` is unchanged from before #937: **result schemas only**, one entry per method,
+  each `{method, file, sha256}` with no `kind`. Existing readers, including ones that key a map by
+  `method`, keep working.
+- `contract-manifest-v2.json` is the complete index: every result, params and progress schema, each
+  tagged with its `kind`.
 
 ```json
-{ "lcg_version": "0.19.1", "tag": "v0.19.1", "draft": "draft-07",
-  "schemas": [ { "method": "knowledge_lint", "file": "knowledge_lint.schema.json", "sha256": "..." } ] }
+{ "lcg_version": "0.22.0", "tag": "v0.22.0", "draft": "draft-07",
+  "schemas": [ { "method": "knowledge_lint", "kind": "result", "file": "knowledge_lint.schema.json", "sha256": "..." },
+               { "method": "knowledge_lint", "kind": "params", "file": "knowledge_lint.params.schema.json", "sha256": "..." } ] }
 ```
+
+In the v2 manifest `method` repeats across kinds; entries are ordered by method and then result,
+params, progress. Select by `kind` (`jq '.schemas[] | select(.kind == "params")'`) rather than assuming
+one entry per method.
 
 **Fetch them at the version you pin**, exactly as you fetch the binary:
 
 ```sh
-V=v0.19.1   # the lcg version you run
+V=v0.22.0   # the lcg version you run
 BASE=https://github.com/liminisapp/liminis-context-graph/releases/download/$V
-curl -fsSLO $BASE/contract-manifest.json
-for f in $(jq -r '.schemas[].file' contract-manifest.json); do curl -fsSLO "$BASE/$f"; done
+curl -fsSLO $BASE/contract-manifest-v2.json
+for f in $(jq -r '.schemas[].file' contract-manifest-v2.json); do curl -fsSLO "$BASE/$f"; done
 ```
 
 **Validate a recorded response offline** with any draft-07 validator (no engine, no source
@@ -1855,9 +1895,14 @@ jsonschema.Draft7Validator(schema).validate(json.load(open("lint-result.json")))
 
 What the schemas say, and do not say:
 
-- They describe a method's successful `result` only: not JSON-RPC error objects, `_progress_token`
-  progress lines, or the MCP envelope (the MCP tools return the same result inside their own
-  wrapper).
+- Result schemas describe a method's successful `result` only; params schemas the `params` object;
+  progress schemas the streamed `{"type":"progress",...}` lines. None describes JSON-RPC error
+  objects or the MCP envelope (the MCP tools return the same result inside their own wrapper).
+- Params schemas are **open** too: a key that is not listed still validates, because the run-time
+  contract for a stray key is a `warnings` entry (or a rejection under `_strict`), described
+  [below](#unknown-params-warnings-and-strict-mode), not a schema failure. Use the params schema to
+  check the names and shapes *you* send; a key it does not list is a key lcg does not read.
+- Every result schema carries an optional `warnings` array of strings (see below).
 - A field that is always present is `required`. A field that is sometimes omitted is optional
   (`index_created_at` on an empty graph, `source_files` without `include_episodes`, `belief`
   without `believed_only` / `as_of`, `warning` on a normal `process_chunk`, `wal.scope` without a
@@ -1881,6 +1926,58 @@ not breaking: every response that validated against the new schema still validat
 the old one. Every release that changes a schema lists the
 change in the CHANGELOG. Contributors: see
 [CONTRIBUTING.md](https://github.com/liminisapp/liminis-context-graph/blob/main/CONTRIBUTING.md#published-response-schemas).
+
+### Unknown params: warnings and `_strict`
+
+Handlers read the `params` object key by key, so a misspelled or unsupported key used to be dropped
+without a word: `offset` where lcg reads `cursor`, `group_ids` where `knowledge_reprocess_entity_types`
+reads `group_id`, `center_node_uuid`, `corrections_file`, `params` on `knowledge_query_cypher`. The call
+succeeded and did something other than what the client asked.
+
+- **Default: warn and continue.** A top-level `params` key that the method does not read, and that is
+  not reserved, is named in the result's `warnings` array, one entry per key
+  (`unknown param 'offset' for knowledge_get_episodes: ignored`). The call otherwise runs exactly as
+  before. Entries are appended to any `warnings` the method already returns (for example the
+  implicit-default-group warning). A request with only recognised keys gets a byte-identical
+  response: no `warnings` key is added, not even an empty one. The warning is also added to
+  `{"success": false, …}` soft failures (unlike the implicit-default-group warning): a misspelled
+  param is often why the call failed, so `warnings` does not imply success. If a method's result cannot carry
+  `warnings` (not an object, or a `warnings` of another type) the notice is written to the service's
+  stderr instead and the result is left alone.
+- **Strict mode, opt-in per request.** Send `"_strict": true` and the same request is rejected with
+  JSON-RPC error `-32602` (`data: {"reason": "unknown_params", "params": ["offset"]}`) **before any
+  side effect**: no embedding, extraction, database write or WAL event, and before the degraded-mode
+  and write-policy checks. `_strict` is advertised on every MCP tool's input schema and in every
+  params schema. It must be a JSON boolean: any other type (`"true"`, `1`, `null`) is rejected with
+  `-32602` (`data: {"reason": "invalid_strict"}`) instead of silently running in lenient mode.
+- **Reserved keys** `_progress_token` and `_strict` are never reported. Only top-level keys count: the
+  insides of free-form members (`attributes`, `knowledge_query_cypher`'s `query`, ontology and
+  corrections payloads) are never inspected, and an accepted alias (`group_id` next to `group_ids`) is
+  a known key.
+
+### Unknown methods
+
+A method name lcg does not have is answered `Method not found: <name>` (JSON-RPC code `-32000`,
+unchanged) in every state. Method existence is checked **before** the degraded-mode guard, so in
+degraded mode an unknown method no longer looks like a transient `DbUnavailable` outage: a missing
+method (such as a client's `knowledge_recover_autonomous`) fails the same way whether or not the
+database is open. Existing methods keep their degraded behaviour (`DbUnavailable`, or exempt). An
+unknown tool over MCP is reported as an unknown tool before it reaches the service, in standalone and
+attached mode alike.
+
+### String and timestamp formats
+
+The schemas document the formats; nothing on the wire changed.
+
+- **`source_description`** (and each entry of `source_descriptions`) is `<source_file>:<chunk_id>`
+  for chunks written by `knowledge_process_chunk` and document ingest, by construction
+  ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)). For `knowledge_add_episode` it is whatever the caller
+  supplied (free-form, possibly empty).
+- **Timestamps** come in two forms, and each schema field says which: values read from the database
+  are UTC `YYYY-MM-DD HH:MM:SS` with **no zone offset** (a `.ffffff` fraction only when non-zero);
+  values lcg formats itself carry an offset (`2026-01-01T00:00:00.000000+00:00` or `...Z`). A field
+  that can be either, or echoes caller input, is a plain string whose description says so. Switching
+  the zone-less form to RFC 3339 would be a wire change and is deliberately out of scope.
 
 ## MCP-over-stdio transport
 
@@ -3547,6 +3644,18 @@ group from source.
 `knowledge_reprocess_entity_types` never changes an entity's kind and adds an additive
 `kind_disagreements` array (`entity_id`, `entity_name`, `kind`, `classified_type`) — report-only —
 to both its dry-run plan and its result.
+**Failed classification batches (issue #936).** Both reprocess methods classify in batches of 50.
+A batch whose LLM call is cut off by the output-token limit is first retried once with a larger
+limit (still within `LCG_EXTRACTION_MAX_TOKENS_CEILING`); if that also fails — or the call fails for
+any other reason — only that batch fails. Its entities/relations are left exactly as they were, the
+other batches' results are kept (in a dry run they appear in `plan`; in a real run they are applied
+and WAL-durable), and the run continues. Every success-shaped response carries two additive
+integers, both `0` when nothing failed: `failed_batches` (batches that could not be classified) and
+`failed_count` (items in those batches). Failed items are counted in neither `would_reclassify_count`
+/ `reclassified_count` nor `unchanged_count`. A failed item is not retried within the call; re-running
+the same scope picks it up again. Only when **every** batch fails does the call return
+`{success: false, error, failed_batches, failed_count}` (dry run included). Classification calls
+report token usage under role `classify` (previously `extraction`).
 Ontology types flagged `extract: false` are never offered as reclassification targets by `knowledge_reprocess_entity_types` / `knowledge_reprocess_relation_types` (nor by `knowledge_canonicalize_relations`); see [Assert-only types](ontology.md#assert-only-types-extract-false).
 
 ### Typed relation walks (`knowledge_get_ontology`, `knowledge_walk`, issue #820)
@@ -3836,6 +3945,11 @@ genuine fact-based classification instead of lexical matching or pseudo-typing:
   without a separate dry-run call. `plan` and `would_reclassify_count` remain dry-run-only, since
   they describe a proposed mutation rather than one that already happened; `breakdown` is always
   present on a successful apply response, as `{}` when there were zero in-scope candidates.
+- **Failed batches (issue #936).** Both response shapes also carry `failed_batches` and
+  `failed_count` (see the entity-side description above). A failed batch's edges are skipped
+  entirely — they are **not** written as `UNCLASSIFIED` (that sentinel is only for a classifier that
+  answered "none fits") — and re-running the scope picks them up again. If every batch fails the
+  call returns `success: false`.
 
 ### Semantic search maintenance (`backfill_summary_embeddings`)
 
@@ -4156,6 +4270,16 @@ result fields exist for that, both introduced in 0.13.2.
   were all vetoed. The tallies are per chunk; sum them across chunks for a run total.
 
 ### Progress notifications
+
+Every frame a streaming method writes has a published schema,
+`<method>.progress.schema.json`, a `oneOf` over the frame shapes that method emits (each requires
+`type: "progress"`; where the code sets `phase`, `phase` is required with its literal value). For
+`knowledge_process_chunk` and `knowledge_process_document` the transport also writes
+`{"type":"progress","phase":"heartbeat"}` frames to keep the call alive; those two schemas include
+that variant (the other seven streaming methods forward handler frames only). `knowledge_rebuild_from_wal`'s frames count replayed
+mutations as `mutations_replayed_so_far`; its final result and `health_check`'s busy `progress`
+object use the different name `mutations_replayed`. Each is documented in its own schema, so check the
+right one.
 
 Over the socket, `knowledge_process_chunk` and `knowledge_process_document` also stream progress
 when given `_progress_token`; see [Ingestion results](#ingestion-results-process_chunk). Those two
@@ -6047,9 +6171,9 @@ contract, tested in lcg's own CI. See [Test Providers](test-providers.md).
 
 ## Checking your types against lcg's response schemas
 
-lcg publishes a JSON Schema for the result of each method a client typically reads, attached to every
-release and versioned with it (see the
-[response contract](ipc-mcp-reference.md#response-contract-json-schemas-issue-852)). In your own fast unit
+lcg publishes JSON Schemas for the params, the result and (for streaming methods) the progress frames of
+every method, attached to every release and versioned with it (see the
+[response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937)). In your own fast unit
 tests, fetch the schemas at the lcg version you pin, record a response (for example from
 `--embedder test --extractor test`, above), and validate it with a stock draft-07 validator, or generate
 your types from the schemas. This needs no running engine and takes seconds, so a shape drift fails your
@@ -9429,27 +9553,33 @@ conclusion alone is not sufficient. Set `RELEASE_SHA` to the exact commit being 
 Do not treat step 1 alone as sufficient evidence that "full e2e passed." Step 2 is the
 one that actually verifies it.
 
-## Response schemas are release assets
+## Method schemas are release assets
 
-Each release carries the response JSON Schemas (`contract/*.schema.json`) and a generated
-`contract-manifest.json` (`lcg_version`, `tag`, `draft`, and a sha256 per file) as release assets, beside
-the binaries (#852, [ADR-0852](adr/0852-published-response-json-schemas.md)). Consumers fetch them at the
-tag they pin; see the [response contract](ipc-mcp-reference.md#response-contract-json-schemas-issue-852).
+Each release carries the JSON Schemas for every method — results (`contract/*.schema.json`), params
+(`contract/params/*.params.schema.json`) and progress frames (`contract/progress/*.progress.schema.json`),
+flattened into the release — and a generated `contract-manifest.json` (`lcg_version`, `tag`, `draft`, and
+`method` and a sha256 per file; result schemas only, unchanged since #852) and `contract-manifest-v2.json`
+(the same plus `kind`, listing results, params and progress) as release assets, beside the binaries (#852,
+[ADR-0852](adr/0852-published-response-json-schemas.md); #937,
+[ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)). Consumers fetch them at the
+tag they pin; see the [response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937).
 
 - **Nothing to do by hand.** The `host` job in `release.yml` runs
   `scripts/stage-contract-assets.sh <tag> artifacts` just before `gh release create`, which attaches
-  everything in `artifacts/`. The script fails the job if `contract/` holds no schemas or one is
+  everything in `artifacts/`. The script fails the job if `contract/` holds no result, params or
+  progress schemas (a missing `params/` or `progress/` directory included) or one is
   malformed, so a release cannot silently ship without its contract.
 - **The committed schemas are already in sync.** CI's `committed_schemas_match_generated` test fails
-  when `contract/*.schema.json` differ from what the source types generate, and a PR that changes a
+  when `contract/**/*.schema.json` differ from what the source types generate, and a PR that changes a
   schema must also add a `changelog.d/` fragment (or, during the transition, edit `CHANGELOG.md`;
   `scripts/assert-contract-changelog.sh`). Before tagging, run `scripts/assemble-changelog.sh` so the
   fragments are in `## [Unreleased]`, confirm the entries for any schema change mark breaking changes
   (removed or renamed fields, widened types, required fields made optional) as **BREAKING**, and that
   the section is renamed to the version being released, with a fresh empty `## [Unreleased]` added above it.
 - **First check after a release publishes.** `release.yml` does not run on pull requests (ADR-0639), so
-  the asset step is first exercised on a tag. Confirm the release lists the seven
-  `*.schema.json` files and `contract-manifest.json`, and that `jq -r .lcg_version contract-manifest.json`
+  the asset step is first exercised on a tag. Confirm the release lists the `*.schema.json`,
+  `*.params.schema.json` and `*.progress.schema.json` files (one result and one params file per dispatched
+  method, one progress file per streaming method) `contract-manifest.json` and `contract-manifest-v2.json`, and that `jq -r .lcg_version contract-manifest-v2.json`
   matches the tag. If it does not, fix forward; the files can be attached to the existing release with
   `scripts/stage-contract-assets.sh <tag> <dir>` followed by `gh release upload <tag> <dir>/*.json --clobber`.
 
@@ -9831,6 +9961,8 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0907](0907-graph-gold-skeleton-plus-prose-overlay.md) | Graph-Question Gold Is the Skeleton Plus a Prose Overlay; Optional Answers Are Score-Neutral | 2026-11-23 |
 | [0914](0914-process-deadline-and-inflight-join.md) | `process_chunk` / `process_document` Deadline (`deadline_ms`), and Joining a Duplicate In-flight Resubmit | 2026-11-25 |
 | [0914](0914-declined-pipelining-on-one-connection.md) | Pipelining Several Requests on One Connection — Declined | 2026-11-25 |
+| [0936](0936-classify-truncation-recovery.md) | Classification Truncation Recovery and Per-Batch Failure Isolation | 2026-11-29 |
+| [0937](0937-publish-params-and-result-schemas-for-every-method.md) | Params, Result and Progress-Frame Schemas for Every Method; Unknown-Param Reporting; Method-Not-Found Before the Degraded Guard | 2026-11-30 |
 
 ## Historical numbering
 
