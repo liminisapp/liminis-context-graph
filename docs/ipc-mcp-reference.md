@@ -2869,9 +2869,10 @@ result fields exist for that, both introduced in 0.13.2.
 
 Every frame a streaming method writes has a published schema,
 `<method>.progress.schema.json`, a `oneOf` over the frame shapes that method emits (each requires
-`type: "progress"`; where the code sets `phase`, `phase` is required with its literal value). The
-transport also writes `{"type":"progress","phase":"heartbeat"}` frames to keep long calls alive; it is
-a variant of every streaming method's schema. `knowledge_rebuild_from_wal`'s frames count replayed
+`type: "progress"`; where the code sets `phase`, `phase` is required with its literal value). For
+`knowledge_process_chunk` and `knowledge_process_document` the transport also writes
+`{"type":"progress","phase":"heartbeat"}` frames to keep the call alive; those two schemas include
+that variant (the other seven streaming methods forward handler frames only). `knowledge_rebuild_from_wal`'s frames count replayed
 mutations as `mutations_replayed_so_far`; its final result and `health_check`'s busy `progress`
 object use the different name `mutations_replayed`. Each is documented in its own schema, so check the
 right one.

@@ -146,7 +146,11 @@ mod tests {
                 );
             }
         }
-        assert!(diffs.is_empty(), "registry vs core table drift:\n{}", diffs.join("\n"));
+        assert!(
+            diffs.is_empty(),
+            "registry vs core table drift:\n{}",
+            diffs.join("\n")
+        );
     }
 
     #[test]
@@ -184,10 +188,16 @@ mod tests {
         let all = generate();
         assert_eq!(all.len(), methods::METHODS.len());
         for (m, schema) in all {
-            assert_eq!(schema["$schema"], "http://json-schema.org/draft-07/schema#", "{m}");
+            assert_eq!(
+                schema["$schema"], "http://json-schema.org/draft-07/schema#",
+                "{m}"
+            );
             assert_eq!(schema["title"], format!("{m} params"));
             assert_eq!(schema["type"], "object", "{m}");
-            assert!(schema["properties"]["_strict"].is_object(), "{m}: no _strict");
+            assert!(
+                schema["properties"]["_strict"].is_object(),
+                "{m}: no _strict"
+            );
             assert!(
                 schema.get("additionalProperties").is_none(),
                 "{m}: params schemas stay open"
@@ -286,7 +296,10 @@ mod tests {
         for (m, schema) in generate() {
             let p = minimal(&schema);
             let errs = errors(m, &p);
-            assert!(errs.is_empty(), "{m}: minimal payload {p} rejected: {errs:?}");
+            assert!(
+                errs.is_empty(),
+                "{m}: minimal payload {p} rejected: {errs:?}"
+            );
             // And every method accepts the reserved keys.
             let mut with_reserved = p.clone();
             with_reserved["_strict"] = json!(true);
@@ -347,8 +360,9 @@ mod tests {
         }
         // ... and the name the audit should have used is.
         assert!(property_names(&params_schema("knowledge_get_episodes")).contains("cursor"));
-        assert!(property_names(&params_schema("knowledge_reprocess_entity_types"))
-            .contains("group_id"));
+        assert!(
+            property_names(&params_schema("knowledge_reprocess_entity_types")).contains("group_id")
+        );
     }
 
     #[test]

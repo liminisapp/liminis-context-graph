@@ -43,7 +43,7 @@ params a method reads, and nothing on the dispatch path may change shape (ADR-08
   cases (`tests/contract_*.rs`; progress frames are captured through a `progress_tx` channel). Results at
   `contract/<method>.schema.json` keep their names; progress frames are
   `contract/progress/<method>.progress.schema.json`, a `oneOf` over the frame shapes the method emits,
-  including the transport heartbeat. `knowledge_recover*` do not stream and have no progress schema.
+  including, for `process_chunk` and `process_document` (the cooperative-cancel methods), the transport heartbeat. `knowledge_recover*` do not stream and have no progress schema.
   Every result schema gets an optional `warnings` array injected centrally. A method whose real result
   cannot be driven in a test is listed in that test file's `UNEXERCISED` with a reason (ADR-0852 allows a
   derived-from-code gap).

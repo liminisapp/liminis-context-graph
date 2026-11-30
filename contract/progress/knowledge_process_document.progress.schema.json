@@ -1,0 +1,160 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/DocumentChunkedFrame"
+    },
+    {
+      "$ref": "#/definitions/DocumentExtractingFrame"
+    },
+    {
+      "$ref": "#/definitions/DocumentCommittingFrame"
+    },
+    {
+      "$ref": "#/definitions/HeartbeatFrame"
+    }
+  ],
+  "definitions": {
+    "DocumentChunkedFrame": {
+      "description": "Sent once after the document is chunked and diffed against the stored revision.",
+      "properties": {
+        "chunk_count": {
+          "description": "Chunks in the new revision.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "const": "chunked",
+          "description": "Always `chunked`.",
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        },
+        "units_to_extract": {
+          "description": "Units (episodes) the ingest will extract: those of every chunk not `unchanged`.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "chunk_count",
+        "units_to_extract"
+      ],
+      "type": "object"
+    },
+    "DocumentCommittingFrame": {
+      "description": "Sent once extraction is done and the revision's commit begins.",
+      "properties": {
+        "chunk_count": {
+          "description": "Chunks in the revision.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "const": "committing",
+          "description": "Always `committing`.",
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "chunk_count"
+      ],
+      "type": "object"
+    },
+    "DocumentExtractingFrame": {
+      "description": "Sent after each extracted unit. A chunk is cut into one or more units; `extracted` counts\nunits across the whole document, `unit` counts within the chunk.",
+      "properties": {
+        "chunk_count": {
+          "description": "Chunks in the revision.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "chunk_index": {
+          "description": "Zero-based index of the chunk the unit belongs to.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "classification": {
+          "description": "How the chunk compares to the stored revision (`added` or `changed`; `unchanged` chunks\nare not extracted).",
+          "type": "string"
+        },
+        "extracted": {
+          "description": "Units extracted so far across the document.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "const": "extracting",
+          "description": "Always `extracting`.",
+          "type": "string"
+        },
+        "total": {
+          "description": "Units the ingest extracts in all (`units_to_extract` of the `chunked` frame).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        },
+        "unit": {
+          "description": "One-based index of the unit within its chunk.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "units": {
+          "description": "Units in this chunk.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "chunk_index",
+        "chunk_count",
+        "classification",
+        "unit",
+        "units",
+        "extracted",
+        "total"
+      ],
+      "type": "object"
+    },
+    "HeartbeatFrame": {
+      "description": "Keep-alive written by the **transport** (`lcg-service` `connection.rs`), not by the handler,\nevery 10 seconds while a streaming request is in flight, so an idle client socket does not\ntime out during a slow phase. Exactly `{\"type\":\"progress\",\"phase\":\"heartbeat\"}`; it carries\nno counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the\ncooperative methods, `knowledge_process_chunk` and `knowledge_process_document`, get one.",
+      "properties": {
+        "phase": {
+          "const": "heartbeat",
+          "description": "Always `heartbeat`.",
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_process_document: `chunked`, one `extracting` per extracted unit, `committing`, plus the transport heartbeat.",
+  "title": "knowledge_process_document progress frame"
+}
