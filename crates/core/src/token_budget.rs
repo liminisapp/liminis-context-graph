@@ -92,6 +92,28 @@ pub fn next_retry_max_tokens(current: u32, ceiling: u32) -> Option<u32> {
     Some(current.saturating_mul(2).min(ceiling))
 }
 
+/// Per-item output-token allowance for a classification call (issue #936).
+const CLASSIFY_TOKENS_PER_ITEM: u32 = 16;
+/// Fixed overhead (array brackets, preamble slack) for a classification call.
+const CLASSIFY_TOKEN_OVERHEAD: u32 = 64;
+
+/// Output-token limit for a classification call over `batch_len` items:
+/// `max(baseline, 64 + 16 * batch_len)`, clamped to [`resolve_max_tokens_ceiling`]. `baseline` is
+/// the call site's historical fixed limit (512 for entities, 1024 for relations), so the limit
+/// never shrinks. The ceiling is always at least [`MAX_TOKENS_FLOOR`], so it wins over the scaled
+/// value without ever producing an unusably small limit.
+pub fn classify_max_tokens(batch_len: usize, baseline: u32) -> u32 {
+    classify_max_tokens_with_ceiling(batch_len, baseline, resolve_max_tokens_ceiling())
+}
+
+/// [`classify_max_tokens`] with an explicit ceiling (pure; used by tests and callers that have
+/// already resolved the ceiling).
+pub fn classify_max_tokens_with_ceiling(batch_len: usize, baseline: u32, ceiling: u32) -> u32 {
+    let n = u32::try_from(batch_len).unwrap_or(u32::MAX);
+    let scaled = CLASSIFY_TOKEN_OVERHEAD.saturating_add(CLASSIFY_TOKENS_PER_ITEM.saturating_mul(n));
+    scaled.max(baseline).min(ceiling)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +189,32 @@ mod tests {
         if std::env::var("LCG_EXTRACTION_MAX_TOKENS_CEILING").is_err() {
             assert_eq!(resolve_max_tokens_ceiling(), MAX_TOKENS_CEILING_DEFAULT);
         }
+    }
+
+    #[test]
+    fn classify_max_tokens_scales_with_batch_and_exceeds_old_fixed_limit() {
+        assert_eq!(classify_max_tokens_with_ceiling(50, 512, 32_768), 864);
+        assert!(classify_max_tokens_with_ceiling(50, 512, 32_768) > 512);
+        let small = classify_max_tokens_with_ceiling(100, 512, 32_768);
+        let large = classify_max_tokens_with_ceiling(200, 512, 32_768);
+        assert!(large > small);
+    }
+
+    #[test]
+    fn classify_max_tokens_respects_baseline_floor() {
+        assert_eq!(classify_max_tokens_with_ceiling(3, 512, 32_768), 512);
+        assert_eq!(classify_max_tokens_with_ceiling(50, 1024, 32_768), 1024);
+    }
+
+    #[test]
+    fn classify_max_tokens_clamps_to_ceiling() {
+        assert_eq!(
+            classify_max_tokens_with_ceiling(1_000_000, 512, 4_096),
+            4_096
+        );
+        assert_eq!(
+            classify_max_tokens_with_ceiling(usize::MAX, 1024, 32_768),
+            32_768
+        );
     }
 }

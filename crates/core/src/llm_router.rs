@@ -147,6 +147,9 @@ impl LlmRouter {
                 .await
             {
                 Ok(result) => return Ok(result),
+                // A cut-off classification batch is a property of the batch, not of the primary
+                // model: never latch the permanent fallback or demote extraction (#936, ADR-0936).
+                Err(err @ Error::ClassifyTruncated { .. }) => return Err(err),
                 Err(err) => {
                     if let Some(fb) = &self.fallback {
                         if self
@@ -235,6 +238,9 @@ impl LlmRouter {
         {
             match self.primary.classify_relations(edges, allowed_types).await {
                 Ok(result) => return Ok(result),
+                // A cut-off classification batch is a property of the batch, not of the primary
+                // model: never latch the permanent fallback or demote extraction (#936, ADR-0936).
+                Err(err @ Error::ClassifyTruncated { .. }) => return Err(err),
                 Err(err) => {
                     if let Some(fb) = &self.fallback {
                         if self
@@ -713,5 +719,101 @@ mod tests {
         assert!(!router.primary_failed.load(Ordering::Acquire));
         assert!(sink.events().is_empty());
         assert!(router.is_configured());
+    }
+
+    /// Fails every classify call with `ClassifyTruncated` (or a plain error), counting calls.
+    struct ClassifyFailingExtractor {
+        truncated: bool,
+        calls: AtomicUsize,
+    }
+
+    impl ClassifyFailingExtractor {
+        fn err(&self) -> Error {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.truncated {
+                Error::ClassifyTruncated { max_tokens: 1728 }
+            } else {
+                Error::Ipc("provider down".to_string())
+            }
+        }
+    }
+
+    impl Extractor for ClassifyFailingExtractor {
+        fn extract<'a>(
+            &'a self,
+            _opts: ExtractOptions<'a>,
+        ) -> BoxFuture<'a, Result<ExtractionOutcome, Error>> {
+            Box::pin(async { Err(Error::Ipc("unused".to_string())) })
+        }
+
+        fn classify_entities<'a>(
+            &'a self,
+            _entities: &'a [(&'a str, &'a str)],
+            _allowed_types: Option<&'a [String]>,
+        ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+            Box::pin(async move { Err(self.err()) })
+        }
+
+        fn classify_relations<'a>(
+            &'a self,
+            _edges: &'a [(&'a str, &'a str)],
+            _allowed_types: &'a [(String, Option<String>)],
+        ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+            Box::pin(async move { Err(self.err()) })
+        }
+    }
+
+    fn classify_router(
+        truncated: bool,
+    ) -> (
+        LlmRouter,
+        Arc<ClassifyFailingExtractor>,
+        Arc<SucceedingExtractor>,
+        Arc<CaptureSink>,
+    ) {
+        let primary = Arc::new(ClassifyFailingExtractor {
+            truncated,
+            calls: AtomicUsize::new(0),
+        });
+        let fallback = Arc::new(SucceedingExtractor::new());
+        let sink = Arc::new(CaptureSink::new());
+        let router = LlmRouter::new(
+            Arc::clone(&primary) as Arc<dyn Extractor>,
+            "primary-model".to_string(),
+            Some(Arc::clone(&fallback) as Arc<dyn Extractor>),
+            "fallback-model".to_string(),
+            Arc::clone(&sink) as Arc<dyn TelemetrySink>,
+        );
+        (router, primary, fallback, sink)
+    }
+
+    #[tokio::test]
+    async fn classify_truncation_does_not_latch_or_call_the_fallback() {
+        let (router, primary, fallback, sink) = classify_router(true);
+        let allowed = vec![("WORKS_AT".to_string(), None)];
+
+        let e = router.classify_entities(&[("A", "a")], None).await;
+        assert!(matches!(e, Err(Error::ClassifyTruncated { .. })));
+        let r = router.classify_relations(&[("f", "")], &allowed).await;
+        assert!(matches!(r, Err(Error::ClassifyTruncated { .. })));
+
+        assert!(!router.primary_failed.load(Ordering::SeqCst));
+        assert_eq!(primary.calls.load(Ordering::SeqCst), 2);
+        assert!(sink
+            .events()
+            .iter()
+            .all(|ev| !matches!(ev, TelemetryEvent::LlmFallback { .. })));
+        // The fallback was never consulted for either classify route.
+        assert_eq!(fallback.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn classify_other_error_still_latches_the_fallback() {
+        let (router, primary, fallback, _sink) = classify_router(false);
+        let got = router.classify_entities(&[("A", "a")], None).await.unwrap();
+        assert!(got.is_empty());
+        assert!(router.primary_failed.load(Ordering::SeqCst));
+        assert_eq!(primary.calls.load(Ordering::SeqCst), 1);
+        let _ = fallback;
     }
 }

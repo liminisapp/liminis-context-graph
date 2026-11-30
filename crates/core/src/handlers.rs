@@ -7358,12 +7358,19 @@ async fn handle_reprocess_entity_types(
 
     if entities.is_empty() {
         if dry_run {
-            return Ok(json!({ "would_reclassify_count": 0, "plan": [] }));
+            return Ok(json!({
+                "would_reclassify_count": 0,
+                "plan": [],
+                "failed_count": 0,
+                "failed_batches": 0,
+            }));
         }
         return Ok(json!({
             "success": true,
             "reclassified_count": 0,
             "unchanged_count": 0,
+            "failed_count": 0,
+            "failed_batches": 0,
             "group_id": group_id,
         }));
     }
@@ -7396,8 +7403,16 @@ async fn handle_reprocess_entity_types(
             "total": total,
         }));
     }
-    let mut types: Vec<String> = Vec::with_capacity(total);
+    // One slot per entity. `None` marks an item whose batch failed (#936): it is left exactly as it
+    // was and counted in `failed_count`, never in `unchanged_count`. `Some("")` is the classifier's
+    // own "no assignment" (#177 FR-010).
+    let mut types: Vec<Option<String>> = Vec::with_capacity(total);
+    let mut failed_batches: usize = 0;
+    let mut failed_count: usize = 0;
+    let mut total_batches: usize = 0;
+    let mut last_batch_error: Option<String> = None;
     for (i, chunk) in pairs.chunks(corrections::REPROCESS_BATCH_SIZE).enumerate() {
+        total_batches += 1;
         let processed = i * corrections::REPROCESS_BATCH_SIZE;
         if processed > 0 && processed.is_multiple_of(REPROCESS_PROGRESS_EVERY) {
             if let Some(ref tx) = progress_tx {
@@ -7420,16 +7435,36 @@ async fn handle_reprocess_entity_types(
         {
             Ok(mut batch) => {
                 batch.resize(chunk.len(), String::new());
-                types.extend(batch);
+                types.extend(batch.into_iter().map(Some));
             }
             Err(e) => {
-                return Ok(json!({
-                    "success": false,
-                    "group_id": group_id,
-                    "error": format!("Failed to reprocess entity types: {e}"),
-                }));
+                // Fail this batch only (#936): earlier batches' assignments are kept, later
+                // batches still run, and this batch's entities are left unchanged.
+                eprintln!(
+                    "liminis-context-graph: reprocess_entity_types: classification batch {i} \
+                     ({} entities) failed: {e}; leaving them unchanged",
+                    chunk.len()
+                );
+                failed_batches += 1;
+                failed_count += chunk.len();
+                last_batch_error = Some(e.to_string());
+                types.extend(std::iter::repeat_n(None, chunk.len()));
             }
         }
+    }
+
+    if failed_batches == total_batches {
+        return Ok(json!({
+            "success": false,
+            "group_id": group_id,
+            "error": format!(
+                "Failed to reprocess entity types: all {total_batches} classification batches \
+                 failed (last error: {})",
+                last_batch_error.unwrap_or_default()
+            ),
+            "failed_count": failed_count,
+            "failed_batches": failed_batches,
+        }));
     }
 
     // Build plan + updates, applying idempotency and low-confidence skips.
@@ -7439,7 +7474,11 @@ async fn handle_reprocess_entity_types(
     // Entities whose fresh classification disagrees with their identity-bearing kind (issue #616,
     // D3). Report-only: kind is immutable, so a merge-or-split decision is left to a person.
     let mut kind_disagreements: Vec<serde_json::Value> = Vec::new();
-    for (entity, assigned_type) in entities.iter().zip(types.iter()) {
+    for (entity, assigned) in entities.iter().zip(types.iter()) {
+        // Failed batch (#936): leave unchanged; counted in `failed_count`, not `unchanged_count`.
+        let Some(assigned_type) = assigned else {
+            continue;
+        };
         if assigned_type.is_empty() {
             // LLM returned no assignment (FR-010): leave unchanged.
             unchanged_count += 1;
@@ -7483,6 +7522,8 @@ async fn handle_reprocess_entity_types(
             "would_reclassify_count": plan.len(),
             "plan": plan,
             "kind_disagreements": kind_disagreements,
+            "failed_count": failed_count,
+            "failed_batches": failed_batches,
         }));
     }
 
@@ -7653,6 +7694,8 @@ async fn handle_reprocess_entity_types(
         "unchanged_count": unchanged_count,
         "restamped_count": restamped,
         "kind_disagreements": kind_disagreements,
+        "failed_count": failed_count,
+        "failed_batches": failed_batches,
         "group_id": group_id,
     }))
 }

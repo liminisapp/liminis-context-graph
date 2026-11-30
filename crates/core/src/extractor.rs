@@ -16,8 +16,8 @@ use crate::{
     prompts,
     telemetry::{cost_for_usage, now_ms, TelemetryEvent, TelemetrySink},
     token_budget::{
-        compute_initial_max_tokens, next_retry_max_tokens, resolve_max_tokens_ceiling,
-        ExtractionCallType,
+        classify_max_tokens, compute_initial_max_tokens, next_retry_max_tokens,
+        resolve_max_tokens_ceiling, ExtractionCallType,
     },
     types::{
         ExtractedEdge, ExtractedEntity, ExtractionOutcome, ExtractionResult, RequiredFieldsPresent,
@@ -817,9 +817,11 @@ impl AnthropicExtractor {
             .map(|(name, summary)| json!({"name": name, "summary": summary}))
             .collect();
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let initial_max_tokens = classify_max_tokens(entities.len(), 512);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 512,
+            "max_tokens": initial_max_tokens,
             "system": system_value,
             "messages": [
                 {
@@ -835,6 +837,7 @@ impl AnthropicExtractor {
         self.shape_body(&mut body);
 
         let mut attempt = 0u32;
+        let mut truncation_retried = false;
         loop {
             let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
             let status = http_resp.status();
@@ -852,7 +855,28 @@ impl AnthropicExtractor {
                 .json()
                 .await
                 .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
+            self.emit_token_usage_for("classify", &resp);
+
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if resp["stop_reason"].as_str() == Some("max_tokens") {
+                let current = body["max_tokens"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(initial_max_tokens);
+                match classify_retry_limit(current, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        body["max_tokens"] = json!(next);
+                        continue;
+                    }
+                    None => {
+                        return Err(Error::ClassifyTruncated {
+                            max_tokens: current,
+                        })
+                    }
+                }
+            }
 
             let content = resp["content"]
                 .as_array()
@@ -968,9 +992,11 @@ impl AnthropicExtractor {
             .map(|(fact, current_type)| json!({"fact": fact, "current_type": current_type}))
             .collect();
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let initial_max_tokens = classify_max_tokens(edges.len(), 1024);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 1024,
+            "max_tokens": initial_max_tokens,
             "system": system_value,
             "messages": [
                 {
@@ -986,6 +1012,7 @@ impl AnthropicExtractor {
         self.shape_body(&mut body);
 
         let mut attempt = 0u32;
+        let mut truncation_retried = false;
         loop {
             let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
             let status = http_resp.status();
@@ -1003,7 +1030,28 @@ impl AnthropicExtractor {
                 .json()
                 .await
                 .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
+            self.emit_token_usage_for("classify", &resp);
+
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if resp["stop_reason"].as_str() == Some("max_tokens") {
+                let current = body["max_tokens"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(initial_max_tokens);
+                match classify_retry_limit(current, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        body["max_tokens"] = json!(next);
+                        continue;
+                    }
+                    None => {
+                        return Err(Error::ClassifyTruncated {
+                            max_tokens: current,
+                        })
+                    }
+                }
+            }
 
             let content = resp["content"]
                 .as_array()
@@ -2211,8 +2259,26 @@ impl OaiExtractor {
                 .map_err(|e| Error::Ipc(format!("failed to serialize entities: {e}")))?
         );
 
-        let resp = self.send_chat(&system_text, &user_text, 512).await?;
-        self.emit_token_usage(&resp);
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut max_tokens = classify_max_tokens(entities.len(), 512);
+        let mut truncation_retried = false;
+        let resp = loop {
+            let resp = self.send_chat(&system_text, &user_text, max_tokens).await?;
+            self.emit_token_usage_for("classify", &resp);
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if oai_finish_reason(&resp) == Some("length") {
+                match classify_retry_limit(max_tokens, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        max_tokens = next;
+                        continue;
+                    }
+                    None => return Err(Error::ClassifyTruncated { max_tokens }),
+                }
+            }
+            break resp;
+        };
 
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("classify_entities response missing message content".to_string())
@@ -2299,8 +2365,26 @@ impl OaiExtractor {
                 .map_err(|e| Error::Ipc(format!("failed to serialize edges: {e}")))?
         );
 
-        let resp = self.send_chat(&system_text, &user_text, 1024).await?;
-        self.emit_token_usage(&resp);
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut max_tokens = classify_max_tokens(edges.len(), 1024);
+        let mut truncation_retried = false;
+        let resp = loop {
+            let resp = self.send_chat(&system_text, &user_text, max_tokens).await?;
+            self.emit_token_usage_for("classify", &resp);
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if oai_finish_reason(&resp) == Some("length") {
+                match classify_retry_limit(max_tokens, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        max_tokens = next;
+                        continue;
+                    }
+                    None => return Err(Error::ClassifyTruncated { max_tokens }),
+                }
+            }
+            break resp;
+        };
 
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("classify_relations response missing message content".to_string())
@@ -2383,6 +2467,16 @@ enum OaiChatOutcome<T> {
     },
     BudgetExhausted,
     ParseError(Error),
+}
+
+/// Next `max_tokens` for a truncated classification call (issue #936): one doubling retry, clamped
+/// to `ceiling`. `None` when the retry was already spent, or `current` is already at the ceiling
+/// (a larger request is impossible) — the caller then reports `Error::ClassifyTruncated`.
+fn classify_retry_limit(current: u32, ceiling: u32, already_retried: bool) -> Option<u32> {
+    if already_retried {
+        return None;
+    }
+    next_retry_max_tokens(current, ceiling)
 }
 
 fn oai_finish_reason(resp: &Value) -> Option<&str> {
@@ -4008,5 +4102,269 @@ mod tests {
     fn unconfigured_extractor_reports_not_configured() {
         assert!(!UnconfiguredExtractor.is_configured());
         assert!(MockExtractor.is_configured());
+    }
+
+    // ── Classification truncation recovery (issue #936) ───────────────────────
+
+    /// Stub HTTP server that answers each incoming connection with the next queued body (each
+    /// response closes the connection, so one request == one connection) and records every
+    /// request body as parsed JSON. Returns `(url, captured_request_bodies, handle)`.
+    async fn spawn_sequenced_stub_http_server(
+        bodies: Vec<String>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_in = std::sync::Arc::clone(&captured);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            for body in bodies {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = BufReader::new(read_half);
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).await.unwrap_or(0);
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut buf = vec![0u8; content_length];
+                reader.read_exact(&mut buf).await.ok();
+                if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+                    captured_in.lock().unwrap().push(v);
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                write_half.write_all(response.as_bytes()).await.ok();
+            }
+        });
+        (
+            format!("http://{addr}/v1/chat/completions"),
+            captured,
+            handle,
+        )
+    }
+
+    fn oai_body_with_finish(content: &str, finish: &str) -> String {
+        json!({
+            "choices": [{"finish_reason": finish, "message": {"content": content}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+        .to_string()
+    }
+
+    fn anthropic_body_with_stop(text: &str, stop: &str) -> String {
+        json!({
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": stop,
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        })
+        .to_string()
+    }
+
+    fn classify_roles(sink: &CaptureSink) -> Vec<String> {
+        sink.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                TelemetryEvent::TokenUsage { role, .. } => Some(role),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn request_max_tokens(req: &Value) -> u64 {
+        req["max_tokens"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn classify_retry_limit_doubles_once_within_ceiling() {
+        assert_eq!(classify_retry_limit(864, 32_768, false), Some(1728));
+        // Clamped to the ceiling.
+        assert_eq!(classify_retry_limit(3_000, 4_096, false), Some(4_096));
+        // Already at the ceiling: no larger request is possible.
+        assert_eq!(classify_retry_limit(4_096, 4_096, false), None);
+        // The single retry is spent.
+        assert_eq!(classify_retry_limit(864, 32_768, true), None);
+    }
+
+    fn fifty_entities() -> Vec<(String, String)> {
+        (0..50)
+            .map(|i| (format!("Entity{i}"), format!("summary {i}")))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn oai_classify_entities_retries_truncated_response_with_larger_limit() {
+        let ok = r#"{"types": ["Person", "Place"]}"#;
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish(r#"{"types": ["Per"#, "length"),
+            oai_body_with_finish(ok, "stop"),
+        ])
+        .await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let got = extractor
+            .do_classify_entities(&[("A", "a"), ("B", "b")], None)
+            .await
+            .unwrap();
+        assert_eq!(got, vec!["Person", "Place"]);
+
+        let reqs = reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let first = request_max_tokens(&reqs[0]);
+        let second = request_max_tokens(&reqs[1]);
+        assert!(second > first);
+        assert!(second <= u64::from(resolve_max_tokens_ceiling()));
+        assert_eq!(classify_roles(&sink), vec!["classify", "classify"]);
+    }
+
+    #[tokio::test]
+    async fn oai_classify_entities_truncated_twice_is_classify_truncated() {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish(r#"{"types": ["Per"#, "length"),
+            oai_body_with_finish(r#"{"types": ["Person", "Pl"#, "length"),
+        ])
+        .await;
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::new(NoopSink) as _);
+
+        let err = extractor
+            .do_classify_entities(&[("A", "a"), ("B", "b")], None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ClassifyTruncated { .. }), "{err:?}");
+        // Exactly one retry, never a third request.
+        assert_eq!(reqs.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn oai_classify_entities_full_batch_requests_more_than_512_tokens() {
+        let owned = fifty_entities();
+        let entities: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .collect();
+        let types = vec!["Person"; 50];
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![oai_body_with_finish(
+            &json!({"types": types}).to_string(),
+            "stop",
+        )])
+        .await;
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::new(NoopSink) as _);
+
+        let got = extractor
+            .do_classify_entities(&entities, None)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 50);
+        let first = request_max_tokens(&reqs.lock().unwrap()[0]);
+        assert!(
+            first > 512,
+            "full batch must exceed the old fixed 512, got {first}"
+        );
+        assert!(first <= u64::from(resolve_max_tokens_ceiling()));
+    }
+
+    #[tokio::test]
+    async fn oai_classify_relations_retries_then_fails_when_still_truncated() {
+        let allowed = vec![("WORKS_AT".to_string(), None)];
+        // Retry succeeds.
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish(r#"{"types": ["WOR"#, "length"),
+            oai_body_with_finish(r#"{"types": ["WORKS_AT"]}"#, "stop"),
+        ])
+        .await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+        let got = extractor
+            .do_classify_relations(&[("Alice works at Acme", "")], &allowed)
+            .await
+            .unwrap();
+        assert_eq!(got, vec!["WORKS_AT"]);
+        {
+            let reqs = reqs.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(request_max_tokens(&reqs[1]) > request_max_tokens(&reqs[0]));
+        }
+        assert_eq!(classify_roles(&sink), vec!["classify", "classify"]);
+
+        // Truncated on both attempts.
+        let (url, _reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish("{", "length"),
+            oai_body_with_finish("{", "length"),
+        ])
+        .await;
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::new(NoopSink) as _);
+        let err = extractor
+            .do_classify_relations(&[("Alice works at Acme", "")], &allowed)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ClassifyTruncated { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn anthropic_classify_entities_retries_on_stop_reason_max_tokens() {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            anthropic_body_with_stop(r#"["Per"#, "max_tokens"),
+            anthropic_body_with_stop(r#"["Person", "Place"]"#, "end_turn"),
+        ])
+        .await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = AnthropicExtractor::with_url(
+            "test-model".to_string(),
+            "key".to_string(),
+            url,
+            Arc::clone(&sink) as _,
+        );
+
+        let got = extractor
+            .do_classify_entities(&[("A", "a"), ("B", "b")], None)
+            .await
+            .unwrap();
+        assert_eq!(got, vec!["Person", "Place"]);
+
+        let reqs = reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let (first, second) = (request_max_tokens(&reqs[0]), request_max_tokens(&reqs[1]));
+        assert!(second > first && second <= u64::from(resolve_max_tokens_ceiling()));
+        assert_eq!(classify_roles(&sink), vec!["classify", "classify"]);
+    }
+
+    #[tokio::test]
+    async fn anthropic_classify_relations_truncated_twice_is_classify_truncated() {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            anthropic_body_with_stop(r#"["WOR"#, "max_tokens"),
+            anthropic_body_with_stop(r#"["WORKS_AT", "WO"#, "max_tokens"),
+        ])
+        .await;
+        let extractor = AnthropicExtractor::with_url(
+            "test-model".to_string(),
+            "key".to_string(),
+            url,
+            Arc::new(NoopSink) as _,
+        );
+        let allowed = vec![("WORKS_AT".to_string(), None)];
+        let err = extractor
+            .do_classify_relations(&[("a", ""), ("b", "")], &allowed)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ClassifyTruncated { .. }), "{err:?}");
+        assert_eq!(reqs.lock().unwrap().len(), 2);
     }
 }

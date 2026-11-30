@@ -69,6 +69,7 @@ pub const FEATURES: &[&str] = &[
     "process_deadline",
     "process_document",
     "ready_for_reads",
+    "reprocess_partial_failure",
     "request_size_limits",
     "retire_document",
     "search_min_score_env",

@@ -249,7 +249,7 @@ during a rebuild and under any `--writable-groups` policy.
               "literal_object_edges", "move_document", "ontology_edge_direction", "ontology_hash",
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
-              "request_size_limits", "retire_document", "search_min_score_env",
+              "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
               "status_episode_breakdown", "test_providers", "unchanged_noop", "walk",
               "walk_provenance", "writable_groups", "zero_vector_record"],
  "methods": ["health_check", "knowledge_add_episode", "…"]}
@@ -301,6 +301,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `process_deadline` | #914 ([ADR-0914](adr/0914-process-deadline-and-inflight-join.md)) | `knowledge_process_chunk` and `knowledge_process_document` accept `deadline_ms`; a request that cannot reach commit in time returns error code `-32006` with `reason: "deadline_exceeded"` and writes nothing, and a deadline that passes once commit has started marks the completed result with `deadline_exceeded: true`. |
 | `process_document` | #785 | `knowledge_process_document` document mode. |
 | `ready_for_reads` | #809, #855 ([ADR-0855](adr/0855-health-check-ready-for-reads.md)) | `health_check` carries `ready_for_reads`, present in every state. |
+| `reprocess_partial_failure` | #936 ([ADR-0936](adr/0936-classify-truncation-recovery.md)) | `knowledge_reprocess_entity_types` and `knowledge_reprocess_relation_types` report `failed_batches` and `failed_count` on every success-shaped response (`0` when nothing failed). `success: true` can therefore mean a **partial** run: classification batches that fail (truncated output, provider error) are left unchanged while the other batches are applied or planned, and `success: false` is returned only when every batch fails. Clients that need a complete run check `failed_count == 0`. |
 | `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are not exposed. See [Request limits](#request-limits). |
 | `retire_document` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_retire_document` supersedes every live episode of a document with reason `document_removed`, deleting nothing. |
 | `search_min_score_env` | #812 ([ADR-0812](adr/0812-search-min-score-env-default.md)) | The default passage-search `min_score` floor can be set by the operator with `LCG_SEARCH_MIN_SCORE`. The configured value is not exposed. |
@@ -2169,6 +2170,18 @@ group from source.
 `knowledge_reprocess_entity_types` never changes an entity's kind and adds an additive
 `kind_disagreements` array (`entity_id`, `entity_name`, `kind`, `classified_type`) — report-only —
 to both its dry-run plan and its result.
+**Failed classification batches (issue #936).** Both reprocess methods classify in batches of 50.
+A batch whose LLM call is cut off by the output-token limit is first retried once with a larger
+limit (still within `LCG_EXTRACTION_MAX_TOKENS_CEILING`); if that also fails — or the call fails for
+any other reason — only that batch fails. Its entities/relations are left exactly as they were, the
+other batches' results are kept (in a dry run they appear in `plan`; in a real run they are applied
+and WAL-durable), and the run continues. Every success-shaped response carries two additive
+integers, both `0` when nothing failed: `failed_batches` (batches that could not be classified) and
+`failed_count` (items in those batches). Failed items are counted in neither `would_reclassify_count`
+/ `reclassified_count` nor `unchanged_count`. A failed item is not retried within the call; re-running
+the same scope picks it up again. Only when **every** batch fails does the call return
+`{success: false, error, failed_batches, failed_count}` (dry run included). Classification calls
+report token usage under role `classify` (previously `extraction`).
 Ontology types flagged `extract: false` are never offered as reclassification targets by `knowledge_reprocess_entity_types` / `knowledge_reprocess_relation_types` (nor by `knowledge_canonicalize_relations`); see [Assert-only types](ontology.md#assert-only-types-extract-false).
 
 ### Typed relation walks (`knowledge_get_ontology`, `knowledge_walk`, issue #820)
@@ -2458,6 +2471,11 @@ genuine fact-based classification instead of lexical matching or pseudo-typing:
   without a separate dry-run call. `plan` and `would_reclassify_count` remain dry-run-only, since
   they describe a proposed mutation rather than one that already happened; `breakdown` is always
   present on a successful apply response, as `{}` when there were zero in-scope candidates.
+- **Failed batches (issue #936).** Both response shapes also carry `failed_batches` and
+  `failed_count` (see the entity-side description above). A failed batch's edges are skipped
+  entirely — they are **not** written as `UNCLASSIFIED` (that sentinel is only for a classifier that
+  answered "none fits") — and re-running the scope picks them up again. If every batch fails the
+  call returns `success: false`.
 
 ### Semantic search maintenance (`backfill_summary_embeddings`)
 
