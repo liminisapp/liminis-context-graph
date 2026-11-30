@@ -168,6 +168,8 @@ pub async fn reprocess_relation_types(
                 "would_reclassify_count": 0,
                 "plan": [],
                 "breakdown": {},
+                "failed_count": 0,
+                "failed_batches": 0,
             }));
         }
         return Ok(json!({
@@ -176,6 +178,8 @@ pub async fn reprocess_relation_types(
             "unchanged_count": 0,
             "group_id": params.group_id,
             "breakdown": {},
+            "failed_count": 0,
+            "failed_batches": 0,
         }));
     }
 
@@ -186,8 +190,16 @@ pub async fn reprocess_relation_types(
         .collect();
 
     let total = candidates.len();
-    let mut verdicts: Vec<String> = Vec::with_capacity(total);
+    // One slot per edge. `None` marks an edge whose batch failed (#936): it is skipped entirely
+    // (no plan entry, no write, not "unchanged"). It must NOT be modelled as `Some("")`, which is
+    // abstention and writes the UNCLASSIFIED sentinel (ADR-0037).
+    let mut verdicts: Vec<Option<String>> = Vec::with_capacity(total);
+    let mut failed_batches: usize = 0;
+    let mut failed_count: usize = 0;
+    let mut total_batches: usize = 0;
+    let mut last_batch_error: Option<String> = None;
     for (i, chunk) in pairs.chunks(corrections::REPROCESS_BATCH_SIZE).enumerate() {
+        total_batches += 1;
         let processed = i * corrections::REPROCESS_BATCH_SIZE;
         if processed > 0 && processed.is_multiple_of(PROGRESS_EVERY) {
             if let Some(ref tx) = progress_tx {
@@ -210,16 +222,36 @@ pub async fn reprocess_relation_types(
         {
             Ok(mut batch) => {
                 batch.resize(chunk.len(), String::new());
-                verdicts.extend(batch);
+                verdicts.extend(batch.into_iter().map(Some));
             }
             Err(e) => {
-                return Ok(json!({
-                    "success": false,
-                    "group_id": params.group_id,
-                    "error": format!("Failed to reprocess relation types: {e}"),
-                }));
+                // Fail this batch only (#936): other batches' verdicts are kept and this
+                // batch's edges are left exactly as they were.
+                eprintln!(
+                    "liminis-context-graph: reprocess_relation_types: classification batch {i} \
+                     ({} edges) failed: {e}; leaving them unchanged",
+                    chunk.len()
+                );
+                failed_batches += 1;
+                failed_count += chunk.len();
+                last_batch_error = Some(e.to_string());
+                verdicts.extend(std::iter::repeat_n(None, chunk.len()));
             }
         }
+    }
+
+    if failed_batches == total_batches {
+        return Ok(json!({
+            "success": false,
+            "group_id": params.group_id,
+            "error": format!(
+                "Failed to reprocess relation types: all {total_batches} classification \
+                 batches failed (last error: {})",
+                last_batch_error.unwrap_or_default()
+            ),
+            "failed_count": failed_count,
+            "failed_batches": failed_batches,
+        }));
     }
 
     // ── Build plan + updates, applying idempotency (FR-009) ──────────────────
@@ -229,6 +261,10 @@ pub async fn reprocess_relation_types(
     let mut breakdown: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     for (edge, verdict) in candidates.iter().zip(verdicts.iter()) {
+        // Failed batch (#936): skip entirely.
+        let Some(verdict) = verdict else {
+            continue;
+        };
         // FR-008: abstention (empty string) resolves to the literal UNCLASSIFIED sentinel — a
         // real write, unlike entity classification's abstain-means-skip (A4).
         let new_type = if verdict.is_empty() {
@@ -260,6 +296,8 @@ pub async fn reprocess_relation_types(
             "would_reclassify_count": plan.len(),
             "plan": plan,
             "breakdown": breakdown,
+            "failed_count": failed_count,
+            "failed_batches": failed_batches,
         }));
     }
 
@@ -316,6 +354,8 @@ pub async fn reprocess_relation_types(
         "success": true,
         "reclassified_count": reclassified,
         "unchanged_count": unchanged_count,
+        "failed_count": failed_count,
+        "failed_batches": failed_batches,
         "group_id": params.group_id,
         "breakdown": breakdown,
     }))
