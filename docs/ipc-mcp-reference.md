@@ -2169,6 +2169,18 @@ group from source.
 `knowledge_reprocess_entity_types` never changes an entity's kind and adds an additive
 `kind_disagreements` array (`entity_id`, `entity_name`, `kind`, `classified_type`) — report-only —
 to both its dry-run plan and its result.
+**Failed classification batches (issue #936).** Both reprocess methods classify in batches of 50.
+A batch whose LLM call is cut off by the output-token limit is first retried once with a larger
+limit (still within `LCG_EXTRACTION_MAX_TOKENS_CEILING`); if that also fails — or the call fails for
+any other reason — only that batch fails. Its entities/relations are left exactly as they were, the
+other batches' results are kept (in a dry run they appear in `plan`; in a real run they are applied
+and WAL-durable), and the run continues. Every success-shaped response carries two additive
+integers, both `0` when nothing failed: `failed_batches` (batches that could not be classified) and
+`failed_count` (items in those batches). Failed items are counted in neither `would_reclassify_count`
+/ `reclassified_count` nor `unchanged_count`. A failed item is not retried within the call; re-running
+the same scope picks it up again. Only when **every** batch fails does the call return
+`{success: false, error, failed_batches, failed_count}` (dry run included). Classification calls
+report token usage under role `classify` (previously `extraction`).
 Ontology types flagged `extract: false` are never offered as reclassification targets by `knowledge_reprocess_entity_types` / `knowledge_reprocess_relation_types` (nor by `knowledge_canonicalize_relations`); see [Assert-only types](ontology.md#assert-only-types-extract-false).
 
 ### Typed relation walks (`knowledge_get_ontology`, `knowledge_walk`, issue #820)
@@ -2458,6 +2470,11 @@ genuine fact-based classification instead of lexical matching or pseudo-typing:
   without a separate dry-run call. `plan` and `would_reclassify_count` remain dry-run-only, since
   they describe a proposed mutation rather than one that already happened; `breakdown` is always
   present on a successful apply response, as `{}` when there were zero in-scope candidates.
+- **Failed batches (issue #936).** Both response shapes also carry `failed_batches` and
+  `failed_count` (see the entity-side description above). A failed batch's edges are skipped
+  entirely — they are **not** written as `UNCLASSIFIED` (that sentinel is only for a classifier that
+  answered "none fits") — and re-running the scope picks them up again. If every batch fails the
+  call returns `success: false`.
 
 ### Semantic search maintenance (`backfill_summary_embeddings`)
 
