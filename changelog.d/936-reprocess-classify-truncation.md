@@ -4,7 +4,7 @@
 
 ### Response schemas
 
-- **`failed_batches` and `failed_count` added to both reprocess responses (#936).** Additive integers, present (and `0`) on every success-shaped dry-run and apply response, including the empty-scope ones; clients that ignore unknown keys (the Liminis app) are unaffected. `success: false` is now returned only when every batch fails; a partially failed run returns `success: true` with non-zero counts. Items in failed batches are excluded from `reclassified_count`, `would_reclassify_count` and `unchanged_count`.
+- **`failed_batches` and `failed_count` added to both reprocess responses (#936).** Additive integers, present (and `0`) on every success-shaped dry-run and apply response, including the empty-scope ones; clients that ignore unknown keys (the Liminis app) are unaffected. `success: false` is now returned only when every batch fails; a partially failed run returns `success: true` with non-zero counts. Items in failed batches are excluded from `reclassified_count`, `would_reclassify_count` and `unchanged_count`. Raw-socket clients can detect this behaviour through the new `reprocess_partial_failure` feature string in `knowledge_capabilities`; since `success: true` can now mean a partial run, clients that need a complete run should check `failed_count == 0`. Not BREAKING.
 
 ### Changed
 
