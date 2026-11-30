@@ -62,27 +62,32 @@ conclusion alone is not sufficient. Set `RELEASE_SHA` to the exact commit being 
 Do not treat step 1 alone as sufficient evidence that "full e2e passed." Step 2 is the
 one that actually verifies it.
 
-## Response schemas are release assets
+## Method schemas are release assets
 
-Each release carries the response JSON Schemas (`contract/*.schema.json`) and a generated
-`contract-manifest.json` (`lcg_version`, `tag`, `draft`, and a sha256 per file) as release assets, beside
-the binaries (#852, [ADR-0852](adr/0852-published-response-json-schemas.md)). Consumers fetch them at the
-tag they pin; see the [response contract](ipc-mcp-reference.md#response-contract-json-schemas-issue-852).
+Each release carries the JSON Schemas for every method — results (`contract/*.schema.json`), params
+(`contract/params/*.params.schema.json`) and progress frames (`contract/progress/*.progress.schema.json`),
+flattened into the release — and a generated `contract-manifest.json` (`lcg_version`, `tag`, `draft`, and
+`method`, `kind` and a sha256 per file) as release assets, beside the binaries (#852,
+[ADR-0852](adr/0852-published-response-json-schemas.md); #937,
+[ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)). Consumers fetch them at the
+tag they pin; see the [response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937).
 
 - **Nothing to do by hand.** The `host` job in `release.yml` runs
   `scripts/stage-contract-assets.sh <tag> artifacts` just before `gh release create`, which attaches
-  everything in `artifacts/`. The script fails the job if `contract/` holds no schemas or one is
+  everything in `artifacts/`. The script fails the job if `contract/` holds no result, params or
+  progress schemas (a missing `params/` or `progress/` directory included) or one is
   malformed, so a release cannot silently ship without its contract.
 - **The committed schemas are already in sync.** CI's `committed_schemas_match_generated` test fails
-  when `contract/*.schema.json` differ from what the source types generate, and a PR that changes a
+  when `contract/**/*.schema.json` differ from what the source types generate, and a PR that changes a
   schema must also add a `changelog.d/` fragment (or, during the transition, edit `CHANGELOG.md`;
   `scripts/assert-contract-changelog.sh`). Before tagging, run `scripts/assemble-changelog.sh` so the
   fragments are in `## [Unreleased]`, confirm the entries for any schema change mark breaking changes
   (removed or renamed fields, widened types, required fields made optional) as **BREAKING**, and that
   the section is renamed to the version being released, with a fresh empty `## [Unreleased]` added above it.
 - **First check after a release publishes.** `release.yml` does not run on pull requests (ADR-0639), so
-  the asset step is first exercised on a tag. Confirm the release lists the seven
-  `*.schema.json` files and `contract-manifest.json`, and that `jq -r .lcg_version contract-manifest.json`
+  the asset step is first exercised on a tag. Confirm the release lists the `*.schema.json`,
+  `*.params.schema.json` and `*.progress.schema.json` files (one result and one params file per dispatched
+  method, one progress file per streaming method) and `contract-manifest.json`, and that `jq -r .lcg_version contract-manifest.json`
   matches the tag. If it does not, fix forward; the files can be attached to the existing release with
   `scripts/stage-contract-assets.sh <tag> <dir>` followed by `gh release upload <tag> <dir>/*.json --clobber`.
 

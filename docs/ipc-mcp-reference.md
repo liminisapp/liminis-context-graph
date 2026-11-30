@@ -426,33 +426,49 @@ about 12 MiB after worst-case JSON escaping). Startup refuses a configuration wh
 variable and `knowledge_process_document`. A `chunk_text` at or under the cap behaves as before,
 including the advisory `warning` (see `knowledge_process_chunk`).
 
-## Response contract (JSON Schemas, issue #852)
+## Response contract (JSON Schemas, issues #852 and #937)
 
-Method *names* are discoverable from the dispatch table; method *result shapes* used to be known
-only from the code that built them, so consumers guessed key names. One such guess shipped a bug:
-a notebook-health view read `knowledge_lint` details by the wrong keys (`details.derived_document`,
-the `causes` map and `finding.reason` were each missed). lcg now publishes a
-[JSON Schema (draft-07)](https://json-schema.org/draft-07/schema) for the result of each of these
-methods, and its own test suite fails when a real response stops validating:
+Method *names* are discoverable from the dispatch table; method *param and result shapes* used to be
+known only from the code that read and built them, so consumers guessed key names. Guesses shipped
+bugs: a notebook-health view read `knowledge_lint` details by the wrong keys, and an audit of one
+consumer against v0.21.0 found about twenty latent mismatches (a progress counter read as
+`mutations_replayed` instead of `mutations_replayed_so_far`, `corrections.aliases` sent as objects,
+`offset` sent where lcg reads `cursor`, a method that does not exist). lcg now publishes
+[JSON Schemas (draft-07)](https://json-schema.org/draft-07/schema) for **every method in the
+dispatch table**, in three kinds, and its own test suite fails when a real request, response or
+progress frame stops validating:
 
-`health_check`, `knowledge_status` (including `wal` and `wal_groups`), `knowledge_search_passages`,
-`knowledge_find_entities`, `knowledge_find_relationships`, `knowledge_process_chunk` and
-`knowledge_lint` (with a per-category `details` shape, discriminated by `category`, and by `reason`
-where one category has two shapes).
+| Kind | File in the release | What it describes |
+|---|---|---|
+| `result` | `<method>.schema.json` | The JSON-RPC `result` of a successful call |
+| `params` | `<method>.params.schema.json` | The `params` object: every top-level key the method reads (aliases included), types, required-ness, defaults and units |
+| `progress` | `<method>.progress.schema.json` | The `{"type":"progress",...}` lines a streaming method writes before its result (only the nine methods that stream: `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_rebuild_from_wal`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reembed_missing`, `knowledge_backfill_summary_embeddings`, `knowledge_reprocess_relation_types`) |
+
+A test fails when a method in the dispatch table lacks a params or result schema (or a streaming
+method lacks a progress schema), and when a schema file exists for a method that is not dispatched,
+so a new method cannot ship without them. See the
+[adding-a-method checklist](https://github.com/liminisapp/liminis-context-graph/blob/main/CONTRIBUTING.md#published-response-schemas).
 
 The schemas live in [`contract/`](https://github.com/liminisapp/liminis-context-graph/tree/main/contract)
-as `<method>.schema.json` and are attached to every GitHub release, next to the binaries, together
-with a `contract-manifest.json` that names the lcg version they belong to:
+(results at the top level, `params/` and `progress/` beneath it) and are attached to every GitHub
+release, flattened next to the binaries under the names above, together with a
+`contract-manifest.json` that names the lcg version they belong to and tags each file with its
+`kind`:
 
 ```json
-{ "lcg_version": "0.19.1", "tag": "v0.19.1", "draft": "draft-07",
-  "schemas": [ { "method": "knowledge_lint", "file": "knowledge_lint.schema.json", "sha256": "..." } ] }
+{ "lcg_version": "0.22.0", "tag": "v0.22.0", "draft": "draft-07",
+  "schemas": [ { "method": "knowledge_lint", "kind": "result", "file": "knowledge_lint.schema.json", "sha256": "..." },
+               { "method": "knowledge_lint", "kind": "params", "file": "knowledge_lint.params.schema.json", "sha256": "..." } ] }
 ```
+
+`method` repeats across kinds; entries are ordered by method and then result, params, progress.
+Select by `kind` (`jq '.schemas[] | select(.kind == "result")'`) rather than assuming one entry per
+method.
 
 **Fetch them at the version you pin**, exactly as you fetch the binary:
 
 ```sh
-V=v0.19.1   # the lcg version you run
+V=v0.22.0   # the lcg version you run
 BASE=https://github.com/liminisapp/liminis-context-graph/releases/download/$V
 curl -fsSLO $BASE/contract-manifest.json
 for f in $(jq -r '.schemas[].file' contract-manifest.json); do curl -fsSLO "$BASE/$f"; done
@@ -478,9 +494,14 @@ jsonschema.Draft7Validator(schema).validate(json.load(open("lint-result.json")))
 
 What the schemas say, and do not say:
 
-- They describe a method's successful `result` only: not JSON-RPC error objects, `_progress_token`
-  progress lines, or the MCP envelope (the MCP tools return the same result inside their own
-  wrapper).
+- Result schemas describe a method's successful `result` only; params schemas the `params` object;
+  progress schemas the streamed `{"type":"progress",...}` lines. None describes JSON-RPC error
+  objects or the MCP envelope (the MCP tools return the same result inside their own wrapper).
+- Params schemas are **open** too: a key that is not listed still validates, because the run-time
+  contract for a stray key is a `warnings` entry (or a rejection under `_strict`), described
+  [below](#unknown-params-warnings-and-strict-mode), not a schema failure. Use the params schema to
+  check the names and shapes *you* send; a key it does not list is a key lcg does not read.
+- Every result schema carries an optional `warnings` array of strings (see below).
 - A field that is always present is `required`. A field that is sometimes omitted is optional
   (`index_created_at` on an empty graph, `source_files` without `include_episodes`, `belief`
   without `believed_only` / `as_of`, `warning` on a normal `process_chunk`, `wal.scope` without a
@@ -504,6 +525,55 @@ not breaking: every response that validated against the new schema still validat
 the old one. Every release that changes a schema lists the
 change in the CHANGELOG. Contributors: see
 [CONTRIBUTING.md](https://github.com/liminisapp/liminis-context-graph/blob/main/CONTRIBUTING.md#published-response-schemas).
+
+### Unknown params: warnings and `_strict`
+
+Handlers read the `params` object key by key, so a misspelled or unsupported key used to be dropped
+without a word: `offset` where lcg reads `cursor`, `group_ids` where `knowledge_reprocess_entity_types`
+reads `group_id`, `center_node_uuid`, `corrections_file`, `params` on `knowledge_query_cypher`. The call
+succeeded and did something other than what the client asked.
+
+- **Default: warn and continue.** A top-level `params` key that the method does not read, and that is
+  not reserved, is named in the result's `warnings` array, one entry per key
+  (`unknown param 'offset' for knowledge_get_episodes: ignored`). The call otherwise runs exactly as
+  before. Entries are appended to any `warnings` the method already returns (for example the
+  implicit-default-group warning). A request with only recognised keys gets a byte-identical
+  response: no `warnings` key is added, not even an empty one. If a method's result cannot carry
+  `warnings` (not an object, or a `warnings` of another type) the notice is written to the service's
+  stderr instead and the result is left alone.
+- **Strict mode, opt-in per request.** Send `"_strict": true` and the same request is rejected with
+  JSON-RPC error `-32602` (`data: {"reason": "unknown_params", "params": ["offset"]}`) **before any
+  side effect**: no embedding, extraction, database write or WAL event, and before the degraded-mode
+  and write-policy checks. `_strict` is advertised on every MCP tool's input schema and in every
+  params schema.
+- **Reserved keys** `_progress_token` and `_strict` are never reported. Only top-level keys count: the
+  insides of free-form members (`attributes`, `knowledge_query_cypher`'s `query`, ontology and
+  corrections payloads) are never inspected, and an accepted alias (`group_id` next to `group_ids`) is
+  a known key.
+
+### Unknown methods
+
+A method name lcg does not have is answered `Method not found: <name>` (JSON-RPC code `-32000`,
+unchanged) in every state. Method existence is checked **before** the degraded-mode guard, so in
+degraded mode an unknown method no longer looks like a transient `DbUnavailable` outage: a missing
+method (such as a client's `knowledge_recover_autonomous`) fails the same way whether or not the
+database is open. Existing methods keep their degraded behaviour (`DbUnavailable`, or exempt). An
+unknown tool over MCP is reported as an unknown tool before it reaches the service, in standalone and
+attached mode alike.
+
+### String and timestamp formats
+
+The schemas document the formats; nothing on the wire changed.
+
+- **`source_description`** (and each entry of `source_descriptions`) is `<source_file>:<chunk_id>`
+  for chunks written by `knowledge_process_chunk` and document ingest, by construction
+  ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)). For `knowledge_add_episode` it is whatever the caller
+  supplied (free-form, possibly empty).
+- **Timestamps** come in two forms, and each schema field says which: values read from the database
+  are UTC `YYYY-MM-DD HH:MM:SS` with **no zone offset** (a `.ffffff` fraction only when non-zero);
+  values lcg formats itself carry an offset (`2026-01-01T00:00:00.000000+00:00` or `...Z`). A field
+  that can be either, or echoes caller input, is a plain string whose description says so. Switching
+  the zone-less form to RFC 3339 would be a wire change and is deliberately out of scope.
 
 ## MCP-over-stdio transport
 
@@ -2796,6 +2866,15 @@ result fields exist for that, both introduced in 0.13.2.
   were all vetoed. The tallies are per chunk; sum them across chunks for a run total.
 
 ### Progress notifications
+
+Every frame a streaming method writes has a published schema,
+`<method>.progress.schema.json`, a `oneOf` over the frame shapes that method emits (each requires
+`type: "progress"`; where the code sets `phase`, `phase` is required with its literal value). The
+transport also writes `{"type":"progress","phase":"heartbeat"}` frames to keep long calls alive; it is
+a variant of every streaming method's schema. `knowledge_rebuild_from_wal`'s frames count replayed
+mutations as `mutations_replayed_so_far`; its final result and `health_check`'s busy `progress`
+object use the different name `mutations_replayed`. Each is documented in its own schema, so check the
+right one.
 
 Over the socket, `knowledge_process_chunk` and `knowledge_process_document` also stream progress
 when given `_progress_token`; see [Ingestion results](#ingestion-results-process_chunk). Those two

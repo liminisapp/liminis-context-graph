@@ -15,9 +15,9 @@ contract, tested in lcg's own CI. See [Test Providers](test-providers.md).
 
 ## Checking your types against lcg's response schemas
 
-lcg publishes a JSON Schema for the result of each method a client typically reads, attached to every
-release and versioned with it (see the
-[response contract](ipc-mcp-reference.md#response-contract-json-schemas-issue-852)). In your own fast unit
+lcg publishes JSON Schemas for the params, the result and (for streaming methods) the progress frames of
+every method, attached to every release and versioned with it (see the
+[response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937)). In your own fast unit
 tests, fetch the schemas at the lcg version you pin, record a response (for example from
 `--embedder test --extractor test`, above), and validate it with a stock draft-07 validator, or generate
 your types from the schemas. This needs no running engine and takes seconds, so a shape drift fails your

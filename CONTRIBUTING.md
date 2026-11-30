@@ -332,36 +332,54 @@ If a release build fails: delete the local and remote tags (`git tag --delete vX
 `git push --delete origin vX.Y.Z`), fix the issue on a branch, merge it, then re-tag the
 corrected commit and re-push.
 
-## Published response schemas
+## Published method schemas
 
-The results of `health_check`, `knowledge_status`, `knowledge_search_passages`,
-`knowledge_find_entities`, `knowledge_find_relationships`, `knowledge_process_chunk` and
-`knowledge_lint` have a published JSON Schema in [`contract/`](contract/), shipped with each release
-([ADR-0852](docs/adr/0852-published-response-json-schemas.md); consumer docs in the
-[IPC & MCP reference](docs/ipc-mcp-reference.md#response-contract-json-schemas-issue-852)). If you change
-what one of those methods returns:
+**Every** method in the dispatch table has a published JSON Schema for its `params` and its `result`,
+and every method that streams progress also has one for its progress frames, shipped with each release
+([ADR-0852](docs/adr/0852-published-response-json-schemas.md), extended by
+[ADR-0937](docs/adr/0937-publish-params-and-result-schemas-for-every-method.md); consumer docs in the
+[IPC & MCP reference](docs/ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937)).
+`crates/core/tests/contract_completeness.rs` fails, naming the method, when one is missing.
 
-1. **Update the schema-only mirror** in [`crates/core/src/contract/`](crates/core/src/contract/)
+**Adding a method** (a new arm in `handlers::handle`) therefore needs, besides the handler and the MCP
+tool entry:
+
+1. **A row in `crates/core/src/methods.rs`**: the method name, every top-level param the handler reads
+   (aliases included) and whether it streams. This row drives `Method not found`, unknown-param
+   warnings and `_strict` rejection. `method_table.rs` fails when the table and the dispatch arms
+   disagree, or when a handler body reads a literal param the row does not list.
+2. **The params schema**: the MCP registry entry in `crates/service/src/mcp/tools.rs` (its `input_schema`
+   properties must equal the row's `params`; `params_contract` tests it) and the regenerated
+   `contract/params/<method>.params.schema.json`
+   (`LCG_UPDATE_CONTRACT=1 cargo test -p lcg-service params_contract`).
+3. **The result schema** and, if it streams, **the progress schema**: a schema-only mirror in
+   [`crates/core/src/contract/`](crates/core/src/contract/), registered in its area module's `schemas()`
    (the handlers build responses with `json!`, so the schema types are separate and are *not* used on the
    dispatch path). Required means "always emitted"; use `Option` with `skip_serializing_if` for a field
    that is sometimes omitted, and `Nullable<T>` for one that is always emitted but may be `null`. Do not
-   add `deny_unknown_fields`.
-2. **Regenerate and commit** the schemas: `LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib contract::`.
-   Never edit `contract/*.schema.json` by hand; the `committed_schemas_match_generated` test fails on drift.
-3. **Cover the new shape** in `crates/core/tests/contract_schemas.rs`: make a real handler call that
+   add `deny_unknown_fields`. Use the `ZonelessTimestamp` / `OffsetTimestamp` / `SourceDescription`
+   format types for fields whose real output you have checked. `warnings` is added to every result
+   schema for you.
+4. **Regenerate and commit**: `LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib committed_schemas_match_generated`.
+   Never edit `contract/**/*.schema.json` by hand; the drift tests fail on a stale file.
+5. **Cover the new shape** in a `crates/core/tests/contract_*.rs` file: make a real handler call that
    produces it (a conditional field needs a call that triggers the condition) and, for a new field a
    consumer will read, add a drift check that renames or retypes it and asserts the schema rejects it.
-   A response that no longer validates fails this suite, naming the method and the JSON path.
-4. **Record it in a changelog fragment**, `changelog.d/<issue>-<slug>.md`, under `### Response schemas`
+   For progress frames, capture the real frames through a `progress_tx` channel. A response that no
+   longer validates fails this suite, naming the method and the JSON path.
+6. **Record it in a changelog fragment**, `changelog.d/<issue>-<slug>.md`, under `### Response schemas`
    (see "Changelog fragments" above). CI fails a PR that touches `contract/` without adding or editing
    a fragment (or, during the transition, editing `CHANGELOG.md`).
+
+If you change what an existing method reads or returns, update its table row, registry entry and mirror
+the same way.
 
 **What is breaking.** The schemas describe what lcg emits and consumers read it, so judge a change
 from the reader's side. Removing or renaming a field, widening a type (`string` to `string|null`,
 `integer` to `number`), making an always-present field optional, or adding an alternative to a
 `oneOf`/`anyOf` is breaking for consumers: say **BREAKING** in the changelog entry. Adding an
 optional field, narrowing a type (`string|null` to `string`) or making an optional field always
-present is not. Adding a method to the covered set is additive.
+present is not. Adding a method is additive.
 
 ## Questions
 

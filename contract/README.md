@@ -1,28 +1,43 @@
-# Response contract (JSON Schemas)
+# Method contract (JSON Schemas)
 
-One [JSON Schema](https://json-schema.org/) (draft-07) per method result consumers read. They are
-the machine-readable shape of what `liminis-context-graph` returns, versioned with each release
-and attached to the GitHub release next to the binaries.
+[JSON Schema](https://json-schema.org/) (draft-07) files for **every method in the dispatch table**,
+versioned with each release and attached to the GitHub release next to the binaries. They are the
+machine-readable shape of what `liminis-context-graph` accepts and returns.
 
-| File | Method |
-|---|---|
-| `health_check.schema.json` | `health_check` (healthy / degraded / busy) |
-| `knowledge_status.schema.json` | `knowledge_status` (degraded / queryable / not queryable, `wal`, `wal_groups`) |
-| `knowledge_search_passages.schema.json` | `knowledge_search_passages` |
-| `knowledge_find_entities.schema.json` | `knowledge_find_entities` (including `include_episodes` provenance) |
-| `knowledge_find_relationships.schema.json` | `knowledge_find_relationships` (including `belief`) |
-| `knowledge_process_chunk.schema.json` | `knowledge_process_chunk` |
-| `knowledge_lint.schema.json` | `knowledge_lint` (per-category `details`) |
+Three kinds, one file per method each:
 
-**Do not edit these files by hand.** They are generated from the schema-only types in
-[`crates/core/src/contract/`](../crates/core/src/contract/) and a test fails when they are stale:
+| Kind | Path here | Release asset name | Describes |
+|---|---|---|---|
+| result | `<method>.schema.json` | `<method>.schema.json` | the JSON-RPC `result` of a successful call (`health_check`, `knowledge_status`, `knowledge_lint`, ... all of them) |
+| params | `params/<method>.params.schema.json` | `<method>.params.schema.json` | the `params` object: every top-level key the method reads (aliases included), with types, required-ness and defaults |
+| progress | `progress/<method>.progress.schema.json` | `<method>.progress.schema.json` | the `{"type":"progress",...}` frames a streaming method writes for `_progress_token`; only the nine methods that stream have one |
+
+The result names are the ones published since #852 and do not change. The release's
+`contract-manifest.json` lists every file with its `method`, `kind` and `sha256`.
+
+**Do not edit these files by hand.** Results and progress frames are generated from the schema-only
+types in [`crates/core/src/contract/`](../crates/core/src/contract/); params come from the MCP
+registry's input schemas (`crates/service/src/mcp/tools.rs`), which `lcg_core::methods` is
+cross-checked against. Tests fail when a file is stale or missing:
 
 ```sh
-LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib contract::
+LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib committed_schemas_match_generated   # results + progress
+LCG_UPDATE_CONTRACT=1 cargo test -p lcg-service params_contract                        # params
 ```
 
-The schemas describe the method's `result` only: not JSON-RPC error objects, streamed progress
-lines, or the MCP envelope. Additional properties are allowed, so adding an optional field is not a
-breaking change. See [IPC & MCP Reference](../docs/ipc-mcp-reference.md#response-contract-json-schemas-issue-852)
-for how to fetch and use them, and [ADR-0852](../docs/adr/0852-published-response-json-schemas.md)
-for the design.
+A test (`crates/core/tests/contract_completeness.rs`) fails when a dispatched method has no params or
+result schema, when a streaming method has no progress schema, and when a schema file exists for a
+method that is not dispatched.
+
+Every schema is open: additional properties are allowed, so adding an optional field is not a
+breaking change. A request key a params schema does not list is not read by the method; lcg reports it
+in the result's `warnings` (or rejects the call under `"_strict": true`). Every result schema carries
+that optional `warnings` array. Formats the schemas document: `source_description` is
+`<source_file>:<chunk_id>` for chunk writes, and each timestamp field says whether it is zone-less
+(`YYYY-MM-DD HH:MM:SS`, UTC) or RFC 3339 with an offset.
+
+The schemas do not describe JSON-RPC error objects or the MCP envelope. See
+[IPC & MCP Reference](../docs/ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937)
+for how to fetch and use them, [ADR-0852](../docs/adr/0852-published-response-json-schemas.md) for the
+result-schema design and [ADR-0937](../docs/adr/0937-publish-params-and-result-schemas-for-every-method.md)
+for the rest.
