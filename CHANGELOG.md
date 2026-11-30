@@ -9,6 +9,80 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-11-30
+
+### Upgrading
+
+- **Nothing to do.** No storage or lbug change: lbug stays 0.21.2 and `PROTOCOL_VERSION` stays 1.
+  Every change is additive or a fix. Full notes: [`docs/releases/0.21.1.md`](docs/releases/0.21.1.md).
+- **Partial reprocess runs (#936).** `knowledge_reprocess_entity_types` and
+  `knowledge_reprocess_relation_types` now return `success: true` when only some batches fail, with
+  the counts in `failed_batches` / `failed_count`. Before, any cut-off batch aborted the whole run.
+  A client that needs every batch applied should check `failed_count == 0`.
+- **Unknown request keys are reported (#937)** in a new `warnings` array on the result; the call
+  otherwise behaves as before. `"_strict": true` rejects them instead.
+- **Release assets (#937).** Each release now also carries params and progress schemas, listed in a
+  new `contract-manifest-v2.json`. `contract-manifest.json` keeps its shape (result schemas only).
+
+### Added
+
+- **Unknown params are reported instead of silently dropped (#937).** A request key a method does not read
+  (for example `offset` where lcg reads `cursor`, `group_ids` on `knowledge_reprocess_entity_types`, or
+  `corrections_file`) is named in the result's `warnings` array and the call otherwise proceeds exactly as
+  before; a request with only known keys gets a byte-identical response. Send `"_strict": true` to have such a
+  request rejected with JSON-RPC `-32602` (`data.reason: "unknown_params"`) before any side effect. Affected
+  clients: any raw-socket client or MCP client that sends extra keys will now see `warnings` entries (an
+  additive field). `_strict` is advertised on every MCP tool.
+
+- **Feature strings (#937).** `knowledge_capabilities` advertises `unknown_params_warnings` (unknown params
+  reported in `warnings`), `strict_params` (`"_strict": true` rejects them with `-32602`) and
+  `unknown_method_degraded` (an unknown method answers `Method not found` in degraded mode too).
+
+### Fixed
+
+- **`knowledge_reprocess_entity_types` / `knowledge_reprocess_relation_types` no longer lose the whole run when one classification batch is cut off (#936).** A batch truncated by the output-token limit used to abort the call and discard every batch already classified. The classify token limit now scales with batch size (a full 50-item entity batch asks for more than the old fixed 512), a cut-off response is retried once with a larger limit (never above `LCG_EXTRACTION_MAX_TOKENS_CEILING`), and a batch that still fails is left unchanged while the run continues. Successful batches are applied (or reported in the dry-run plan) regardless of later failures. A cut-off classify batch no longer trips the permanent primary-to-fallback model switch.
+
+- **An unknown method is `Method not found` even in degraded mode (#937).** The existence check now runs
+  before the degraded-mode guard, so a method lcg does not have no longer answers `DbUnavailable` (`-32001`)
+  while the database is down. The code of the unknown-method error is unchanged (`-32000`); existing methods
+  keep their degraded behaviour. Affected clients: raw-socket clients that treated `-32001` for any method as
+  "retry later" will now get a hard `Method not found` for a method that does not exist.
+
+### Changed
+
+- **Classification token-usage records carry role `classify` instead of `extraction` (#936),** so reprocess cost can be separated from ingest cost.
+
+### Response schemas
+
+- **`failed_batches` and `failed_count` added to both reprocess responses (#936).** Additive integers, present (and `0`) on every success-shaped dry-run and apply response, including the empty-scope ones; clients that ignore unknown keys (the Liminis app) are unaffected. `success: false` is now returned only when every batch fails; a partially failed run returns `success: true` with non-zero counts. Items in failed batches are excluded from `reclassified_count`, `would_reclassify_count` and `unchanged_count`. Raw-socket clients can detect this behaviour through the new `reprocess_partial_failure` feature string in `knowledge_capabilities`; since `success: true` can now mean a partial run, clients that need a complete run should check `failed_count == 0`. Not BREAKING.
+
+- **Params, result and progress-frame schemas for every method (#937).** `contract/` and each release now
+  carry a JSON Schema (draft-07) for the `params` and the `result` of **every** method in the dispatch
+  table (before: results for seven), and for the `{"type":"progress",...}` frames of the nine methods that
+  stream (`knowledge_process_chunk`, `knowledge_process_document`, `knowledge_rebuild_from_wal`,
+  `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`,
+  `knowledge_backfill_relation_types`, `knowledge_reembed_missing`,
+  `knowledge_backfill_summary_embeddings`, `knowledge_reprocess_relation_types`). A test fails when a
+  dispatched method lacks one. Files: `<method>.schema.json` (results, unchanged names),
+  `<method>.params.schema.json`, `<method>.progress.schema.json`.
+  - **Release manifests.** `contract-manifest.json` is unchanged: result schemas only, one entry per
+    method, no `kind`. A new `contract-manifest-v2.json` lists the result, params and progress schemas, each
+    entry tagged with its `kind` (`method` repeats across kinds there).
+  - **`warnings` on every result.** Every result schema now declares an optional `warnings` array of strings
+    (additive).
+  - **Formats are documented.** `source_description` is `<source_file>:<chunk_id>` for chunk writes
+    (free-form for `knowledge_add_episode`); each timestamp field states whether it is zone-less
+    (`YYYY-MM-DD HH:MM:SS`, UTC) or RFC 3339 with an offset, with a pattern where real values were verified.
+    Nothing on the wire changed. Affected clients: any raw-socket or MCP client that reads these schemas
+    (Liminis Notes).
+
+### Known issues
+
+- **Windows (#719):** unchanged. lbug's CHECKPOINT can silently corrupt some STRING and INT8/UINT8
+  data. The upstream fix shipped in lbug 0.23.0; lcg's upgrade to it (#930) is waiting on an lbug
+  release that builds on Windows. `knowledge_rebuild_from_wal` restores a graph.
+- **#778** stays open, as in 0.21.0.
+
 ## [0.21.0] - 2026-11-25
 
 ### Upgrading
