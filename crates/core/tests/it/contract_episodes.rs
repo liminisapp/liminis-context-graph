@@ -2,7 +2,7 @@
 //! against their committed result schemas in `contract/`, and a deliberately broken copy of each
 //! must be rejected. Every response here comes from `handlers::dispatch` against a real `Db`.
 
-mod common;
+use crate::common;
 
 use common::{
     assert_invalid, assert_valid, call, remove_key, rename_key, result_of, set, svc, Svc,

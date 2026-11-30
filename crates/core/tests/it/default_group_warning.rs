@@ -367,7 +367,7 @@ async fn non_defaulting_methods_never_gain_a_warnings_key() {
 
 // ── docs table vs dispatch classification (SC-003, FR-013) ────────────────────────────────────
 
-const REFERENCE: &str = include_str!("../../../docs/ipc-mcp-reference.md");
+const REFERENCE: &str = include_str!("../../../../docs/ipc-mcp-reference.md");
 const CLASSES: &[&str] = &[
     "default group + warning",
     "default group",

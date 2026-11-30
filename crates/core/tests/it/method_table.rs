@@ -4,7 +4,7 @@
 //! literal param read in a handler body is listed. (The MCP registry cross-check lives in
 //! `crates/service/src/mcp/tools.rs`.)
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +33,7 @@ fn table_equals_dispatch_arms() {
 /// `progress_tx` in the dispatch arms (`knowledge_recover*` do not stream).
 #[test]
 fn streaming_flag_matches_the_dispatch_arms() {
-    let src = include_str!("../src/handlers.rs");
+    let src = include_str!("../../src/handlers.rs");
     let start = src
         .find("    match req.method.as_str() {\n        \"health_check\"")
         .unwrap();
@@ -132,7 +132,7 @@ const NOT_PARAMS: &[(&str, &str, &str)] = &[
 /// scan; the MCP registry cross-check covers them.
 #[test]
 fn literal_param_reads_in_handler_bodies_are_declared() {
-    let src = include_str!("../src/handlers.rs");
+    let src = include_str!("../../src/handlers.rs");
     let start = src
         .find("    match req.method.as_str() {\n        \"health_check\"")
         .unwrap();

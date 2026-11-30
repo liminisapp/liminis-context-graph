@@ -3,7 +3,7 @@
 //! Every test drives `handlers::dispatch_with_policy` with an explicit policy, so nothing here
 //! touches the process-wide `OnceLock` or the environment (parallel-test safe).
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -770,7 +770,7 @@ fn spot_check_notable_classifications() {
 /// `recover`). Derived from the schema source so a newly added group-scoped table fails here.
 #[test]
 fn group_enumeration_covers_every_group_scoped_node_table() {
-    let schema = include_str!("../src/schema.rs");
+    let schema = include_str!("../../src/schema.rs");
     let mut expected: Vec<String> = Vec::new();
     for chunk in schema.split("CREATE NODE TABLE IF NOT EXISTS ").skip(1) {
         let name: String = chunk

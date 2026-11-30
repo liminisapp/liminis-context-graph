@@ -784,10 +784,10 @@ async fn scan_chunk_boundaries_lose_and_duplicate_nothing() {
 }
 
 /// SC-004 probe: a full pass at 10× the episodes should cost no more than about 12× the time (probed here at 5×).
-/// Timing-sensitive, so it never runs by default; `cargo test -p lcg-core --test knowledge_lint
+/// Timing-sensitive, so it never runs by default; `cargo test -p lcg-core --test it -- knowledge_lint::
 /// --release -- --ignored --nocapture` prints the measured ratio. `benches/lint.rs` is the
 /// canonical measurement.
-#[path = "../benches/common/lint_fixture.rs"]
+#[path = "../../benches/common/lint_fixture.rs"]
 mod lint_fixture;
 
 #[test]

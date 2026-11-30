@@ -1,7 +1,7 @@
 //! Issue #937 (ADR-0937): unknown top-level params are reported (default) or rejected
 //! (`_strict: true`), and an unknown method is `Method not found` even in degraded mode.
 
-mod common;
+use crate::common;
 
 use common::{call, svc};
 use serde_json::json;

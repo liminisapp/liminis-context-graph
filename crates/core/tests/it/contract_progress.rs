@@ -8,7 +8,7 @@
 //! (about a minute each in a debug build; run with `-- --ignored`) with their literals checked in
 //! the default run by `periodic_frame_literals`. Frames this crate cannot produce in-process are listed
 //! in [`UNEXERCISED`] and checked as literals copied from the source.
-mod common;
+use crate::common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;

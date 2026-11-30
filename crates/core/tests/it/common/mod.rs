@@ -7,7 +7,7 @@
 /// `Method not found` fallback). Depends on `health_check` staying the first arm and on
 /// rustfmt's layout — it fails loudly, not silently, if either moves.
 pub fn dispatched_methods() -> std::collections::BTreeSet<String> {
-    let src = include_str!("../../src/handlers.rs");
+    let src = include_str!("../../../src/handlers.rs");
     let start = src
         .find("    match req.method.as_str() {\n        \"health_check\"")
         .expect("handle() dispatch match not found — update this helper if it moved");

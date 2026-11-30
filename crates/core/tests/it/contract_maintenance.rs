@@ -5,7 +5,7 @@
 //! Variants driven: for every method an empty-graph run (dry and real) and a populated run (dry
 //! and real); for the two `reprocess_*` methods also each `success: false` path (unknown scope,
 //! missing ontology, classifier failure, nothing extractable).
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::Arc;

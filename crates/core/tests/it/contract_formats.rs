@@ -7,7 +7,7 @@
 //!   (`created_at`, `ingested_at`, `valid_at`, `invalid_at`, `last_index_time`);
 //! * RFC 3339 with a `Z` offset for values lcg formats itself (belief `superseded_at`,
 //!   `in_force_until`, `recorded_at`, and `knowledge_status.index_created_at`).
-mod common;
+use crate::common;
 
 use common::{assert_invalid, assert_valid, call, result_of, svc, Svc};
 use lcg_core::contract::Kind;

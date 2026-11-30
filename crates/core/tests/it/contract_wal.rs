@@ -10,7 +10,7 @@
 //! (running, completed, failed, not_found), knowledge_recover (each strategy, success and
 //! failure, in degraded mode), knowledge_recover_full (healthy no-op, degraded recovery, failure)
 //! and knowledge_close.
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -1,6 +1,6 @@
 //! `knowledge_capabilities` and the version fields on `health_check` (issue #854, ADR-0854).
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -201,7 +201,7 @@ async fn health_check_degraded_carries_version_fields() {
 
 // ── registry vs docs/ipc-mcp-reference.md (issue #885) ────────────────────────────────────────
 
-const REFERENCE: &str = include_str!("../../../docs/ipc-mcp-reference.md");
+const REFERENCE: &str = include_str!("../../../../docs/ipc-mcp-reference.md");
 
 /// Rows of the "Feature strings" table: `(feature, introduced cell)`.
 fn documented_features() -> Vec<(String, String)> {

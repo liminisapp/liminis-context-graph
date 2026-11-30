@@ -4,7 +4,7 @@
 
 use lcg_core::{parse_fact_lines, TestEmbedder, TEST_EMBEDDER_MODEL, TEST_EMBEDDING_DEFAULT_DIM};
 
-const DOC: &str = include_str!("../../../docs/test-providers.md");
+const DOC: &str = include_str!("../../../../docs/test-providers.md");
 
 /// Returns the bodies of fenced blocks with the given info string, in document order, paired with
 /// the index of the line that opened each.

@@ -6,7 +6,7 @@
 //! knowledge_rebind_pointers, knowledge_assert_entity, knowledge_assert_relationship.
 //!
 //! Every response comes from `handlers::dispatch` against a real `Db`.
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize};

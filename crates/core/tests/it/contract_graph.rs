@@ -5,7 +5,7 @@
 //! a scripted ontology and the usual empty/degraded variants.
 #![allow(dead_code)]
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
