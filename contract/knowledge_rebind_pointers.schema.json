@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_rebind_pointers: counters for one pointer re-resolution pass.",
+  "properties": {
+    "ambiguous": {
+      "description": "Pointers with more than one candidate.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "bound": {
+      "description": "Pointers that now resolve to exactly one entity.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "checked": {
+      "description": "Pointers actually re-resolved (not skipped by the staleness gate).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "invalidated_duplicate": {
+      "description": "Edges invalidated because rebinding made them duplicates of an existing edge.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "invalidated_self_loop": {
+      "description": "Edges invalidated because rebinding made both endpoints the same entity.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "staleness_skipped": {
+      "description": "Pointers skipped because they were `bound` at or past the source group's current applied\nposition (they looked fresh).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "unbound": {
+      "description": "Pointers left with no match.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checked",
+    "bound",
+    "unbound",
+    "ambiguous",
+    "invalidated_self_loop",
+    "invalidated_duplicate",
+    "staleness_skipped"
+  ],
+  "title": "knowledge_rebind_pointers result",
+  "type": "object"
+}

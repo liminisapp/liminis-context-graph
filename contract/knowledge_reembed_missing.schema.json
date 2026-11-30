@@ -1,0 +1,147 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "IndexRebuildError": {
+      "description": "A vector index that failed to rebuild after the write phase.",
+      "properties": {
+        "error": {
+          "description": "The rebuild error. The next search auto-heals the index.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Which index: `name`, `summary`, `content` or `fact`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "error"
+      ],
+      "type": "object"
+    },
+    "ReembedKindCounts": {
+      "description": "Per-kind outcome of a re-embed run.",
+      "properties": {
+        "candidates": {
+          "description": "Rows recorded as stored with a zero-vector embedding (#808) for this kind and group.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Rows whose embedding failed or was invalid, or whose guarded write no longer matched; they\nstay recorded so a re-run retries them. `0` on a dry run.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reembedded": {
+          "description": "Rows whose new vector was written (and removed from the record). `0` on a dry run.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_no_source": {
+          "description": "Recorded rows that cannot be repaired: the row no longer exists (record entry removed),\nits text is empty, or it belongs to another group.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "candidates",
+        "reembedded",
+        "failed",
+        "skipped_no_source"
+      ],
+      "type": "object"
+    },
+    "ReembedKinds": {
+      "description": "The four embedding kinds, each reported in `kinds`.",
+      "properties": {
+        "content": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ReembedKindCounts"
+            }
+          ],
+          "description": "Episode `content_embedding` rows."
+        },
+        "fact": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ReembedKindCounts"
+            }
+          ],
+          "description": "Relationship `fact_embedding` rows."
+        },
+        "name": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ReembedKindCounts"
+            }
+          ],
+          "description": "Entity `name_embedding` rows."
+        },
+        "summary": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ReembedKindCounts"
+            }
+          ],
+          "description": "Entity `summary_embedding` rows."
+        }
+      },
+      "required": [
+        "name",
+        "fact",
+        "summary",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_reembed_missing: per-kind repair counts for rows stored with a zero-vector embedding.",
+  "properties": {
+    "cancelled": {
+      "description": "`true` when the run was cancelled between embedding windows (nothing was written);\nomitted otherwise.",
+      "type": "boolean"
+    },
+    "dry_run": {
+      "description": "Whether this was a dry run (per-kind candidate counts only).",
+      "type": "boolean"
+    },
+    "group_id": {
+      "description": "The group that was processed.",
+      "type": "string"
+    },
+    "index_rebuild_errors": {
+      "description": "Indexes that failed to rebuild after the write phase; omitted when every rebuild succeeded.",
+      "items": {
+        "$ref": "#/definitions/IndexRebuildError"
+      },
+      "type": "array"
+    },
+    "kinds": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReembedKinds"
+        }
+      ],
+      "description": "Counts per embedding kind."
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "write_error": {
+      "description": "The error that stopped the write phase part-way; omitted when the writes completed.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "group_id",
+    "dry_run",
+    "kinds"
+  ],
+  "title": "knowledge_reembed_missing result",
+  "type": "object"
+}

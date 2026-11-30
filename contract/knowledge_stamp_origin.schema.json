@@ -1,0 +1,129 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Origin": {
+      "description": "The origin vocabulary (ADR-0752): where a document's content came from.",
+      "oneOf": [
+        {
+          "const": "primary",
+          "description": "First-hand content.",
+          "type": "string"
+        },
+        {
+          "const": "external",
+          "description": "Content from an outside source.",
+          "type": "string"
+        },
+        {
+          "const": "derived",
+          "description": "Content derived from other documents (a summary, a report).",
+          "type": "string"
+        },
+        {
+          "const": "answer",
+          "description": "A recorded answer to a question.",
+          "type": "string"
+        }
+      ]
+    },
+    "StampChange": {
+      "description": "One episode whose origin the stamp changes (or would change, under `dry_run`).",
+      "properties": {
+        "doc_id": {
+          "description": "The episode's `doc_id`; `null` when it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Origin"
+            }
+          ],
+          "description": "The origin before the stamp."
+        },
+        "to": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Origin"
+            }
+          ],
+          "description": "The origin after the stamp."
+        },
+        "uuid": {
+          "description": "The episode's UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "doc_id",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_stamp_origin: origins stamped (or planned, under dry_run).",
+  "properties": {
+    "changed": {
+      "description": "Number of episodes whose origin changed (or would change).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "changes": {
+      "description": "The changes, capped at 200 entries; `changed` is always exact.",
+      "items": {
+        "$ref": "#/definitions/StampChange"
+      },
+      "type": "array"
+    },
+    "dry_run": {
+      "description": "`true` when nothing was written.",
+      "type": "boolean"
+    },
+    "group_id": {
+      "description": "The group that was stamped.",
+      "type": "string"
+    },
+    "matched": {
+      "description": "Number of episodes selected by the rules (including those already at their target origin).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "description": "Always `true`; failures are JSON-RPC errors.",
+      "type": "boolean"
+    },
+    "truncated": {
+      "description": "`true` when `changes` was cut at the cap (`changed` > 200).",
+      "type": "boolean"
+    },
+    "unchanged": {
+      "description": "Number of matched episodes already at their target origin (`matched - changed`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "dry_run",
+    "group_id",
+    "matched",
+    "changed",
+    "unchanged",
+    "changes",
+    "truncated"
+  ],
+  "title": "knowledge_stamp_origin result",
+  "type": "object"
+}

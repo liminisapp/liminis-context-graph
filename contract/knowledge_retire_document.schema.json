@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_retire_document: a document's episodes superseded as removed.",
+  "properties": {
+    "doc_id": {
+      "description": "The retired document's `doc_id`.",
+      "type": "string"
+    },
+    "effective_at": {
+      "description": "The request's `effective_at` normalised to UTC; `null` when the request had none.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "existing_retirement_at": {
+      "description": "On a no-op: the instant the document's earlier retirement is (or was) in effect or\nscheduled for, which explains why nothing changed. `null` otherwise.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "group_id": {
+      "description": "The group of the document.",
+      "type": "string"
+    },
+    "success": {
+      "description": "Always `true`; failures are JSON-RPC errors.",
+      "type": "boolean"
+    },
+    "superseded_at": {
+      "description": "The instant belief ends: the recording instant, or the request's `effective_at` when that\nis later. `null` when nothing was superseded.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "superseded_count": {
+      "description": "Number of episodes whose belief now ends (`superseded_uuids.len()`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "superseded_uuids": {
+      "description": "UUIDs of those episodes.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "group_id",
+    "doc_id",
+    "superseded_count",
+    "superseded_uuids",
+    "superseded_at",
+    "effective_at",
+    "existing_retirement_at"
+  ],
+  "title": "knowledge_retire_document result",
+  "type": "object"
+}

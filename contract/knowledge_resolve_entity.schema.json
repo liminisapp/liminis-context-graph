@@ -1,0 +1,145 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/ResolveFound"
+    },
+    {
+      "$ref": "#/definitions/ResolveNotFound"
+    }
+  ],
+  "definitions": {
+    "GraphEntity": {
+      "description": "One entity (`Entity` node) as the graph reads serialize it. Embeddings are never included.",
+      "properties": {
+        "attributes": {
+          "description": "JSON object serialized as a string.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Database `TIMESTAMP` the entity was created at (caller-supplied event time).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes that mention the entity. Populated only by reads that enrich it\n(`knowledge_get_entity_neighbors`, `knowledge_list_entities`); empty for\n`knowledge_get_nodes_by_group` and `knowledge_resolve_entity`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "Group the entity belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "Service-clock time the entity was first written (issue #673), same zone-less format as\n`created_at`; the empty string for a row written before the column existed.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The single identity-bearing kind (issue #615); always one of `labels`, never empty.",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Type labels, always starting with the `Entity` root label.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Entity name as stored (case preserved).",
+          "type": "string"
+        },
+        "source_descriptions": {
+          "description": "`source_description` of each mentioning episode, index-aligned with `episode_uuids` when\nboth are populated; empty otherwise.",
+          "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "Entity summary text.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Entity UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "group_id",
+        "labels",
+        "kind",
+        "created_at",
+        "ingested_at",
+        "summary",
+        "attributes",
+        "episode_uuids",
+        "source_descriptions"
+      ],
+      "type": "object"
+    },
+    "ResolveFound": {
+      "description": "`knowledge_resolve_entity` found an entity (a `Merged` tombstone is followed to its\ncanonical entity).",
+      "properties": {
+        "found": {
+          "const": true,
+          "description": "Always `true` in this shape.",
+          "type": "boolean"
+        },
+        "node": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/GraphEntity"
+            }
+          ],
+          "description": "The resolved entity (mention-derived `episode_uuids` and `source_descriptions` are not\npopulated)."
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "found",
+        "node"
+      ],
+      "type": "object"
+    },
+    "ResolveNotFound": {
+      "description": "`knowledge_resolve_entity` found no entity of that name in the group.",
+      "properties": {
+        "found": {
+          "const": false,
+          "description": "Always `false` in this shape.",
+          "type": "boolean"
+        },
+        "node": {
+          "description": "Always `null` in this shape.",
+          "type": "null"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "found",
+        "node"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_resolve_entity: the entity a name resolves to in a group, or `found: false` with a null node.",
+  "title": "knowledge_resolve_entity result"
+}

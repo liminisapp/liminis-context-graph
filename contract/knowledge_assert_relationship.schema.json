@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_assert_relationship: the edge's UUID and whether it was created.",
+  "properties": {
+    "created": {
+      "description": "`true` when a new edge was created, `false` when an existing one was updated.",
+      "type": "boolean"
+    },
+    "edge_uuid": {
+      "description": "UUID of the created or updated edge.",
+      "type": "string"
+    },
+    "embedding_warning": {
+      "description": "Why the embedder was unavailable; `null` when embedding succeeded. Non-null only on\ncreate: the edge was stored with a zero-vector `fact_embedding`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "edge_uuid",
+    "created",
+    "embedding_warning"
+  ],
+  "title": "knowledge_assert_relationship result",
+  "type": "object"
+}

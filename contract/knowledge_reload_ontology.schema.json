@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "IdentityRefusal": {
+      "description": "Why a reload that succeeded would nevertheless reinterpret existing entities (identity-set\nguard, ADR-0616). The reload itself is reported as successful; `add_episode` for the group\nthen fails with error code -32003 until the identity-bearing set is restored.",
+      "properties": {
+        "adding": {
+          "description": "`true` when the `identity` flag is being added to the type, `false` when it is being\nremoved.",
+          "type": "boolean"
+        },
+        "count": {
+          "description": "How many existing entities in the group carry that label.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "The first (alphabetically) entity type whose `identity` flag would change.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Human-readable explanation of the refusal.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "label",
+        "count",
+        "adding"
+      ],
+      "type": "object"
+    },
+    "ReloadDrift": {
+      "description": "The group's ontology drift status after the reload.",
+      "properties": {
+        "drift_summary": {
+          "description": "Human-readable description of the drift; `null` when `drifted` is `false`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "drifted": {
+          "description": "`true` when the ontology the group's existing data was ingested under differs from the\nontology the group now resolves to.",
+          "type": "boolean"
+        },
+        "group_id": {
+          "description": "The group whose ontology was reloaded (the same value as the result's `group_id`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group_id",
+        "drifted",
+        "drift_summary"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_reload_ontology: the group's re-resolved ontology hash, drift, and any identity-set refusal.",
+  "properties": {
+    "changed": {
+      "description": "`true` when `new_hash` differs from `previous_hash` (a never-resolved group counts as\nchanged only if it now resolves to an ontology).",
+      "type": "boolean"
+    },
+    "drift": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReloadDrift"
+        }
+      ],
+      "description": "Drift status of the group after the reload."
+    },
+    "group_id": {
+      "description": "The group that was reloaded.",
+      "type": "string"
+    },
+    "identity_refusal": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/IdentityRefusal"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Set (non-null) when the reload would reinterpret existing entities; `null` otherwise."
+    },
+    "new_hash": {
+      "description": "Content hash of the ontology the group resolves to now (`none` when it has no ontology).",
+      "type": "string"
+    },
+    "previous_hash": {
+      "description": "Content hash of the ontology the group had cached before the reload; `null` when the group\nhad not been resolved yet in this process. The literal `none` is the hash of \"no ontology\".",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "group_id",
+    "previous_hash",
+    "new_hash",
+    "changed",
+    "drift",
+    "identity_refusal"
+  ],
+  "title": "knowledge_reload_ontology result",
+  "type": "object"
+}

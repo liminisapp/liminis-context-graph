@@ -1,0 +1,188 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "description": "The run could not proceed: unknown `scope`, a scope that needs an ontology but none (or no\nextractable entity type) is configured, or the classifier call failed. Nothing was written.",
+      "properties": {
+        "error": {
+          "description": "Human-readable reason.",
+          "type": "string"
+        },
+        "group_id": {
+          "description": "The group the run targeted; present only when the classifier call failed mid-run\n(not for parameter or ontology errors).",
+          "type": "string"
+        },
+        "success": {
+          "description": "Always `false`.",
+          "enum": [
+            false
+          ],
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "success",
+        "error"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "`dry_run: true`: what would change. No graph or WAL writes were made.",
+      "properties": {
+        "kind_disagreements": {
+          "description": "Entities whose classification disagrees with their kind. Omitted when no entity was in\nscope (an empty scope short-circuits before classification).",
+          "items": {
+            "$ref": "#/definitions/KindDisagreement"
+          },
+          "type": "array"
+        },
+        "plan": {
+          "description": "The planned retypings; empty when no entity is in scope or nothing would change.",
+          "items": {
+            "$ref": "#/definitions/EntityReclassification"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "would_reclassify_count": {
+          "description": "Number of entities that would be retyped (`plan.len()`).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "would_reclassify_count",
+        "plan"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The labels were written.",
+      "properties": {
+        "group_id": {
+          "description": "The group that was processed.",
+          "type": "string"
+        },
+        "kind_disagreements": {
+          "description": "Entities whose classification disagrees with their kind (report-only). Omitted when no\nentity was in scope.",
+          "items": {
+            "$ref": "#/definitions/KindDisagreement"
+          },
+          "type": "array"
+        },
+        "reclassified_count": {
+          "description": "Entities whose type label was changed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "restamped_count": {
+          "description": "Typed entities whose missing ancestor labels were re-stamped. Omitted when no entity was\nin scope.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "success": {
+          "description": "Always `true`.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "unchanged_count": {
+          "description": "Entities in scope left as they were (already correctly typed, no classifier verdict, or\nan `extract: false` verdict).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "success",
+        "reclassified_count",
+        "unchanged_count",
+        "group_id"
+      ],
+      "type": "object"
+    }
+  ],
+  "definitions": {
+    "EntityReclassification": {
+      "description": "One planned entity reclassification (dry run only).",
+      "properties": {
+        "entity_id": {
+          "description": "UUID of the entity that would be retyped.",
+          "type": "string"
+        },
+        "entity_name": {
+          "description": "The entity's name.",
+          "type": "string"
+        },
+        "new_type": {
+          "description": "The type the classifier assigned.",
+          "type": "string"
+        },
+        "old_type": {
+          "description": "The entity's current leaf type label, or `null` when it has no ontology type yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entity_id",
+        "entity_name",
+        "old_type",
+        "new_type"
+      ],
+      "type": "object"
+    },
+    "KindDisagreement": {
+      "description": "An entity whose fresh classification disagrees with its identity-bearing `kind` (#616).\nReport-only: `kind` is immutable, so merging or splitting is left to a person.",
+      "properties": {
+        "classified_type": {
+          "description": "The type the classifier assigned, which differs from `kind`.",
+          "type": "string"
+        },
+        "entity_id": {
+          "description": "UUID of the entity.",
+          "type": "string"
+        },
+        "entity_name": {
+          "description": "The entity's name.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The entity's current (immutable) kind.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id",
+        "entity_name",
+        "kind",
+        "classified_type"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_reprocess_entity_types: a failure (success false), a dry-run plan, or the applied-run counts.",
+  "title": "knowledge_reprocess_entity_types result"
+}

@@ -1,0 +1,408 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RebuildJobStatus"
+        }
+      ],
+      "description": "A known job."
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RebuildJobNotFound"
+        }
+      ],
+      "description": "Unknown job id."
+    }
+  ],
+  "definitions": {
+    "CrossGroupRebind": {
+      "description": "Outcome counters of a cross-group pointer rebind that follows a replay.",
+      "properties": {
+        "ambiguous": {
+          "description": "Pointers whose target is ambiguous.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bound": {
+          "description": "Pointers that now bind to exactly one target.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checked": {
+          "description": "Pointers actually re-resolved (not skipped by the staleness gate).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "invalidated_duplicate": {
+          "description": "Pointers invalidated because they duplicate another pointer.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "invalidated_self_loop": {
+          "description": "Pointers invalidated because they would point at their own node.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "staleness_skipped": {
+          "description": "Pointers skipped because they were already bound at or past the source group's applied\nposition.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unbound": {
+          "description": "Pointers whose target does not exist (yet).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "checked",
+        "bound",
+        "unbound",
+        "ambiguous",
+        "invalidated_self_loop",
+        "invalidated_duplicate",
+        "staleness_skipped"
+      ],
+      "type": "object"
+    },
+    "FailedSample": {
+      "description": "One distinct replay failure category.",
+      "properties": {
+        "count": {
+          "description": "Number of WAL rows that failed with this (statement template, error) pair, including rows\nbeyond the sample cap.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cypher": {
+          "description": "First 200 characters of the Cypher statement that failed.",
+          "type": "string"
+        },
+        "error": {
+          "description": "The database error message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cypher",
+        "error",
+        "count"
+      ],
+      "type": "object"
+    },
+    "JobStatus": {
+      "description": "State of a rebuild job.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "Still replaying.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Finished; `result` holds the final counters.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Failed; `error` holds the message.",
+          "type": "string"
+        }
+      ]
+    },
+    "NotFoundStatus": {
+      "description": "The only `status` of a `not_found` result.",
+      "oneOf": [
+        {
+          "const": "not_found",
+          "description": "No job with that id is registered (never started, or the service restarted: jobs are in\nmemory only).",
+          "type": "string"
+        }
+      ]
+    },
+    "RebuildJobNotFound": {
+      "description": "`status: \"not_found\"`: the only member of the result.",
+      "properties": {
+        "status": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NotFoundStatus"
+            }
+          ],
+          "description": "Always `not_found`."
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "RebuildJobResult": {
+      "description": "Final counters of a completed background rebuild job (`knowledge_rebuild_status` `result`).\nUnlike the synchronous result it has no `success`, and `dry_run` is always present (always\n`false`: dry runs never become jobs).",
+      "properties": {
+        "cross_group_rebind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CrossGroupRebind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cross-group pointer rebind outcome after the replay; `null` for a dry run, or when the\nrebind failed (non-fatal, logged)."
+        },
+        "dry_run": {
+          "description": "Always `false` (a dry run is answered synchronously and is never a job).",
+          "type": "boolean"
+        },
+        "failed_lines": {
+          "description": "Lines that were attempted but failed at execution.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_sample_categories_dropped": {
+          "description": "Number of distinct failure categories that did not fit in `failed_samples`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_samples": {
+          "description": "Deduplicated failure details for `failed_lines` (capped number of distinct categories).",
+          "items": {
+            "$ref": "#/definitions/FailedSample"
+          },
+          "type": "array"
+        },
+        "fidelity_warning": {
+          "description": "Present (a human-readable sentence) when the failure ratio exceeded the fidelity threshold\n(default 10%, `LCG_REPLAY_FIDELITY_THRESHOLD`), meaning the rebuilt graph may be\nincomplete; `null` otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from_seq": {
+          "description": "First WAL seq replayed (0 for a full rebuild; forced to 0 when a reset was detected).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "description": "The WAL stream's current on-disk generation, or `null` when the stream has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group_id": {
+          "description": "The group that was replayed.",
+          "type": "string"
+        },
+        "indexes_created": {
+          "description": "Always `0`: the replayer itself builds no indexes (see `indices_built`).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indices_built": {
+          "description": "Whether the end-of-rebuild index build succeeded (non-fatal when `false`).",
+          "type": "boolean"
+        },
+        "last_committed_seq": {
+          "description": "Highest WAL seq of the last transaction that committed, or `null` when nothing committed\n(empty range, or a dry run).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "legacy_skipped_lines": {
+          "description": "Lines skipped because they use legacy-schema constructs absent from the current schema.\nNot part of `lines_skipped`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines_skipped": {
+          "description": "`unrecognised_lines + failed_lines + unparseable_lines`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lookup_key_backfill_ok": {
+          "description": "Whether the `Entity.lookup_key` backfill succeeded.",
+          "type": "boolean"
+        },
+        "match_prefixed_replayed": {
+          "description": "Of those, lines whose Cypher began with `MATCH` (updates to existing rows).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mutations_replayed": {
+          "description": "WAL lines replayed successfully (statements executed). This is the replay counter; the\n`mutations_replayed_so_far` spelling exists only on progress frames. In a dry run it is\nthe number of lines that would be replayed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previous_generation": {
+          "description": "The generation the group's recorded position belonged to before this call, or `null` when\nnone was recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reset_detected": {
+          "description": "`true` when this call detected that the group's WAL stream generation differs from the one\nits recorded position belongs to, and therefore purged the group and replayed from seq 0\nregardless of `from_seq`/`to_seq` in the request.",
+          "type": "boolean"
+        },
+        "rolled_back_lines": {
+          "description": "Rows that belonged to a transaction that was rolled back.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to_seq": {
+          "description": "Last WAL seq replayed, or `null` for \"to the end of the WAL\".",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transactions_committed": {
+          "description": "Transactions that committed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transactions_rolled_back": {
+          "description": "Transactions that were rolled back.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unparseable_lines": {
+          "description": "Lines that were not valid JSON or could not be read (data corruption).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unrecognised_lines": {
+          "description": "Lines whose Cypher shape the replayer did not recognise as a mutation.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wal_files_processed": {
+          "description": "WAL `.jsonl` files read.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "group_id",
+        "from_seq",
+        "to_seq",
+        "mutations_replayed",
+        "match_prefixed_replayed",
+        "wal_files_processed",
+        "indexes_created",
+        "unrecognised_lines",
+        "failed_lines",
+        "unparseable_lines",
+        "legacy_skipped_lines",
+        "lines_skipped",
+        "failed_samples",
+        "failed_sample_categories_dropped",
+        "fidelity_warning",
+        "rolled_back_lines",
+        "last_committed_seq",
+        "transactions_committed",
+        "transactions_rolled_back",
+        "reset_detected",
+        "previous_generation",
+        "generation",
+        "cross_group_rebind",
+        "dry_run"
+      ],
+      "type": "object"
+    },
+    "RebuildJobStatus": {
+      "description": "A known rebuild job.",
+      "properties": {
+        "elapsed_seconds": {
+          "description": "Seconds since `start_time` (computed at each call, so it keeps growing after the job has\nfinished).",
+          "type": "number"
+        },
+        "error": {
+          "description": "Failure message when `status` is `failed`; `null` otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job_id": {
+          "description": "The job's identifier.",
+          "type": "string"
+        },
+        "mutations_replayed": {
+          "description": "WAL lines replayed so far (live while `running`; final once `completed`). Counted the same\nway as `mutations_replayed` in the final result.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RebuildJobResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Final counters when `status` is `completed`; `null` while running or after a failure."
+        },
+        "start_time": {
+          "description": "When the job started (RFC 3339, UTC offset `+00:00`).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "status": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/JobStatus"
+            }
+          ],
+          "description": "`running`, `completed` or `failed`."
+        },
+        "wal_files_processed": {
+          "description": "WAL files processed so far.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wal_files_total": {
+          "description": "Total WAL files to process (0 until the replay has reported its first progress).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "job_id",
+        "status",
+        "mutations_replayed",
+        "wal_files_processed",
+        "wal_files_total",
+        "start_time",
+        "elapsed_seconds",
+        "error",
+        "result"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_rebuild_status: the state of a background rebuild job, or `status: \"not_found\"` for an unknown job_id.",
+  "title": "knowledge_rebuild_status result"
+}

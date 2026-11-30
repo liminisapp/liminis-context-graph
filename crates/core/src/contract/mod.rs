@@ -163,7 +163,7 @@ fn warnings_property() -> Value {
 }
 
 /// Adds the optional `warnings` property to every object-shaped result variant: the root, or each
-/// `oneOf`/`anyOf` alternative (following local `$ref`s into `definitions`). A property the mirror
+/// `oneOf`/`anyOf`/`allOf` alternative (following local `$ref`s into `definitions`). A property the mirror
 /// already declares is kept as the mirror wrote it.
 fn add_warnings(root: &mut Value) {
     fn collect(root: &Value, node: &Value, ptr: String, out: &mut Vec<String>, depth: u8) {
@@ -183,7 +183,8 @@ fn add_warnings(root: &mut Value) {
         if node.get("properties").is_some() && !out.contains(&ptr) {
             out.push(ptr.clone());
         }
-        for key in ["oneOf", "anyOf"] {
+        // `allOf` appears when schemars wraps a `$ref` to attach a variant's doc comment.
+        for key in ["oneOf", "anyOf", "allOf"] {
             if let Some(Value::Array(alts)) = node.get(key) {
                 for (i, alt) in alts.iter().enumerate() {
                     collect(root, alt, format!("{ptr}/{key}/{i}"), out, depth + 1);

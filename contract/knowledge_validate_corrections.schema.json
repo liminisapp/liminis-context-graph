@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_validate_corrections: validity of the workspace corrections file (aliases are strings; the file path is fixed).",
+  "properties": {
+    "issues": {
+      "description": "One human-readable entry per problem found (missing `canonical`/`aliases`/`edge_uuid`,\nunknown correction `type`, `canonical_uuid`/`edge_uuid` not in the graph, alias cycles, or\nthe file's read/parse error). Empty when valid.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "message": {
+      "description": "One-line summary: `No corrections file found`, `All corrections are valid`,\n`<n> issue(s) found`, or `Failed to read corrections file` (unreadable or unparseable\nYAML, including `aliases` entries that are not strings).",
+      "type": "string"
+    },
+    "total_corrections": {
+      "description": "Number of corrections in the file (applied and unapplied); 0 when the file is missing or\nunreadable.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "unapplied_corrections": {
+      "description": "How many of those have no `applied_at` yet.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "valid": {
+      "description": "`true` when `issues` is empty. `true` as well when there is no corrections file.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Validation warnings from the corrections check itself (currently always empty). Notices\nabout unknown request params are appended here too, as for every method.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "valid",
+    "message",
+    "total_corrections",
+    "unapplied_corrections",
+    "issues",
+    "warnings"
+  ],
+  "title": "knowledge_validate_corrections result",
+  "type": "object"
+}

@@ -1,0 +1,159 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "description": "The run could not proceed: unknown `scope`, no resolved ontology, an ontology with no (or no\nextractable) relation type, or the classifier call failed. Nothing was written.",
+      "properties": {
+        "error": {
+          "description": "Human-readable reason.",
+          "type": "string"
+        },
+        "group_id": {
+          "description": "The group the run targeted; present only when the classifier call failed mid-run.",
+          "type": "string"
+        },
+        "success": {
+          "description": "Always `false`.",
+          "enum": [
+            false
+          ],
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "success",
+        "error"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "`dry_run: true`: what would change. No graph or WAL writes were made.",
+      "properties": {
+        "breakdown": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Planned edges per new type (`{}` when the plan is empty).",
+          "type": "object"
+        },
+        "plan": {
+          "description": "The planned retypings; empty when no edge is in scope or nothing would change.",
+          "items": {
+            "$ref": "#/definitions/RelationReclassification"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "would_reclassify_count": {
+          "description": "Number of edges that would be retyped (`plan.len()`).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "would_reclassify_count",
+        "plan",
+        "breakdown"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The relation types were written.",
+      "properties": {
+        "breakdown": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Written edges per new type (`{}` when nothing was in scope).",
+          "type": "object"
+        },
+        "group_id": {
+          "description": "The group that was processed.",
+          "type": "string"
+        },
+        "reclassified_count": {
+          "description": "Edges whose `relation_type` was written.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "success": {
+          "description": "Always `true`.",
+          "enum": [
+            true
+          ],
+          "type": "boolean"
+        },
+        "unchanged_count": {
+          "description": "Edges in scope left as they were (verdict equal to the current type, or an\n`extract: false` verdict).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "success",
+        "reclassified_count",
+        "unchanged_count",
+        "group_id",
+        "breakdown"
+      ],
+      "type": "object"
+    }
+  ],
+  "definitions": {
+    "RelationReclassification": {
+      "description": "One planned relation reclassification (dry run only).",
+      "properties": {
+        "edge_id": {
+          "description": "UUID of the edge (`RelatesToNode_`) that would be retyped.",
+          "type": "string"
+        },
+        "fact": {
+          "description": "The edge's fact text the classifier judged.",
+          "type": "string"
+        },
+        "new_type": {
+          "description": "The type the classifier assigned; the literal `UNCLASSIFIED` when it abstained.",
+          "type": "string"
+        },
+        "old_type": {
+          "description": "The edge's current `relation_type`, or `null` when it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "edge_id",
+        "fact",
+        "old_type",
+        "new_type"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_reprocess_relation_types: a failure (success false), a dry-run plan, or the applied-run counts.",
+  "title": "knowledge_reprocess_relation_types result"
+}

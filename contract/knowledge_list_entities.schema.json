@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ListedEntity": {
+      "description": "One entity of a `knowledge_list_entities` page. With the `fields` parameter only the\nrequested keys are present, so every key is optional here; without `fields` (the default)\nevery key is present and has the meaning documented on `GraphEntity`.",
+      "properties": {
+        "attributes": {
+          "description": "JSON object serialized as a string.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Database `TIMESTAMP` the entity was created at.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes that mention the entity.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "Group the entity belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "Service-clock write time, zone-less like `created_at`; empty for a legacy row.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The single identity-bearing kind; always one of `labels`.",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Type labels, always starting with the `Entity` root label.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Entity name as stored.",
+          "type": "string"
+        },
+        "source_descriptions": {
+          "description": "`source_description` of each mentioning episode, index-aligned with `episode_uuids`.",
+          "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "Entity summary text.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Entity UUID.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_list_entities: one page of entities.",
+  "properties": {
+    "count": {
+      "description": "Number of entries in `nodes`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "next_cursor": {
+      "default": null,
+      "description": "Cursor for the next page.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nodes": {
+      "description": "One page of entities, ordered by uuid.",
+      "items": {
+        "$ref": "#/definitions/ListedEntity"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "nodes",
+    "count"
+  ],
+  "title": "knowledge_list_entities result",
+  "type": "object"
+}

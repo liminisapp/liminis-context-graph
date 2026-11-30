@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_recover: the outcome of one recovery strategy. A strategy that fails is reported here with `success: false` and `error`; an unknown or missing strategy is a JSON-RPC error.",
+  "properties": {
+    "error": {
+      "description": "Why the strategy failed. Present only when `success` is `false`.",
+      "type": "string"
+    },
+    "restart_required": {
+      "description": "`true` when the strategy could not complete in-process and the service exits shortly after\nreplying so that its supervisor restarts it; the database is then not open yet. Always\n`false` on failure.",
+      "type": "boolean"
+    },
+    "strategy": {
+      "description": "The strategy that was run, echoed from the request: `drop_lbug_wal`,\n`rebuild_from_workspace_wal` or `restore_from_backup`.",
+      "type": "string"
+    },
+    "success": {
+      "description": "`true` when the database is open again (or the process is about to restart); `false` when\nthe strategy failed (see `error`).",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "strategy",
+    "success",
+    "restart_required"
+  ],
+  "title": "knowledge_recover result",
+  "type": "object"
+}

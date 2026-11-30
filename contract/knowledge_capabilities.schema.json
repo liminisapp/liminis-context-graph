@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_capabilities: server version, protocol version, feature strings and the IPC methods the dispatcher accepts.",
+  "properties": {
+    "features": {
+      "description": "Stable feature strings (`lower_snake_case`, sorted, append-only).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "methods": {
+      "description": "Sorted names of every IPC method the dispatcher accepts.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "protocol_version": {
+      "description": "Socket-protocol compatibility integer, bumped only on a breaking protocol change.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "server_version": {
+      "description": "The crate version, as `--version` reports it.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "server_version",
+    "protocol_version",
+    "features",
+    "methods"
+  ],
+  "title": "knowledge_capabilities result",
+  "type": "object"
+}

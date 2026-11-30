@@ -85,6 +85,8 @@
           "type": "integer"
         },
         "created_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": "string"
         },
         "episode_uuids": {
@@ -107,9 +109,13 @@
           "type": "string"
         },
         "ingested_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`: when the service first wrote the record.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": "string"
         },
         "invalid_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` while the fact has not ended.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
             "null"
@@ -128,7 +134,9 @@
           "$ref": "#/definitions/EdgeSearchEvidence"
         },
         "source_descriptions": {
+          "description": "`<source_file>:<chunk_id>` for chunk writes, free-form for `knowledge_add_episode`.",
           "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
             "type": "string"
           },
           "type": "array"
@@ -146,6 +154,8 @@
           "type": "string"
         },
         "valid_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` when unknown. A caller-supplied RFC 3339 value\nis normalised to UTC and read back in this form.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
             "null"
@@ -185,16 +195,22 @@
       "description": "Supersession state of a fact (only when it has been superseded).",
       "properties": {
         "cause": {
-          "description": "`corrected` or `document_superseded`.",
+          "description": "`corrected`, `document_superseded` or `document_removed`.",
           "type": "string"
         },
         "in_force_until": {
+          "description": "RFC 3339 with offset (`Z`, microseconds).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
           "type": "string"
         },
         "recorded_at": {
+          "description": "RFC 3339 with offset (`Z`, microseconds).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
           "type": "string"
         },
         "superseded_at": {
+          "description": "RFC 3339 with offset, microsecond precision, always `Z` (belief time, formatted by lcg).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
           "type": "string"
         },
         "superseded_by_document": {

@@ -1,0 +1,151 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "HeadingEntry": {
+      "description": "One heading of the document.",
+      "properties": {
+        "byte_start": {
+          "description": "Byte offset of the heading in the content (UTF-8 bytes).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "description": "Heading level, 1 (`#`) to 6.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "The heading's text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "text",
+        "byte_start"
+      ],
+      "type": "object"
+    },
+    "PreviewChunk": {
+      "description": "One chunk `knowledge_process_document` would produce.",
+      "properties": {
+        "byte_end": {
+          "description": "Byte offset one past the chunk's end (UTF-8 bytes).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "byte_start": {
+          "description": "Byte offset of the chunk's start (UTF-8 bytes).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "char_count": {
+          "description": "Length of the chunk's text in characters (not bytes).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "content_hash": {
+          "description": "Lowercase-hex SHA-256 of the chunk's text.",
+          "type": "string"
+        },
+        "heading_path": {
+          "description": "Headings from the document root down to the chunk's section; empty for the preamble.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "index": {
+          "description": "Zero-based position of the chunk in the document.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "units": {
+          "description": "The extraction units the chunk would be split into.",
+          "items": {
+            "$ref": "#/definitions/PreviewUnit"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "index",
+        "heading_path",
+        "byte_start",
+        "byte_end",
+        "content_hash",
+        "char_count",
+        "units"
+      ],
+      "type": "object"
+    },
+    "PreviewUnit": {
+      "description": "One extraction unit of a previewed chunk.",
+      "properties": {
+        "byte_end": {
+          "description": "Byte offset one past the unit's end in the submitted content (UTF-8 bytes).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "byte_start": {
+          "description": "Byte offset of the unit's start in the submitted content (UTF-8 bytes).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "byte_start",
+        "byte_end"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_preview_chunks: how a document would be chunked.",
+  "properties": {
+    "byte_len": {
+      "description": "Length of the content in bytes (UTF-8).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "chunk_count": {
+      "description": "Number of chunks (`chunks.len()`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "chunker_version": {
+      "description": "Version of the chunking grammar.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "chunks": {
+      "description": "The chunks, in document order.",
+      "items": {
+        "$ref": "#/definitions/PreviewChunk"
+      },
+      "type": "array"
+    },
+    "document_map": {
+      "description": "Every heading of the document, in document order.",
+      "items": {
+        "$ref": "#/definitions/HeadingEntry"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "chunker_version",
+    "byte_len",
+    "chunk_count",
+    "chunks",
+    "document_map"
+  ],
+  "title": "knowledge_preview_chunks result",
+  "type": "object"
+}
