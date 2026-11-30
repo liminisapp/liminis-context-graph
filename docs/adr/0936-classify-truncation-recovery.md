@@ -1,7 +1,7 @@
 # ADR-0936: Classification Truncation Recovery and Per-Batch Failure Isolation
 
 **Status**: Accepted
-**Date**: 2026-11-30
+**Date**: 2026-11-29
 **Issue**: #936
 
 ## Context
