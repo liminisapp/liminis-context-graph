@@ -247,6 +247,13 @@
         "$ref": "#/definitions/RelationshipEdge"
       },
       "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
