@@ -953,34 +953,37 @@ async fn recover_full() {
     assert_eq!(done["recovery_needed"], true);
     assert_eq!(done["indexes_rebuilt"], true);
 
-    // Degraded and the database path cannot be (re)created: reported failure. The database file
-    // is garbage (so opening fails) inside a read-only directory (so the fallback cannot delete
-    // it). Skipped silently when permissions are not enforced (e.g. running as root).
-    let s = svc(false);
-    let garbage = PathBuf::from(&s.state.db_path);
-    std::fs::write(&garbage, b"this is not a database").unwrap();
-    let parent = garbage.parent().unwrap().to_path_buf();
-    let perms = std::fs::metadata(&parent).unwrap().permissions();
-    let mut ro = perms.clone();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut ro, 0o555);
-    std::fs::set_permissions(&parent, ro).unwrap();
-    let resp = call(&s, "knowledge_recover_full", json!({})).await;
-    std::fs::set_permissions(&parent, perms).unwrap();
-    let failed = result_of(&resp);
-    assert_object("knowledge_recover_full", &failed);
-    assert_valid(Kind::Result, "knowledge_recover_full", &failed);
-    if failed["success"] == false {
-        assert!(failed["error"].is_string());
-        let mut bad = failed.clone();
-        remove_key(&mut bad, "", "error");
-        assert_invalid(
-            Kind::Result,
-            "knowledge_recover_full",
-            "failure without error",
-            &bad,
-        );
-    } else {
-        eprintln!("permissions not enforced; recover_full failure shape not reached");
+    #[cfg(unix)]
+    {
+        // Degraded and the database path cannot be (re)created: reported failure. The database file
+        // is garbage (so opening fails) inside a read-only directory (so the fallback cannot delete
+        // it). Skipped silently when permissions are not enforced (e.g. running as root).
+        let s = svc(false);
+        let garbage = PathBuf::from(&s.state.db_path);
+        std::fs::write(&garbage, b"this is not a database").unwrap();
+        let parent = garbage.parent().unwrap().to_path_buf();
+        let perms = std::fs::metadata(&parent).unwrap().permissions();
+        let mut ro = perms.clone();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut ro, 0o555);
+        std::fs::set_permissions(&parent, ro).unwrap();
+        let resp = call(&s, "knowledge_recover_full", json!({})).await;
+        std::fs::set_permissions(&parent, perms).unwrap();
+        let failed = result_of(&resp);
+        assert_object("knowledge_recover_full", &failed);
+        assert_valid(Kind::Result, "knowledge_recover_full", &failed);
+        if failed["success"] == false {
+            assert!(failed["error"].is_string());
+            let mut bad = failed.clone();
+            remove_key(&mut bad, "", "error");
+            assert_invalid(
+                Kind::Result,
+                "knowledge_recover_full",
+                "failure without error",
+                &bad,
+            );
+        } else {
+            eprintln!("permissions not enforced; recover_full failure shape not reached");
+        }
     }
 
     for (name, v) in [("noop", &noop), ("done", &done)] {
