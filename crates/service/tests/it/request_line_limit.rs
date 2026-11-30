@@ -1,8 +1,7 @@
 // Issue #293: end-to-end request-line limit on a real Unix socket against the real binary.
 
 #[cfg(unix)]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 mod request_line_limit_tests {

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, spawn_stub_embedder, ChildGuard, McpClient};
 
 const EXTRACTOR_URL: &str = "http://127.0.0.1:1/v1/chat/completions";

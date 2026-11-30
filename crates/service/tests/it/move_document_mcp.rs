@@ -9,7 +9,7 @@ use std::process::Command;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, spawn_stub_embedder, McpClient};
 
 fn spawn(dir: &TempDir, extra: &[&str]) -> McpClient {

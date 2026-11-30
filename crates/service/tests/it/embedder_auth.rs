@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde_json::json;
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, McpClient};
 
 /// Spawns a stub HTTP embedder that requires `Authorization: Bearer <required_key>` (when

@@ -66,7 +66,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-mod common;
+use crate::common;
 use common::wal_inspect::wal_snapshot;
 use common::{binary_path, spawn_stub_embedder, wal_manipulate, McpClient};
 

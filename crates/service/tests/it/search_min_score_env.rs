@@ -2,8 +2,7 @@
 // socket bind. These tests run the real binary in its own process (own environment).
 
 #[cfg(unix)]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 mod search_min_score_env_tests {

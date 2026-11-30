@@ -23,7 +23,7 @@ use std::process::Command;
 
 use serde_json::json;
 
-mod common;
+use crate::common;
 use common::{binary_path, spawn_stub_embedder, spawn_stub_extractor, ExtractionFixture};
 
 fn structured(resp: serde_json::Value, context: &str) -> serde_json::Value {

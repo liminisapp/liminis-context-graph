@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::json;
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, spawn_stub_embedder, McpClient};
 
 /// Every env var that could leak in from a developer's shell and change provider resolution.

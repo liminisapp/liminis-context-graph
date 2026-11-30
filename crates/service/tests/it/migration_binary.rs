@@ -8,8 +8,7 @@
 // 3. The correct post-migration file layout under .lcg/
 
 #[cfg(unix)]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 mod migration_binary_tests {

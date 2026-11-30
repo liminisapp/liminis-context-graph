@@ -16,7 +16,7 @@ use std::process::Command;
 use serde_json::json;
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, spawn_stub_embedder, McpClient};
 
 /// Spawns `--mcp-stdio` with an embedder configured and no extraction provider at all.

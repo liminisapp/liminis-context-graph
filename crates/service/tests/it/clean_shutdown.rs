@@ -6,8 +6,7 @@
 // 2. The DB can be re-opened without "Corrupted wal file" — the WAL was checkpointed.
 
 #[cfg(unix)]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 mod clean_shutdown_tests {

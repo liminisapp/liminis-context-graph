@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use lcg_core::db::Db;
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, spawn_stub_embedder, ChildGuard};
 
 fn wait_for_socket(socket_path: &PathBuf, timeout: Duration) -> bool {

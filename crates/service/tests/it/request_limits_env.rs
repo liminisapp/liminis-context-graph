@@ -4,8 +4,7 @@
 // own process (own environment).
 
 #[cfg(unix)]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 mod request_limits_env_tests {

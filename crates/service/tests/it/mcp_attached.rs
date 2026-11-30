@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, spawn_stub_embedder, ChildGuard, McpClient};
 
 fn wait_for_socket(socket_path: &Path, timeout: Duration) -> bool {

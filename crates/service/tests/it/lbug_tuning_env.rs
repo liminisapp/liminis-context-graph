@@ -3,8 +3,7 @@
 // cannot race with the in-process test suite that calls `Db::open`.
 
 #[cfg(unix)]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 mod lbug_tuning_env_tests {

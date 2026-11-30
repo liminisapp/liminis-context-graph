@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::json;
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::{binary_path, McpClient};
 
 /// Reserves an OS-assigned port and immediately releases it — nothing ever listens there unless

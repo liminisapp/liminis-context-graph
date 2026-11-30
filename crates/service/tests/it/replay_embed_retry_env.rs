@@ -4,8 +4,7 @@
 // environment cannot race the in-process suite.
 
 #[cfg(unix)]
-#[path = "common/mod.rs"]
-mod common;
+use crate::common;
 
 #[cfg(unix)]
 mod replay_embed_retry_env_tests {
