@@ -1100,7 +1100,7 @@ mod tests {
         }
     }
 
-    // Mirrors `tests/per_group_ontology.rs`'s `make_db`: the caller owns the `TempDir` for the
+    // Mirrors `tests/it/per_group_ontology.rs`'s `make_db`: the caller owns the `TempDir` for the
     // test's scope so it's cleaned up on drop, instead of leaking its backing directory.
     fn make_db(dir: &TempDir) -> Arc<Db> {
         let db = Arc::new(Db::open(dir.path().join("test.db").to_str().unwrap()).unwrap());
