@@ -514,6 +514,16 @@ pub fn is_strict(params: &Value) -> bool {
     params.get(STRICT_KEY) == Some(&Value::Bool(true))
 }
 
+/// `Some(<rendered value>)` when `_strict` is present but not a JSON boolean. `handle` rejects such
+/// a request with `-32602`; only an exact `true` enables strict mode and only `false` (or absence)
+/// leaves it off.
+pub fn invalid_strict(params: &Value) -> Option<String> {
+    match params.get(STRICT_KEY) {
+        None | Some(Value::Bool(_)) => None,
+        Some(other) => Some(other.to_string()),
+    }
+}
+
 /// The warning text for one unknown param.
 pub fn unknown_param_warning(method: &str, param: &str) -> String {
     format!("unknown param '{param}' for {method}: ignored")
@@ -620,6 +630,22 @@ mod tests {
         assert!(!is_strict(&json!({"_strict": false})));
         assert!(!is_strict(&json!({"_strict": "true"})));
         assert!(!is_strict(&json!({})));
+    }
+
+    #[test]
+    fn non_boolean_strict_is_invalid() {
+        assert_eq!(
+            invalid_strict(&json!({"_strict": "true"})).as_deref(),
+            Some("\"true\"")
+        );
+        assert_eq!(invalid_strict(&json!({"_strict": 1})).as_deref(), Some("1"));
+        assert_eq!(
+            invalid_strict(&json!({"_strict": null})).as_deref(),
+            Some("null")
+        );
+        assert!(invalid_strict(&json!({"_strict": true})).is_none());
+        assert!(invalid_strict(&json!({"_strict": false})).is_none());
+        assert!(invalid_strict(&json!({})).is_none());
     }
 
     #[test]

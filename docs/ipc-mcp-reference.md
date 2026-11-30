@@ -545,7 +545,8 @@ succeeded and did something other than what the client asked.
   JSON-RPC error `-32602` (`data: {"reason": "unknown_params", "params": ["offset"]}`) **before any
   side effect**: no embedding, extraction, database write or WAL event, and before the degraded-mode
   and write-policy checks. `_strict` is advertised on every MCP tool's input schema and in every
-  params schema.
+  params schema. It must be a JSON boolean: any other type (`"true"`, `1`, `null`) is rejected with
+  `-32602` (`data: {"reason": "invalid_strict"}`) instead of silently running in lenient mode.
 - **Reserved keys** `_progress_token` and `_strict` are never reported. Only top-level keys count: the
   insides of free-form members (`attributes`, `knowledge_query_cypher`'s `query`, ontology and
   corrections payloads) are never inspected, and an accepted alias (`group_id` next to `group_ids`) is

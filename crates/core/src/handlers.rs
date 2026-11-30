@@ -208,6 +208,15 @@ async fn dispatch_inner(
                         ),
                         false,
                     ),
+                    Error::InvalidStrict { .. } => (
+                        IpcResponse::err_with_data(
+                            req.id,
+                            -32602,
+                            e.to_string(),
+                            json!({"reason": "invalid_strict"}),
+                        ),
+                        false,
+                    ),
                     _ => (IpcResponse::err(req.id, -32000, e.to_string()), false),
                 }
             }
@@ -237,6 +246,12 @@ async fn handle(
     // (`methods::METHODS`; a test ties it to the `match` below).
     if crate::methods::find(&req.method).is_none() {
         return Err(Error::Ipc(format!("Method not found: {}", req.method)));
+    }
+
+    // A `_strict` that is not a JSON boolean is a client bug; refuse it rather than silently
+    // running in the lenient default.
+    if let Some(got) = crate::methods::invalid_strict(&req.params) {
+        return Err(Error::InvalidStrict { got });
     }
 
     // Strict mode: refuse unknown top-level params before the degraded guard, the write-policy

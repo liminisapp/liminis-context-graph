@@ -175,6 +175,29 @@ async fn strict_mode_rejects_unknown_params_with_no_side_effect() {
 }
 
 #[tokio::test]
+async fn non_boolean_strict_is_rejected_not_silently_lenient() {
+    let s = svc(true);
+    for bad in [json!("true"), json!(1), json!(null)] {
+        let r = call(
+            &s,
+            "knowledge_get_episodes",
+            json!({"last_n": 1, "_strict": bad}),
+        )
+        .await;
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+        assert_eq!(r["error"]["data"]["reason"], "invalid_strict", "{r}");
+    }
+    // `false` stays the lenient default.
+    let r = call(
+        &s,
+        "knowledge_get_episodes",
+        json!({"last_n": 1, "offset": 1, "_strict": false}),
+    )
+    .await;
+    assert!(r.get("result").is_some(), "{r}");
+}
+
+#[tokio::test]
 async fn strict_mode_with_only_known_params_behaves_normally() {
     let s = svc(true);
     let r = call(

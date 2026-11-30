@@ -51,6 +51,11 @@ pub enum Error {
     #[error("{}", invalid_params_message(.method, .params))]
     InvalidParams { method: String, params: Vec<String> },
 
+    /// `_strict` was present but not a JSON boolean (issue #937). Rejected as `-32602` rather than
+    /// silently treated as "not strict", so the opt-in safety switch cannot quietly downgrade.
+    #[error("invalid `_strict`: expected a JSON boolean (true/false), got {got}")]
+    InvalidStrict { got: String },
+
     /// An error produced once and shared by several requests (issue #914): a joined
     /// `knowledge_process_chunk` receives the failure of the request it joined. Forwards `Display`;
     /// the IPC layer looks through it so structured codes are preserved.
