@@ -538,7 +538,9 @@ succeeded and did something other than what the client asked.
   (`unknown param 'offset' for knowledge_get_episodes: ignored`). The call otherwise runs exactly as
   before. Entries are appended to any `warnings` the method already returns (for example the
   implicit-default-group warning). A request with only recognised keys gets a byte-identical
-  response: no `warnings` key is added, not even an empty one. If a method's result cannot carry
+  response: no `warnings` key is added, not even an empty one. The warning is also added to
+  `{"success": false, …}` soft failures (unlike the implicit-default-group warning): a misspelled
+  param is often why the call failed, so `warnings` does not imply success. If a method's result cannot carry
   `warnings` (not an object, or a `warnings` of another type) the notice is written to the service's
   stderr instead and the result is left alone.
 - **Strict mode, opt-in per request.** Send `"_strict": true` and the same request is rejected with

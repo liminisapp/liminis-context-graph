@@ -538,6 +538,13 @@ pub fn unknown_param_warning(method: &str, param: &str) -> String {
 ///
 /// With no unknown params the result is returned unchanged — no `warnings` key, not even `[]`
 /// (SC-006).
+///
+/// Unlike `write_policy::annotate_implicit_default`, this does **not** skip `{"success": false}`
+/// soft failures, on purpose. That annotation says "this write succeeded, into the default
+/// group", which is meaningless on a failure. An unknown-param warning says "part of your request
+/// was ignored", and that is most useful precisely when the call did not do what the client
+/// wanted (a misspelled param is often the reason); suppressing it there would leave a failed
+/// response silently clean (SC-005). `warnings` therefore does not imply success.
 pub fn merge_warnings(method: &str, unknown: &[String], mut result: Value) -> Value {
     if unknown.is_empty() {
         return result;
@@ -661,6 +668,10 @@ mod tests {
             out["warnings"],
             json!(["unknown param 'offset' for knowledge_get_episodes: ignored"])
         );
+        // A `success: false` soft failure carries the warning too (documented on the function).
+        let out = merge_warnings(m, &u, json!({"success": false, "error": "x"}));
+        assert_eq!(out["success"], false);
+        assert_eq!(out["warnings"].as_array().map(Vec::len), Some(1));
         // Array: appended after the existing entries.
         let out = merge_warnings(m, &u, json!({"warnings": ["old"]}));
         assert_eq!(out["warnings"][0], "old");
