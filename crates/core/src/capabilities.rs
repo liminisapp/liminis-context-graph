@@ -14,7 +14,7 @@
 //!   (a unit test enforces sorting, uniqueness and the format).
 //! - Every string must also get a row in the "Feature strings" table of
 //!   `docs/ipc-mcp-reference.md` (Capabilities section), with the issue that introduced it; a
-//!   test in `tests/capabilities.rs` fails when the registry and the table differ.
+//!   test in `tests/it/capabilities.rs` fails when the registry and the table differ.
 //! - Strings are **append-only**: once released, a feature string is never renamed or removed.
 //!   Removing a capability is a breaking change and bumps [`PROTOCOL_VERSION`].
 //!
@@ -29,7 +29,7 @@
 //!
 //! The dispatcher is a plain `match`, so it cannot be iterated. [`methods`] is built from
 //! [`crate::write_policy::CLASSIFICATION`], which a test already requires to name exactly the
-//! dispatched methods; `tests/capabilities.rs` additionally compares the advertised list with
+//! dispatched methods; `tests/it/capabilities.rs` additionally compares the advertised list with
 //! the dispatch arms directly.
 
 use serde_json::{json, Value};

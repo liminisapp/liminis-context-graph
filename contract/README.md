@@ -27,7 +27,7 @@ LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib committed_schemas_match_gener
 LCG_UPDATE_CONTRACT=1 cargo test -p lcg-service params_contract                        # params
 ```
 
-A test (`crates/core/tests/contract_completeness.rs`) fails when a dispatched method has no params or
+A test (`crates/core/tests/it/contract_completeness.rs`) fails when a dispatched method has no params or
 result schema, when a streaming method has no progress schema, and when a schema file exists for a
 method that is not dispatched.
 

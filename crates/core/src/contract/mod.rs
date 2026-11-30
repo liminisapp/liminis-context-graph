@@ -9,7 +9,7 @@
 //!
 //! Drift is caught in both directions:
 //!
-//! * code → schema: `tests/contract_schemas.rs` validates *real* handler responses against the
+//! * code → schema: `tests/it/contract_schemas.rs` validates *real* handler responses against the
 //!   committed files, so a renamed/removed/retyped field fails there;
 //! * source → files: the `committed_schemas_match_generated` test below fails when a committed
 //!   file differs from what [`generate`] produces. Regenerate with
@@ -340,7 +340,7 @@ pub fn sort_keys(v: Value) -> Value {
 }
 
 /// Every published *result* schema as `(method, schema)`, in dispatch-table order. Methods whose
-/// mirror is missing are absent; `tests/contract_completeness.rs` turns that into a failure.
+/// mirror is missing are absent; `tests/it/contract_completeness.rs` turns that into a failure.
 pub fn generate() -> Vec<(&'static str, Value)> {
     generate_kind(Kind::Result)
 }
