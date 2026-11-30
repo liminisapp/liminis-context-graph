@@ -71,10 +71,12 @@ params a method reads, and nothing on the dispatch path may change shape (ADR-08
   with a description and, where real output was verified, a pattern. A field that can be either stays a plain
   string whose description says so. Switching timestamps to RFC 3339 would be a wire change and is out of scope.
 - **Release assets.** `scripts/stage-contract-assets.sh` flattens the three kinds into the release
-  (`<method>.schema.json`, `<method>.params.schema.json`, `<method>.progress.schema.json`) and adds a `kind`
-  field to every manifest entry. A missing or empty kind directory fails the release job. The manifest's
-  `method` now repeats across kinds; entries are ordered result, params, progress per method so a reader that
-  takes the first entry for a method still gets its result schema.
+  (`<method>.schema.json`, `<method>.params.schema.json`, `<method>.progress.schema.json`) and writes two
+  manifests. `contract-manifest.json` is left exactly as #852 shipped it (result schemas only, one entry per
+  method, no `kind`), so existing readers are unaffected and the change stays additive. The new
+  `contract-manifest-v2.json` lists all three kinds, each entry tagged with its `kind`; `method` repeats across
+  kinds there and entries are ordered result, params, progress per method. A missing or empty kind directory
+  fails the release job.
 
 ## Consequences
 
@@ -87,4 +89,5 @@ params a method reads, and nothing on the dispatch path may change shape (ADR-08
   false `warnings` entry in default mode, or a rejected valid request in strict mode, which is why strict mode
   is opt-in.
 - `warnings` joins every result schema as an optional array, an additive change.
-- The manifest consumer rule changes slightly: select entries by `kind`.
+- Consumers of `contract-manifest.json` need no change. Readers that want params or progress schemas use
+  `contract-manifest-v2.json` and select entries by `kind`.

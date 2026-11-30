@@ -9,10 +9,9 @@
   `knowledge_backfill_summary_embeddings`, `knowledge_reprocess_relation_types`). A test fails when a
   dispatched method lacks one. Files: `<method>.schema.json` (results, unchanged names),
   `<method>.params.schema.json`, `<method>.progress.schema.json`.
-  - **Release manifest.** Each `contract-manifest.json` entry gains a `kind` (`result`, `params` or
-    `progress`), and `method` now repeats across kinds. Entries are ordered result, params, progress per
-    method, so a client that takes the first entry for a method still gets its result schema; a client that
-    builds a map keyed by `method` must filter on `kind == "result"`.
+  - **Release manifests.** `contract-manifest.json` is unchanged: result schemas only, one entry per
+    method, no `kind`. A new `contract-manifest-v2.json` lists the result, params and progress schemas, each
+    entry tagged with its `kind` (`method` repeats across kinds there).
   - **`warnings` on every result.** Every result schema now declares an optional `warnings` array of strings
     (additive).
   - **Formats are documented.** `source_description` is `<source_file>:<chunk_id>` for chunk writes
@@ -30,6 +29,10 @@
   request rejected with JSON-RPC `-32602` (`data.reason: "unknown_params"`) before any side effect. Affected
   clients: any raw-socket client or MCP client that sends extra keys will now see `warnings` entries (an
   additive field). `_strict` is advertised on every MCP tool.
+
+- **Feature strings (#937).** `knowledge_capabilities` advertises `unknown_params_warnings` (unknown params
+  reported in `warnings`), `strict_params` (`"_strict": true` rejects them with `-32602`) and
+  `unknown_method_degraded` (an unknown method answers `Method not found` in degraded mode too).
 
 ### Fixed
 

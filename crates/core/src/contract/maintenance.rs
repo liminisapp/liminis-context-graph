@@ -76,6 +76,13 @@ pub enum ReprocessEntityTypesResult {
         /// (not for parameter or ontology errors).
         #[serde(skip_serializing_if = "Option::is_none")]
         group_id: Option<String>,
+        /// Entities (or edges) in scope whose classification batch failed. Present only when every
+        /// batch failed (#936); the failures that stop earlier carry neither count.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failed_count: Option<u64>,
+        /// Classification batches that failed (#936). Present only when every batch failed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failed_batches: Option<u64>,
     },
     /// `dry_run: true`: what would change. No graph or WAL writes were made.
     DryRun {
@@ -87,6 +94,11 @@ pub enum ReprocessEntityTypesResult {
         /// scope (an empty scope short-circuits before classification).
         #[serde(skip_serializing_if = "Option::is_none")]
         kind_disagreements: Option<Vec<KindDisagreement>>,
+        /// Items in scope left unchanged because their classification batch failed (#936); `0` when
+        /// nothing failed. A non-zero value means a **partial** run.
+        failed_count: u64,
+        /// Classification batches that failed (#936); `0` when nothing failed.
+        failed_batches: u64,
     },
     /// The labels were written.
     Applied {
@@ -108,6 +120,11 @@ pub enum ReprocessEntityTypesResult {
         kind_disagreements: Option<Vec<KindDisagreement>>,
         /// The group that was processed.
         group_id: String,
+        /// Items in scope left unchanged because their classification batch failed (#936); `0` when
+        /// nothing failed. A non-zero value means a **partial** run.
+        failed_count: u64,
+        /// Classification batches that failed (#936); `0` when nothing failed.
+        failed_batches: u64,
     },
 }
 
@@ -144,6 +161,13 @@ pub enum ReprocessRelationTypesResult {
         /// The group the run targeted; present only when the classifier call failed mid-run.
         #[serde(skip_serializing_if = "Option::is_none")]
         group_id: Option<String>,
+        /// Entities (or edges) in scope whose classification batch failed. Present only when every
+        /// batch failed (#936); the failures that stop earlier carry neither count.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failed_count: Option<u64>,
+        /// Classification batches that failed (#936). Present only when every batch failed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failed_batches: Option<u64>,
     },
     /// `dry_run: true`: what would change. No graph or WAL writes were made.
     DryRun {
@@ -153,6 +177,11 @@ pub enum ReprocessRelationTypesResult {
         plan: Vec<RelationReclassification>,
         /// Planned edges per new type (`{}` when the plan is empty).
         breakdown: BTreeMap<String, u64>,
+        /// Items in scope left unchanged because their classification batch failed (#936); `0` when
+        /// nothing failed. A non-zero value means a **partial** run.
+        failed_count: u64,
+        /// Classification batches that failed (#936); `0` when nothing failed.
+        failed_batches: u64,
     },
     /// The relation types were written.
     Applied {
@@ -168,6 +197,11 @@ pub enum ReprocessRelationTypesResult {
         group_id: String,
         /// Written edges per new type (`{}` when nothing was in scope).
         breakdown: BTreeMap<String, u64>,
+        /// Items in scope left unchanged because their classification batch failed (#936); `0` when
+        /// nothing failed. A non-zero value means a **partial** run.
+        failed_count: u64,
+        /// Classification batches that failed (#936); `0` when nothing failed.
+        failed_batches: u64,
     },
 }
 

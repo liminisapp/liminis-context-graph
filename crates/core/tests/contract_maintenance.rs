@@ -299,6 +299,9 @@ async fn reprocess_entity_types_dry_run_and_applied() {
     let dry = run(&s, RET, params(json!({"dry_run": true, "scope": "all"}))).await;
     assert_eq!(dry["would_reclassify_count"], 3, "{dry}");
     assert!(dry["plan"][0]["old_type"].is_null(), "{dry}");
+    // #936: partial-failure counters are on every success-shaped response (0 when nothing failed).
+    assert_eq!(dry["failed_count"], 0, "{dry}");
+    assert_eq!(dry["failed_batches"], 0, "{dry}");
     // Acme's kind is Organization but the classifier says Person.
     assert_eq!(
         dry["kind_disagreements"].as_array().unwrap().len(),
@@ -309,6 +312,8 @@ async fn reprocess_entity_types_dry_run_and_applied() {
     let applied = run(&s, RET, params(json!({"scope": "all"}))).await;
     assert_eq!(applied["success"], true);
     assert_eq!(applied["reclassified_count"], 3, "{applied}");
+    assert_eq!(applied["failed_count"], 0, "{applied}");
+    assert_eq!(applied["failed_batches"], 0, "{applied}");
     // Person has an ancestor, so the re-stamp phase ran.
     assert!(applied["restamped_count"].is_u64(), "{applied}");
     assert!(applied["kind_disagreements"].is_array(), "{applied}");
@@ -353,6 +358,21 @@ async fn reprocess_entity_types_negative() {
     let mut v = dry.clone();
     remove_key(&mut v, "/plan/0", "old_type");
     assert_invalid(Kind::Result, RET, "plan item without old_type", &v);
+
+    let mut v = dry.clone();
+    remove_key(&mut v, "", "failed_count");
+    assert_invalid(Kind::Result, RET, "dry-run failed_count dropped (#936)", &v);
+    let mut v = applied.clone();
+    remove_key(&mut v, "", "failed_batches");
+    assert_invalid(
+        Kind::Result,
+        RET,
+        "applied failed_batches dropped (#936)",
+        &v,
+    );
+    let mut v = applied.clone();
+    set(&mut v, "/failed_count", json!("0"));
+    assert_invalid(Kind::Result, RET, "a string failed_count (#936)", &v);
 
     let mut v = applied.clone();
     remove_key(&mut v, "", "unchanged_count");
@@ -429,10 +449,14 @@ async fn reprocess_relation_types_dry_run_and_applied() {
     assert_eq!(dry["would_reclassify_count"], 3, "{dry}");
     assert_eq!(dry["breakdown"], json!({"AUTHORED": 3}));
     assert!(dry["plan"][0]["old_type"].is_null(), "{dry}");
+    assert_eq!(dry["failed_count"], 0, "{dry}");
+    assert_eq!(dry["failed_batches"], 0, "{dry}");
 
     let applied = run(&s, RRT, params(json!({}))).await;
     assert_eq!(applied["success"], true);
     assert_eq!(applied["reclassified_count"], 3, "{applied}");
+    assert_eq!(applied["failed_count"], 0, "{applied}");
+    assert_eq!(applied["failed_batches"], 0, "{applied}");
     assert_eq!(applied["breakdown"], json!({"AUTHORED": 3}));
 
     // scope all re-runs over already-typed edges: nothing changes.

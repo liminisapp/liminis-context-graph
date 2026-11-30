@@ -11,15 +11,20 @@
 #   params    contract/params/<method>.params.schema.json        -> <method>.params.schema.json
 #   progress  contract/progress/<method>.progress.schema.json    -> <method>.progress.schema.json
 #
-# The result names are the ones #852 published and never change. The manifest:
+# The result names are the ones #852 published and never change. Two manifests are written:
 #
-#   { "lcg_version": "0.19.1", "tag": "v0.19.1", "draft": "draft-07",
-#     "schemas": [ { "method": "...", "kind": "result|params|progress",
-#                    "file": "....schema.json", "sha256": "..." } ] }
+#   contract-manifest.json  -- exactly the #852 shape and content: result schemas ONLY, one entry
+#     per method, no `kind` field. Existing readers (including ones that key a map by `method`)
+#     are unaffected by #937.
+#       { "lcg_version": "0.19.1", "tag": "v0.19.1", "draft": "draft-07",
+#         "schemas": [ { "method": "...", "file": "....schema.json", "sha256": "..." } ] }
 #
-# `method` repeats across kinds (one entry per kind); entries are ordered by method, then
-# result, params, progress, so a reader that takes the first entry for a method still gets its
-# result schema, as before #937.
+#   contract-manifest-v2.json -- the complete index (#937): every result, params and progress
+#     schema, each tagged with its `kind`. `method` repeats across kinds; entries are ordered by
+#     method, then result, params, progress. Readers that want params or progress schemas use this.
+#       { "lcg_version": "...", "tag": "...", "draft": "draft-07",
+#         "schemas": [ { "method": "...", "kind": "result|params|progress",
+#                        "file": "....schema.json", "sha256": "..." } ] }
 #
 # The committed schemas are version-free (so a version bump never churns them and never
 # collides with the drift test); the manifest is where a release says which version they
@@ -59,6 +64,7 @@ progress=("$src"/progress/*.progress.schema.json)
 mkdir -p "$dest"
 version="${tag#v}"
 entries=()
+result_entries=()
 stage() { # <kind> <suffix> <file>...
   local kind="$1" suffix="$2"; shift 2
   local f name
@@ -70,16 +76,27 @@ stage() { # <kind> <suffix> <file>...
     cp "$f" "$dest/$name"
     entries+=("$(jq -n --arg m "${name%"$suffix"}" --arg k "$kind" --arg f "$name" --arg s "$(sha "$f")" \
       '{method: $m, kind: $k, file: $f, sha256: $s}')")
+    if [ "$kind" = result ]; then
+      result_entries+=("$(jq -n --arg m "${name%"$suffix"}" --arg f "$name" --arg s "$(sha "$f")" \
+        '{method: $m, file: $f, sha256: $s}')")
+    fi
   done
 }
 stage result   .schema.json          "${results[@]}"
 stage params   .params.schema.json   "${params[@]}"
 stage progress .progress.schema.json "${progress[@]}"
 
+# The legacy manifest: result schemas only, the #852 shape (no `kind`).
+printf '%s\n' "${result_entries[@]}" \
+  | jq -s --arg v "$version" --arg t "$tag" \
+      '{lcg_version: $v, tag: $t, draft: "draft-07", schemas: (. | sort_by(.method))}' \
+  > "$dest/contract-manifest.json"
+
+# The complete index: every kind, tagged.
 printf '%s\n' "${entries[@]}" \
   | jq -s --arg v "$version" --arg t "$tag" \
       '{lcg_version: $v, tag: $t, draft: "draft-07",
         schemas: (. | sort_by([.method, ({"result": 0, "params": 1, "progress": 2}[.kind])]))}' \
-  > "$dest/contract-manifest.json"
+  > "$dest/contract-manifest-v2.json"
 
-echo "staged $((${#results[@]} + ${#params[@]} + ${#progress[@]})) schema(s) (${#results[@]} result, ${#params[@]} params, ${#progress[@]} progress) + contract-manifest.json for $tag into $dest"
+echo "staged $((${#results[@]} + ${#params[@]} + ${#progress[@]})) schema(s) (${#results[@]} result, ${#params[@]} params, ${#progress[@]} progress) + contract-manifest.json + contract-manifest-v2.json for $tag into $dest"

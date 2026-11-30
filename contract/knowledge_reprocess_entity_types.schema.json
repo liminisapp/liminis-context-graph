@@ -8,6 +8,16 @@
           "description": "Human-readable reason.",
           "type": "string"
         },
+        "failed_batches": {
+          "description": "Classification batches that failed (#936). Present only when every batch failed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_count": {
+          "description": "Entities (or edges) in scope whose classification batch failed. Present only when every\nbatch failed (#936); the failures that stop earlier carry neither count.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "group_id": {
           "description": "The group the run targeted; present only when the classifier call failed mid-run\n(not for parameter or ontology errors).",
           "type": "string"
@@ -36,6 +46,16 @@
     {
       "description": "`dry_run: true`: what would change. No graph or WAL writes were made.",
       "properties": {
+        "failed_batches": {
+          "description": "Classification batches that failed (#936); `0` when nothing failed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_count": {
+          "description": "Items in scope left unchanged because their classification batch failed (#936); `0` when\nnothing failed. A non-zero value means a **partial** run.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "kind_disagreements": {
           "description": "Entities whose classification disagrees with their kind. Omitted when no entity was in\nscope (an empty scope short-circuits before classification).",
           "items": {
@@ -65,13 +85,25 @@
       },
       "required": [
         "would_reclassify_count",
-        "plan"
+        "plan",
+        "failed_count",
+        "failed_batches"
       ],
       "type": "object"
     },
     {
       "description": "The labels were written.",
       "properties": {
+        "failed_batches": {
+          "description": "Classification batches that failed (#936); `0` when nothing failed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_count": {
+          "description": "Items in scope left unchanged because their classification batch failed (#936); `0` when\nnothing failed. A non-zero value means a **partial** run.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "group_id": {
           "description": "The group that was processed.",
           "type": "string"
@@ -117,7 +149,9 @@
         "success",
         "reclassified_count",
         "unchanged_count",
-        "group_id"
+        "group_id",
+        "failed_count",
+        "failed_batches"
       ],
       "type": "object"
     }

@@ -12,8 +12,10 @@ Three kinds, one file per method each:
 | params | `params/<method>.params.schema.json` | `<method>.params.schema.json` | the `params` object: every top-level key the method reads (aliases included), with types, required-ness and defaults |
 | progress | `progress/<method>.progress.schema.json` | `<method>.progress.schema.json` | the `{"type":"progress",...}` frames a streaming method writes for `_progress_token`; only the nine methods that stream have one |
 
-The result names are the ones published since #852 and do not change. The release's
-`contract-manifest.json` lists every file with its `method`, `kind` and `sha256`.
+The result names are the ones published since #852 and do not change. The release carries two
+manifests: `contract-manifest.json` is unchanged since #852 (result schemas only, each entry `method`,
+`file` and `sha256`, no `kind`), and `contract-manifest-v2.json` lists every file of all three kinds with
+its `method`, `kind` and `sha256`.
 
 **Do not edit these files by hand.** Results and progress frames are generated from the schema-only
 types in [`crates/core/src/contract/`](../crates/core/src/contract/); params come from the MCP

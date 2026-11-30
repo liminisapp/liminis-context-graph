@@ -67,7 +67,8 @@ one that actually verifies it.
 Each release carries the JSON Schemas for every method — results (`contract/*.schema.json`), params
 (`contract/params/*.params.schema.json`) and progress frames (`contract/progress/*.progress.schema.json`),
 flattened into the release — and a generated `contract-manifest.json` (`lcg_version`, `tag`, `draft`, and
-`method`, `kind` and a sha256 per file) as release assets, beside the binaries (#852,
+`method` and a sha256 per file; result schemas only, unchanged since #852) and `contract-manifest-v2.json`
+(the same plus `kind`, listing results, params and progress) as release assets, beside the binaries (#852,
 [ADR-0852](adr/0852-published-response-json-schemas.md); #937,
 [ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)). Consumers fetch them at the
 tag they pin; see the [response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937).
@@ -87,7 +88,7 @@ tag they pin; see the [response contract](ipc-mcp-reference.md#response-contract
 - **First check after a release publishes.** `release.yml` does not run on pull requests (ADR-0639), so
   the asset step is first exercised on a tag. Confirm the release lists the `*.schema.json`,
   `*.params.schema.json` and `*.progress.schema.json` files (one result and one params file per dispatched
-  method, one progress file per streaming method) and `contract-manifest.json`, and that `jq -r .lcg_version contract-manifest.json`
+  method, one progress file per streaming method) `contract-manifest.json` and `contract-manifest-v2.json`, and that `jq -r .lcg_version contract-manifest-v2.json`
   matches the tag. If it does not, fix forward; the files can be attached to the existing release with
   `scripts/stage-contract-assets.sh <tag> <dir>` followed by `gh release upload <tag> <dir>/*.json --clobber`.
 

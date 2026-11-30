@@ -58,12 +58,21 @@ if "$script" v1.2.3 "$tmp/out6" "$tmp/good" >/dev/null 2>&1; then ok "synthetic 
 m="$tmp/out6/contract-manifest.json"
 [ "$(jq -r .lcg_version "$m")" = "1.2.3" ] && ok "manifest carries the version without the v" || fail "wrong lcg_version"
 [ "$(jq -r .tag "$m")" = "v1.2.3" ] && ok "manifest carries the tag" || fail "wrong tag"
-[ "$(jq -r '.schemas | map(.method + ":" + .kind) | join(",")' "$m")" = "a_method:result,a_method:params,a_method:progress,b_method:result" ] \
-  && ok "manifest lists schemas by method, result first, each with its kind" || fail "manifest schema list wrong"
-[ "$(jq -r '[.schemas[] | select(.method == "a_method")][0].file' "$m")" = "a_method.schema.json" ] \
-  && ok "first entry for a method is its result schema" || fail "first entry is not the result schema"
+[ "$(jq -r '.schemas | map(.method) | join(",")' "$m")" = "a_method,b_method" ] \
+  && ok "legacy manifest lists result schemas only, one entry per method" || fail "legacy manifest schema list wrong"
+[ "$(jq -r '[.schemas[] | has("kind")] | any' "$m")" = "false" ] \
+  && ok "legacy manifest entries carry no kind field (#852 shape unchanged)" || fail "legacy manifest entries have a kind"
+[ "$(jq -r '.schemas[0] | keys | join(",")' "$m")" = "file,method,sha256" ] \
+  && ok "legacy manifest entries are exactly {method,file,sha256}" || fail "legacy manifest entry keys changed"
 want=$(cd "$tmp/good" && (sha256sum a_method.schema.json 2>/dev/null || shasum -a 256 a_method.schema.json) | cut -d' ' -f1)
 [ "$(jq -r '.schemas[0].sha256' "$m")" = "$want" ] && ok "manifest sha256 matches the file" || fail "sha256 mismatch"
+m2="$tmp/out6/contract-manifest-v2.json"
+[ "$(jq -r .lcg_version "$m2")" = "1.2.3" ] && [ "$(jq -r .tag "$m2")" = "v1.2.3" ] \
+  && ok "v2 manifest carries the version and tag" || fail "v2 manifest version/tag wrong"
+[ "$(jq -r '.schemas | map(.method + ":" + .kind) | join(",")' "$m2")" = "a_method:result,a_method:params,a_method:progress,b_method:result" ] \
+  && ok "v2 manifest lists every kind by method, result first, each with its kind" || fail "v2 manifest schema list wrong"
+[ "$(jq -r '[.schemas[] | select(.kind == "params")][0].sha256' "$m2")" = "$(cd "$tmp/good/params" && (sha256sum a_method.params.schema.json 2>/dev/null || shasum -a 256 a_method.params.schema.json) | cut -d' ' -f1)" ] \
+  && ok "v2 manifest sha256 matches a params file" || fail "v2 params sha256 mismatch"
 
 echo "the real contract/ must stage, covering every published method:"
 if "$script" v0.0.0-test "$tmp/real" "$repo/contract" >/dev/null 2>&1; then ok "real contract stages"; else fail "real contract failed to stage"; fi
@@ -75,10 +84,13 @@ for method in health_check knowledge_get_episodes knowledge_rebuild_from_wal; do
   [ -f "$tmp/real/$method.params.schema.json" ] && ok "$method.params.schema.json staged" || fail "$method.params.schema.json missing"
 done
 [ -f "$tmp/real/knowledge_rebuild_from_wal.progress.schema.json" ] && ok "progress schema staged" || fail "progress schema missing"
-n=$(jq '.schemas | length' "$tmp/real/contract-manifest.json")
+n=$(jq '.schemas | length' "$tmp/real/contract-manifest-v2.json")
 files=$(ls "$tmp/real"/*.schema.json | wc -l | tr -d ' ')
-[ "$n" = "$files" ] && ok "manifest lists every staged schema ($n)" || fail "manifest has $n entries for $files files"
-[ "$(jq '[.schemas[].kind] | unique | length' "$tmp/real/contract-manifest.json")" = "3" ] && ok "manifest carries all three kinds" || fail "manifest kinds incomplete"
+[ "$n" = "$files" ] && ok "v2 manifest lists every staged schema ($n)" || fail "v2 manifest has $n entries for $files files"
+[ "$(jq '[.schemas[].kind] | unique | length' "$tmp/real/contract-manifest-v2.json")" = "3" ] && ok "v2 manifest carries all three kinds" || fail "v2 manifest kinds incomplete"
+nr=$(jq '.schemas | length' "$tmp/real/contract-manifest.json")
+nres=$(ls "$tmp/real"/*.schema.json | grep -vc '\.\(params\|progress\)\.schema\.json$')
+[ "$nr" = "$nres" ] && ok "legacy manifest lists exactly the result schemas ($nr)" || fail "legacy manifest has $nr entries for $nres result files"
 
 echo
 if [ "$failures" -ne 0 ]; then echo "$failures failure(s)"; exit 1; fi
