@@ -315,7 +315,7 @@ fewer than two entities, which the free-form prompt gives no way to carry an edg
 
 > **Provenance.** To be filled in from the figures the maintainer reports on the #823 PR. Like
 > #819's, these runs need kept v2 workspaces and live extraction, which the repository alone cannot
-> reproduce. The repository's own checks are the deterministic tests (`crates/core/tests/literal_object_edges.rs`,
+> reproduce. The repository's own checks are the deterministic tests (`crates/core/tests/it/literal_object_edges.rs`,
 > the prompt golden file, and the graph-integrity unit tests).
 
 Produce each arm from a fresh extraction with the same model and settings. **Before** is `main` at

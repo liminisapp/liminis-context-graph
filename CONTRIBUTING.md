@@ -55,6 +55,27 @@ CI runs additional checks beyond this local gate (the release build/test, the R-
 eval-script guards, an ML-dependency check); a failure in any of them blocks merge. See
 [`CLAUDE.md`](CLAUDE.md) for the detailed rationale and CI configuration notes.
 
+### Integration test layout
+
+Integration tests for `lcg-core` and `lcg-service` are compiled into **one test binary per crate**
+(`crates/<crate>/tests/it/main.rs`, target name `it`), with one module per former test file. Linking
+158 separate binaries against the lbug rlib was ~20 minutes of every CI run (#945, ADR-0945).
+
+- **Add a test:** create `crates/<crate>/tests/it/<name>.rs` and add `mod <name>;` to
+  `tests/it/main.rs`. Use the shared helpers via `use crate::common;`. Do not add a new top-level
+  `tests/<name>.rs` unless one of the cases below applies.
+- **Run one module (a former test file):**
+  `cargo test --release -p lcg-core --test it -- <module>::` (likewise `-p lcg-service`).
+  A single test: `... --test it -- <module>::<test_name> --exact`.
+- **When a test must be its own standalone `tests/<name>.rs` binary:** it mutates process
+  environment variables (`set_var`/`remove_var`), relies on other process-global, once-per-process
+  state (for example `lcg_core::search_config::install`), or is named by tooling — staged by name in
+  `ci.yml`, run with `--test <name>` by the release runbook, or invoked by `windows.yml`
+  (`real_corpus_e2e`, `wal_root_migration`, `real_corpus_replay_perf`, the `mcp_real_corpus_*` e2e
+  files, `socket_service_e2e`). Standalone files keep their target names.
+- **No blanket lint allows:** `it/main.rs` carries no crate-level `allow(dead_code, unused_imports)`;
+  fix the warning where it arises.
+
 ### Checking for leaked test processes
 
 Several integration tests under `crates/service/tests/` spawn the built `liminis-context-graph`
@@ -339,7 +360,7 @@ and every method that streams progress also has one for its progress frames, shi
 ([ADR-0852](docs/adr/0852-published-response-json-schemas.md), extended by
 [ADR-0937](docs/adr/0937-publish-params-and-result-schemas-for-every-method.md); consumer docs in the
 [IPC & MCP reference](docs/ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937)).
-`crates/core/tests/contract_completeness.rs` fails, naming the method, when one is missing.
+`crates/core/tests/it/contract_completeness.rs` fails, naming the method, when one is missing.
 
 **Adding a method** (a new arm in `handlers::handle`) therefore needs, besides the handler and the MCP
 tool entry:
@@ -362,7 +383,7 @@ tool entry:
    schema for you.
 4. **Regenerate and commit**: `LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib committed_schemas_match_generated`.
    Never edit `contract/**/*.schema.json` by hand; the drift tests fail on a stale file.
-5. **Cover the new shape** in a `crates/core/tests/contract_*.rs` file: make a real handler call that
+5. **Cover the new shape** in a `crates/core/tests/it/contract_*.rs` file: make a real handler call that
    produces it (a conditional field needs a call that triggers the condition) and, for a new field a
    consumer will read, add a drift check that renames or retypes it and asserts the schema rejects it.
    For progress frames, capture the real frames through a `progress_tx` channel. A response that no
