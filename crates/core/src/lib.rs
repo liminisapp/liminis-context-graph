@@ -41,6 +41,7 @@ pub(crate) mod legacy_wal;
 pub mod lint;
 pub mod literal;
 pub mod llm_router;
+pub mod methods;
 pub mod ontology;
 pub mod ontology_sidecar;
 pub mod origin;
