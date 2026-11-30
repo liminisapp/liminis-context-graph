@@ -195,7 +195,7 @@ Grep ALL constructor call sites, including test files:
 grep -rn "StructName {" --include="*.rs" .
 ```
 
-Tests live in `crates/core/tests/*.rs` AND inline `#[cfg(test)] mod tests { }` blocks within source files. Both compile separately from the library and will silently break if you only update the lib sites. This has burned us repeatedly (e.g. #46, #58 CI fix cycles).
+Tests live in `crates/core/tests/it/*.rs` (plus the few standalone `crates/core/tests/*.rs` targets — see "Integration test layout") AND inline `#[cfg(test)] mod tests { }` blocks within source files. Both compile separately from the library and will silently break if you only update the lib sites. This has burned us repeatedly (e.g. #46, #58 CI fix cycles).
 
 ## When adding a new `knowledge_*` dispatch method
 
