@@ -13,3 +13,6 @@ LBUG_EXTENSION_HASHES -text
 # `contract::committed_schemas_match_generated`, and sha256-pinned in the release manifest; CRLF
 # conversion on a Windows checkout would make the drift test report them stale.
 contract/*.json -text
+# ...and the per-kind subdirectories added in #937 (params, progress), which the same drift tests
+# byte-compare and the release manifest sha256-pins.
+contract/**/*.json -text
