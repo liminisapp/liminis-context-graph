@@ -225,7 +225,10 @@ mod tests {
                 continue;
             }
             match std::fs::read_to_string(&path) {
-                Ok(have) if have == want => {}
+                // Compared newline-insensitively: a Windows checkout may hold CRLF copies (a reused
+                // workspace keeps files written before `.gitattributes` marked `contract/**/*.json`
+                // as `-text`), and the committed bytes are LF either way.
+                Ok(have) if have.replace("\r\n", "\n") == want => {}
                 _ => stale.push(path.display().to_string()),
             }
         }
