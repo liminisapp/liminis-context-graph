@@ -73,6 +73,157 @@ pub struct DedupPathCounts {
     pub alias_ambiguous: usize,
 }
 
+/// Summing is defined here, once. The destructure has no `..`, so a counter added to
+/// [`DedupPathCounts`] (for example `short_name_document`, #973) does not compile until it is
+/// added below, and `knowledge_process_document` then reports it with no change to document
+/// ingest (#976).
+impl std::ops::AddAssign for DedupPathCounts {
+    fn add_assign(&mut self, rhs: Self) {
+        let DedupPathCounts {
+            exact_name,
+            embedding_merge,
+            vetoed,
+            adapter_rejected,
+            llm_confirmed,
+            llm_rejected,
+            llm_unavailable,
+            salvage_vetoed,
+            short_name,
+            short_name_ambiguous,
+            alias,
+            alias_ambiguous,
+        } = rhs;
+        self.exact_name += exact_name;
+        self.embedding_merge += embedding_merge;
+        self.vetoed += vetoed;
+        self.adapter_rejected += adapter_rejected;
+        self.llm_confirmed += llm_confirmed;
+        self.llm_rejected += llm_rejected;
+        self.llm_unavailable += llm_unavailable;
+        self.salvage_vetoed += salvage_vetoed;
+        self.short_name += short_name;
+        self.short_name_ambiguous += short_name_ambiguous;
+        self.alias += alias;
+        self.alias_ambiguous += alias_ambiguous;
+    }
+}
+
+/// The per-extraction counters `knowledge_process_chunk` reports, summable across the units of a
+/// `knowledge_process_document` call (#976). Serializes flat, with the same field names as the
+/// chunk result, so a host reads both modes with one mapping.
+///
+/// A new counter on [`AddEpisodeResult`] or [`DedupPathCounts`] is summed automatically: both
+/// [`ExtractionCounters::from_result`] and the `AddAssign` impls destructure exhaustively, so
+/// forgetting one is a compile error, and document ingest needs no edit. Non-counter fields
+/// (`dropped_edges`, `episode_uuid`, the superseded/left-alone lists) are deliberately not
+/// carried; `nodes_extracted` / `edges_extracted` are totalled by document ingest itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ExtractionCounters {
+    pub edges_dropped_unresolvable: usize,
+    pub edges_dropped_self_loop: usize,
+    pub edges_reclassified_unclassified: usize,
+    pub edges_swapped: usize,
+    pub edges_signature_mismatch: usize,
+    pub edges_literal_object: usize,
+    pub edges_literal_repointed: usize,
+    pub edges_literal_misattached: usize,
+    pub edges_group_collapsed: usize,
+    pub edges_group_flagged: usize,
+    pub edges_suspected_misattachment: usize,
+    pub entities_reclassified_unclassified: usize,
+    pub entities_dropped_malformed: usize,
+    pub entities_dropped_source_id: usize,
+    pub edges_dropped_malformed: usize,
+    pub dedup_paths: DedupPathCounts,
+}
+
+impl ExtractionCounters {
+    /// The counters of one extraction.
+    pub fn from_result(result: &AddEpisodeResult) -> Self {
+        let AddEpisodeResult {
+            episode_uuid: _,
+            nodes_extracted: _,
+            edges_extracted: _,
+            edges_dropped_unresolvable,
+            edges_dropped_self_loop,
+            dropped_edges: _,
+            edges_reclassified_unclassified,
+            edges_swapped,
+            edges_signature_mismatch,
+            edges_literal_object,
+            edges_literal_repointed,
+            edges_literal_misattached,
+            edges_group_collapsed,
+            edges_group_flagged,
+            edges_suspected_misattachment,
+            entities_reclassified_unclassified,
+            entities_dropped_malformed,
+            entities_dropped_source_id,
+            edges_dropped_malformed,
+            dedup_paths,
+            superseded_episode_uuids: _,
+            left_alone_episode_uuids: _,
+        } = result;
+        ExtractionCounters {
+            edges_dropped_unresolvable: *edges_dropped_unresolvable,
+            edges_dropped_self_loop: *edges_dropped_self_loop,
+            edges_reclassified_unclassified: *edges_reclassified_unclassified,
+            edges_swapped: *edges_swapped,
+            edges_signature_mismatch: *edges_signature_mismatch,
+            edges_literal_object: *edges_literal_object,
+            edges_literal_repointed: *edges_literal_repointed,
+            edges_literal_misattached: *edges_literal_misattached,
+            edges_group_collapsed: *edges_group_collapsed,
+            edges_group_flagged: *edges_group_flagged,
+            edges_suspected_misattachment: *edges_suspected_misattachment,
+            entities_reclassified_unclassified: *entities_reclassified_unclassified,
+            entities_dropped_malformed: *entities_dropped_malformed,
+            entities_dropped_source_id: *entities_dropped_source_id,
+            edges_dropped_malformed: *edges_dropped_malformed,
+            dedup_paths: dedup_paths.clone(),
+        }
+    }
+}
+
+impl std::ops::AddAssign for ExtractionCounters {
+    fn add_assign(&mut self, rhs: Self) {
+        let ExtractionCounters {
+            edges_dropped_unresolvable,
+            edges_dropped_self_loop,
+            edges_reclassified_unclassified,
+            edges_swapped,
+            edges_signature_mismatch,
+            edges_literal_object,
+            edges_literal_repointed,
+            edges_literal_misattached,
+            edges_group_collapsed,
+            edges_group_flagged,
+            edges_suspected_misattachment,
+            entities_reclassified_unclassified,
+            entities_dropped_malformed,
+            entities_dropped_source_id,
+            edges_dropped_malformed,
+            dedup_paths,
+        } = rhs;
+        self.edges_dropped_unresolvable += edges_dropped_unresolvable;
+        self.edges_dropped_self_loop += edges_dropped_self_loop;
+        self.edges_reclassified_unclassified += edges_reclassified_unclassified;
+        self.edges_swapped += edges_swapped;
+        self.edges_signature_mismatch += edges_signature_mismatch;
+        self.edges_literal_object += edges_literal_object;
+        self.edges_literal_repointed += edges_literal_repointed;
+        self.edges_literal_misattached += edges_literal_misattached;
+        self.edges_group_collapsed += edges_group_collapsed;
+        self.edges_group_flagged += edges_group_flagged;
+        self.edges_suspected_misattachment += edges_suspected_misattachment;
+        self.entities_reclassified_unclassified += entities_reclassified_unclassified;
+        self.entities_dropped_malformed += entities_dropped_malformed;
+        self.entities_dropped_source_id += entities_dropped_source_id;
+        self.edges_dropped_malformed += edges_dropped_malformed;
+        self.dedup_paths += dedup_paths;
+    }
+}
+
 #[derive(Debug)]
 pub struct AddEpisodeResult {
     pub episode_uuid: String,
@@ -2661,6 +2812,56 @@ pub async fn add_episode_with_opts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extraction_counters_default_is_all_zero() {
+        let v = serde_json::to_value(ExtractionCounters::default()).unwrap();
+        let obj = v.as_object().unwrap();
+        assert_eq!(obj.len(), 16);
+        for (k, val) in obj {
+            if k == "dedup_paths" {
+                let d = val.as_object().unwrap();
+                assert_eq!(d.len(), 12);
+                assert!(d.values().all(|x| x == 0), "{k}");
+            } else {
+                assert_eq!(val, 0, "{k}");
+            }
+        }
+    }
+
+    /// #976: summing is defined once on the counter types. Adding a field to
+    /// `DedupPathCounts` or `ExtractionCounters` fails to compile in the exhaustive `AddAssign`
+    /// destructure until it is summed there; document ingest needs no edit.
+    #[test]
+    fn extraction_counters_add_assign_sums_per_key() {
+        let mut a = ExtractionCounters {
+            edges_literal_repointed: 1,
+            edges_group_collapsed: 2,
+            dedup_paths: DedupPathCounts {
+                short_name: 1,
+                alias: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let b = ExtractionCounters {
+            edges_literal_repointed: 4,
+            edges_dropped_malformed: 7,
+            dedup_paths: DedupPathCounts {
+                short_name: 2,
+                exact_name: 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        a += b;
+        assert_eq!(a.edges_literal_repointed, 5);
+        assert_eq!(a.edges_group_collapsed, 2);
+        assert_eq!(a.edges_dropped_malformed, 7);
+        assert_eq!(a.dedup_paths.short_name, 3);
+        assert_eq!(a.dedup_paths.alias, 3);
+        assert_eq!(a.dedup_paths.exact_name, 5);
+    }
 
     /// FR-007: a genuine (non-missing-index) error from the hybrid dedup query must be
     /// distinguishable from a missing-index error, since `add_episode`'s retry logic only
