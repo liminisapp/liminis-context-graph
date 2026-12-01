@@ -71,7 +71,15 @@ drift. The fixture is a hand-written `crates/eval/fixtures/meetings-v1/` rather 
   fallback.
 - If the model gives a participant → topic edge the *same* fact text as the clique edges, the topic
   joins the complete graph and the larger clique is flagged rather than collapsed. The prompt asks for
-  one fact per participant, which avoids this.
+  one fact per participant, which avoids this. The behaviour is pinned by the unit test
+  `topic_edge_sharing_the_clique_fact_makes_the_topic_a_participant`: the whole K5 is flagged, no
+  edge is dropped, so nothing is lost; detecting a hub vertex and treating it as the topic would
+  be a different rule from the spec's and is left to a follow-up if live runs show the extractor
+  copying the sentence onto each participant → topic edge.
+- The `lcg-eval` clique metric runs over the whole graph, not per episode (stored edges carry no
+  episode id), so on a multi-episode graph it can count cross-episode look-alikes that commit would
+  not group, and a bucket over `MAX_BUCKET_VERTICES` is skipped. It is exact on single-note
+  fixtures such as `meetings-v1`; see `docs/graph-integrity-evaluation.md`.
 - Existing graphs are unchanged; re-process a group to pick the behaviour up.
 - **Cassette keys.** The ontology-mode edge system prompt changed, so any recorded ontology-mode
   request in `retrieval-v2/cassette.jsonl` misses on replay. Free-form keys are unchanged. Nothing

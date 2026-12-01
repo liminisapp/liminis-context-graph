@@ -193,6 +193,15 @@ metric counts what is *stored*, so a clique that was collapsed at commit is abse
 (`attributes.group_statement`) is present. Lower is better. It is independent of the skeleton. Reports
 written before #957 read it as `0/0`.
 
+**Scope: whole graph, not per episode.** Ingest runs the detector over one episode's edges at a time,
+but the stored `RelatesToEdge` rows carry no per-edge episode id (`episode_uuids` is either-endpoint
+and is not populated on this read path), so the metric runs it over *every* edge in the graph. On a
+large multi-episode graph, three nodes that share one relation and one generic fact text across
+different episodes count as a clique here although commit would never have grouped them, and a
+bucket spanning more than `MAX_BUCKET_VERTICES` (64) distinct nodes is skipped (counted as 0). Read
+the number as exact on a single-note fixture such as `meetings-v1`, and as an upper-bound-ish
+trend indicator, to be compared before and after on the same corpus, on anything larger.
+
 The fixture for it is `crates/eval/fixtures/meetings-v1/`: one fictional meeting note with an
 attendee list, five group statements and two explicit pairwise controls. It carries no value facts, so
 the other value-fact ratios read `0/0` there; ingest it under an ontology and read this metric:

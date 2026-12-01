@@ -303,6 +303,27 @@ mod tests {
         }
     }
 
+    // A topic edge that reuses the clique's fact text joins the bucket: the topic becomes a fifth
+    // participant of a K5 with no outside edge, so the whole set is flagged, never dropped
+    // (ADR-0957 Consequences).
+    #[test]
+    fn topic_edge_sharing_the_clique_fact_makes_the_topic_a_participant() {
+        let mut edges = clique4("DISCUSSED", "They discussed the budget", 0);
+        for (i, p) in ["a", "b", "c", "d"].iter().enumerate() {
+            edges.push(e(
+                10 + i,
+                p,
+                "topic",
+                "DISCUSSED",
+                "They discussed the budget",
+            ));
+        }
+        let v = detect(&edges);
+        for i in (0..6).chain(10..14) {
+            assert_eq!(v.get(i), GroupVerdict::Flag, "edge {i}");
+        }
+    }
+
     #[test]
     fn partial_fallback_is_flagged() {
         let mut edges = clique4("DISCUSSED", "f", 0);

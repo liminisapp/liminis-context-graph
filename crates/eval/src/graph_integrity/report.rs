@@ -84,8 +84,10 @@ pub struct ValueFacts {
     /// the pairwise person↔person edges a group statement ("A, B, C and D discussed X") is
     /// mis-extracted as. Same detector as the commit-time collapse
     /// (`lcg_core::group_statement`); counts what is stored, so collapsed edges are absent and
-    /// flagged ones present. Denominator is all edges. Absent from reports written before #957
-    /// (reads as 0/0).
+    /// flagged ones present. Denominator is all edges. Runs over the whole graph, not per episode
+    /// (stored edges carry no episode id), so it is exact on a single-note fixture and a trend
+    /// indicator elsewhere; see docs/graph-integrity-evaluation.md. Absent from reports written
+    /// before #957 (reads as 0/0).
     #[serde(default = "zero_ratio")]
     pub clique_edges: Ratio,
 }
