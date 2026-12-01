@@ -79,7 +79,9 @@ and its schema are the full reporting set.
 - Opt-in per type; with no flag set the path does no work and behaviour, hashes and counters are
   unchanged (both new counters are `0`). Patch release; no migration; `PROTOCOL_VERSION` unchanged.
 - Cross-episode mentions, initials, surname-only mentions and nicknames are not handled; that is
-  part B (entity aliases). Existing graphs are not repaired. Part B does not record aliases for
+  part B (entity aliases). Mentions across the episodes of one *document* are handled by
+  [ADR-0973](0973-document-scoped-short-name-resolution.md) (#973), which adds a Phase B step for
+  them. Existing graphs are not repaired. Part B does not record aliases for
   short-name merges (amended by #972, see [ADR-0959](0959-entity-aliases.md)).
 - A pair whose only difference is a shared name with another type is skipped rather than guessed:
   a missed merge is the status quo, a wrong one corrupts the graph.

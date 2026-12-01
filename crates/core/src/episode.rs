@@ -64,6 +64,11 @@ pub struct DedupPathCounts {
     /// Short-name entities left alone because two or more distinct longer names qualified, or
     /// the short name is shared with an entity of another type (#958). Counted once per entity.
     pub short_name_ambiguous: usize,
+    /// Short-name mentions merged into the one same-type entity, mentioned by a live episode of
+    /// the *same document*, whose name they are a strict whole-token prefix of (#973). A Phase B
+    /// decision (not a pre-Phase-B rewrite): skips the veto, embedding and LLM steps and records
+    /// no alias. Counted once per merged entity.
+    pub short_name_document: usize,
     /// Resolved through exactly one entity's alias (#959): an alias recorded by a merge of
     /// entities, a `same_as` correction, or the host — or a name merged away into a live survivor
     /// (followed through `merged_into`). Skips the embedding, veto and LLM steps.
@@ -90,6 +95,7 @@ impl std::ops::AddAssign for DedupPathCounts {
             salvage_vetoed,
             short_name,
             short_name_ambiguous,
+            short_name_document,
             alias,
             alias_ambiguous,
         } = rhs;
@@ -103,6 +109,7 @@ impl std::ops::AddAssign for DedupPathCounts {
         self.salvage_vetoed += salvage_vetoed;
         self.short_name += short_name;
         self.short_name_ambiguous += short_name_ambiguous;
+        self.short_name_document += short_name_document;
         self.alias += alias;
         self.alias_ambiguous += alias_ambiguous;
     }
@@ -337,11 +344,15 @@ pub struct AddEpisodeResult {
 ///
 /// Records no alias for the merged short form (#972): aliases match group-wide and persist past
 /// the episode that justified them, and a first name is too weak an identifier for that.
+///
+/// Returns the normalized names the plan flagged ambiguous. They stay in the batch, and the
+/// document scope (#973) must not second-guess a refusal the within-episode rule already made —
+/// nor count the same entity in `short_name_ambiguous` twice.
 fn apply_short_name_resolution(
     extraction: &mut crate::types::ExtractionResult,
     onto: &Ontology,
     counts: &mut DedupPathCounts,
-) {
+) -> std::collections::HashSet<String> {
     let entities: Vec<(String, String)> = extraction
         .entities
         .iter()
@@ -351,6 +362,11 @@ fn apply_short_name_resolution(
         onto.short_name_resolution_enabled(t)
     });
     counts.short_name_ambiguous += plan.ambiguous.len();
+    let ambiguous_names: std::collections::HashSet<String> = plan
+        .ambiguous
+        .iter()
+        .map(|&i| normalize_name(&extraction.entities[i].name))
+        .collect();
     for &i in &plan.ambiguous {
         eprintln!(
             "liminis-context-graph: short-name resolution: '{}' is ambiguous, not merged",
@@ -358,7 +374,7 @@ fn apply_short_name_resolution(
         );
     }
     if plan.merges.is_empty() {
-        return;
+        return ambiguous_names;
     }
     counts.short_name += plan.merges.len();
 
@@ -417,6 +433,7 @@ fn apply_short_name_resolution(
         idx += 1;
         keep
     });
+    ambiguous_names
 }
 
 /// Whether an ingest needs the origin guards at all: only a `doc_id` (FR-013) or a non-
@@ -552,6 +569,13 @@ pub struct EpisodeOpts {
     /// name it: `embed`, `extract`, then `awaiting_write_lock`. Never read after the write lock is
     /// held — a started commit is not interrupted.
     pub phase: Option<crate::deadline::PhaseCell>,
+    /// Episodes of `doc_id` that the same revision will supersede or retire at its commit step
+    /// (issue #973, ADR-0973): the previous episodes of every changed chunk, of every removed
+    /// chunk, and any stale or mode-transition episodes. They are still `superseded_at IS NULL`
+    /// while the revision's units extract, so document-scoped short-name resolution must exclude
+    /// them from its candidates or it would resolve a first name against content the revision is
+    /// replacing. Empty everywhere but document ingest.
+    pub retiring_episode_uuids: Vec<String>,
 }
 
 /// Counts a cancellation in `cancelled_chunks` only when it was caused by process shutdown, so a
@@ -788,6 +812,10 @@ enum PhaseBResult {
     AliasMatch { existing: EntityRow },
     /// Several entities of the kind hold the name as an alias: nothing merges (#959).
     AliasAmbiguous,
+    /// The name is a strict whole-token prefix of exactly one same-type entity mentioned by a
+    /// live episode of the same document (#973, ADR-0973). Resolved like an exact-name match, but
+    /// records no alias.
+    ShortNameDocumentMatch { existing: EntityRow },
     /// No name match; embedding-based candidate (may be None if no similar entity exists).
     /// `vetoed` is the number of above-threshold candidates the identifier-mismatch veto
     /// discarded (issue #650).
@@ -847,6 +875,104 @@ fn validate_llm_timestamp(s: Option<String>) -> Option<String> {
     }
 }
 
+/// What document-scoped short-name resolution (#973) needs from one episode: the document, the
+/// episodes its revision is retiring, and — per extracted entity — the normalized type to resolve
+/// within, or `None` when the entity is not eligible.
+struct DocScope {
+    doc_id: String,
+    retiring: std::collections::HashSet<String>,
+    entity_types: Vec<Option<String>>,
+}
+
+/// Decides whether an episode needs the document scope at all. `None` — and so no candidate
+/// query — unless the episode has a `doc_id`, the ontology has a short-name type, and at least
+/// one entity is eligible: its type opted in and the within-episode rule did not already refuse
+/// it (`within_episode_ambiguous`, normalized names).
+fn doc_scope_for(
+    doc_id: Option<&str>,
+    retiring: &[String],
+    onto: Option<&Ontology>,
+    entities: &[crate::types::ExtractedEntity],
+    within_episode_ambiguous: &std::collections::HashSet<String>,
+) -> Option<DocScope> {
+    let doc_id = doc_id?;
+    let onto = onto.filter(|o| o.any_short_name_resolution())?;
+    let entity_types: Vec<Option<String>> = entities
+        .iter()
+        .map(|e| {
+            let ty = normalize_entity_type(&e.entity_type);
+            (onto.short_name_resolution_enabled(&ty)
+                && !within_episode_ambiguous.contains(&normalize_name(&e.name)))
+            .then_some(ty)
+        })
+        .collect();
+    if entity_types.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(DocScope {
+        doc_id: doc_id.to_string(),
+        retiring: retiring.iter().cloned().collect(),
+        entity_types,
+    })
+}
+
+/// Reduces `(episode_uuid, entity)` mention rows to the distinct candidate entities: mentions
+/// from a retiring episode are dropped, `Merged` tombstones are dropped, and an entity mentioned
+/// by several surviving episodes appears once.
+fn build_doc_candidates(
+    rows: Vec<(String, EntityRow)>,
+    retiring: &std::collections::HashSet<String>,
+) -> Vec<EntityRow> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (ep_uuid, row) in rows {
+        if retiring.contains(&ep_uuid) || row.labels.iter().any(|l| l == "Merged") {
+            continue;
+        }
+        if seen.insert(row.uuid.clone()) {
+            out.push(row);
+        }
+    }
+    out
+}
+
+/// The candidates `name` resolves to in the document scope: same kind, same primary type, and
+/// `name` a strict whole-token prefix of the candidate's name — #958's rule, exactly
+/// ([`crate::short_name::is_whole_token_prefix`]). The primary type is the last non-`Entity`
+/// label (ancestors precede it). Exactly one means a merge, two or more are ambiguous.
+fn doc_short_name_matches<'a>(
+    candidates: &'a [EntityRow],
+    name: &str,
+    entity_type: &str,
+    kind: &str,
+) -> Vec<&'a EntityRow> {
+    let short = crate::short_name::name_tokens(name);
+    candidates
+        .iter()
+        .filter(|c| c.kind == kind)
+        .filter(|c| {
+            c.labels
+                .iter()
+                .rev()
+                .find(|l| l.as_str() != "Entity")
+                .is_some_and(|l| normalize_entity_type(l) == entity_type)
+        })
+        .filter(|c| {
+            crate::short_name::is_whole_token_prefix(
+                &short,
+                &crate::short_name::name_tokens(&c.name),
+            )
+        })
+        .collect()
+}
+
+/// [`resolve_phase_b`]'s output: one result per entity, plus the document-scope ambiguities it
+/// found (counted by the caller, since the work runs inside a `spawn_blocking` closure).
+struct PhaseBBatch {
+    results: Vec<PhaseBResult>,
+    short_name_doc_ambiguous: usize,
+}
+
 /// Resolves each extracted entity name against the persisted graph: an exact case-insensitive
 /// name match short-circuits to `NameMatch`, otherwise falls back to embedding-based candidate
 /// lookup (hybrid HNSW+FTS above the dedup threshold, brute-force cosine scan below it).
@@ -861,10 +987,15 @@ async fn resolve_phase_b(
     entity_kinds: Vec<String>,
     name_embeddings: Vec<Vec<f32>>,
     use_hybrid: bool,
-) -> Result<Vec<PhaseBResult>, Error> {
+    doc_scope: Option<DocScope>,
+) -> Result<PhaseBBatch, Error> {
     tokio::task::spawn_blocking(move || {
         let conn = db.connect()?;
         let mut out = Vec::with_capacity(entity_names.len());
+        // Document scope (#973): loaded once, on the first eligible entity, never when there is no
+        // `doc_id` (the caller passes `None`).
+        let mut doc_candidates: Option<Vec<EntityRow>> = None;
+        let mut short_name_doc_ambiguous = 0usize;
         // Lazily loaded on the first name that misses the primary-name step (#959).
         let mut alias_index: Option<AliasIndex> = None;
         for (i, name) in entity_names.iter().enumerate() {
@@ -873,6 +1004,38 @@ async fn resolve_phase_b(
             // Resolution is scoped to the entity's own kind (issue #616): an identity-bearing
             // kind only ever matches its own kind, and the default kind only the default kind.
             let kind = entity_kinds[i].as_str();
+            // Document-scoped short-name step (#973), before the exact-name and alias steps: the
+            // document is more specific evidence than a group-wide name. A leftover entity with
+            // the very same name is no candidate (a strict prefix is required), so it falls
+            // through to the exact-name step.
+            if let Some((scope, ty)) = doc_scope
+                .as_ref()
+                .and_then(|s| s.entity_types[i].as_deref().map(|ty| (s, ty)))
+            {
+                if doc_candidates.is_none() {
+                    let rows = conn.document_mention_candidates(&group_id, &scope.doc_id)?;
+                    doc_candidates = Some(build_doc_candidates(rows, &scope.retiring));
+                }
+                let candidates = doc_candidates.as_deref().unwrap_or(&[]);
+                let matches = doc_short_name_matches(candidates, trimmed, ty, kind);
+                match matches.as_slice() {
+                    [] => {}
+                    [only] => {
+                        out.push(PhaseBResult::ShortNameDocumentMatch {
+                            existing: (*only).clone(),
+                        });
+                        continue;
+                    }
+                    _ => {
+                        short_name_doc_ambiguous += 1;
+                        eprintln!(
+                            "liminis-context-graph: short-name resolution: '{trimmed}' matches \
+                             {} entities of its document, not merged",
+                            matches.len()
+                        );
+                    }
+                }
+            }
             if let Some(existing) = conn.get_entity_by_name_ci(trimmed, &group_id, kind)? {
                 // A merged-away name hits its `Merged` tombstone as a primary-name match. Follow
                 // `merged_into` to the live survivor (#959) so the old name stops re-creating
@@ -940,7 +1103,10 @@ async fn resolve_phase_b(
                 vetoed: selection.vetoed,
             });
         }
-        Ok::<_, Error>(out)
+        Ok::<_, Error>(PhaseBBatch {
+            results: out,
+            short_name_doc_ambiguous,
+        })
     })
     .await?
 }
@@ -1361,9 +1527,10 @@ pub async fn add_episode_with_opts(
     let mut dedup_paths = DedupPathCounts::default();
     // A short-name merge records no alias (#972): aliases match group-wide and persist, and a
     // first name is too weak an identifier for that.
-    if let Some(onto) = ontology_ref.filter(|o| o.any_short_name_resolution()) {
-        apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths);
-    }
+    let within_episode_ambiguous = match ontology_ref.filter(|o| o.any_short_name_resolution()) {
+        Some(onto) => apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths),
+        None => std::collections::HashSet::new(),
+    };
 
     // Load the DB handle here (rather than at Phase B, below) — Phase B's entity-count check
     // and dedup resolution reuse this same Arc. Phase C, below, reloads its own handle
@@ -1692,6 +1859,15 @@ pub async fn add_episode_with_opts(
     // FTS indexes hybrid_dedup_similar_entity also uses). On a workspace where nothing has ever
     // built those indices, retry once via the same missing-index auto-heal the search handlers
     // use (ADR-0025) rather than failing the chunk (#208).
+    let doc_scope_fn = || {
+        doc_scope_for(
+            opts.doc_id.as_deref(),
+            &opts.retiring_episode_uuids,
+            ontology_ref,
+            &extraction.entities,
+            &within_episode_ambiguous,
+        )
+    };
     let phase_b_attempt = resolve_phase_b(
         Arc::clone(&db_shared),
         group_id.to_string(),
@@ -1699,9 +1875,10 @@ pub async fn add_episode_with_opts(
         entity_kinds.clone(),
         name_embeddings.clone(),
         use_hybrid,
+        doc_scope_fn(),
     )
     .await;
-    let phase_b_results: Vec<PhaseBResult> = match phase_b_attempt {
+    let phase_b_batch: PhaseBBatch = match phase_b_attempt {
         Ok(results) => results,
         Err(e) if is_missing_index_error(&e) => {
             if state.indices_built.load(Ordering::Acquire) {
@@ -1719,6 +1896,7 @@ pub async fn add_episode_with_opts(
                 entity_kinds.clone(),
                 name_embeddings.clone(),
                 use_hybrid,
+                doc_scope_fn(),
             )
             .await
             .map_err(|e2| {
@@ -1731,6 +1909,8 @@ pub async fn add_episode_with_opts(
         }
         Err(e) => return Err(e),
     };
+    dedup_paths.short_name_ambiguous += phase_b_batch.short_name_doc_ambiguous;
+    let phase_b_results: Vec<PhaseBResult> = phase_b_batch.results;
 
     // Async dedup verification (no lock), in two passes (#652). Pass 1 resolves everything that
     // needs no judgement and collects the embedding-path candidates that do; pass 2 judges them
@@ -1805,9 +1985,9 @@ pub async fn add_episode_with_opts(
         let mut uuids: Vec<String> = phase_b_results
             .iter()
             .filter_map(|r| match r {
-                PhaseBResult::NameMatch { existing } | PhaseBResult::AliasMatch { existing } => {
-                    Some(existing.uuid.clone())
-                }
+                PhaseBResult::NameMatch { existing }
+                | PhaseBResult::AliasMatch { existing }
+                | PhaseBResult::ShortNameDocumentMatch { existing } => Some(existing.uuid.clone()),
                 PhaseBResult::EmbeddingCandidate {
                     candidate: Some(existing),
                     ..
@@ -1871,6 +2051,26 @@ pub async fn add_episode_with_opts(
                 // merge asserted the identity, so the veto, embedding and LLM steps are skipped
                 // (#959). Otherwise treated exactly like an exact-name match, origin guard included.
                 dedup_paths.alias += 1;
+                if protected.contains(&existing.uuid) {
+                    link_only(existing)
+                } else {
+                    merge_into(
+                        &state,
+                        &cancel,
+                        &mut merge_state,
+                        decisions.len(),
+                        existing,
+                        &extracted.summary,
+                    )
+                    .await?
+                }
+            }
+            PhaseBResult::ShortNameDocumentMatch { existing } => {
+                // A first name resolved to the one full name its document already mentions
+                // (#973). Treated like an exact-name match — veto, embedding and LLM steps are
+                // skipped, the origin guard applies, the summary merges — but no alias is
+                // recorded: the lookup is recomputed from the document's live episodes each time.
+                dedup_paths.short_name_document += 1;
                 if protected.contains(&existing.uuid) {
                     link_only(existing)
                 } else {
@@ -2821,7 +3021,7 @@ mod tests {
         for (k, val) in obj {
             if k == "dedup_paths" {
                 let d = val.as_object().unwrap();
-                assert_eq!(d.len(), 12);
+                assert_eq!(d.len(), 13);
                 assert!(d.values().all(|x| x == 0), "{k}");
             } else {
                 assert_eq!(val, 0, "{k}");
@@ -2839,6 +3039,7 @@ mod tests {
             edges_group_collapsed: 2,
             dedup_paths: DedupPathCounts {
                 short_name: 1,
+                short_name_document: 4,
                 alias: 3,
                 ..Default::default()
             },
@@ -2849,6 +3050,7 @@ mod tests {
             edges_dropped_malformed: 7,
             dedup_paths: DedupPathCounts {
                 short_name: 2,
+                short_name_document: 1,
                 exact_name: 5,
                 ..Default::default()
             },
@@ -2859,8 +3061,120 @@ mod tests {
         assert_eq!(a.edges_group_collapsed, 2);
         assert_eq!(a.edges_dropped_malformed, 7);
         assert_eq!(a.dedup_paths.short_name, 3);
+        assert_eq!(a.dedup_paths.short_name_document, 5);
         assert_eq!(a.dedup_paths.alias, 3);
         assert_eq!(a.dedup_paths.exact_name, 5);
+    }
+
+    fn doc_row(uuid: &str, name: &str, labels: &[&str]) -> EntityRow {
+        EntityRow {
+            uuid: uuid.to_string(),
+            name: name.to_string(),
+            kind: crate::types::DEFAULT_KIND.to_string(),
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn short_name_onto(person: bool) -> Ontology {
+        let entity_types = vec![crate::ontology::EntityTypeDef {
+            name: "Person".to_string(),
+            description: None,
+            parent: None,
+            identity: false,
+            extract: true,
+            short_name_resolution: person,
+        }];
+        Ontology {
+            mode: crate::ontology::OntologyMode::Strict,
+            ancestor_map: crate::ontology::compute_ancestor_map(&entity_types),
+            entity_types,
+            relation_types: vec![],
+        }
+    }
+
+    fn extracted(name: &str, ty: &str) -> crate::types::ExtractedEntity {
+        crate::types::ExtractedEntity {
+            name: name.to_string(),
+            entity_type: ty.to_string(),
+            summary: String::new(),
+            original_entity_type: None,
+        }
+    }
+
+    /// FR-008: no `doc_id`, no short-name type, or no eligible entity means no scope — and so no
+    /// candidate query.
+    #[test]
+    fn doc_scope_is_none_unless_a_short_name_entity_has_a_doc() {
+        let on = short_name_onto(true);
+        let off = short_name_onto(false);
+        let ents = vec![extracted("Dana", "Person")];
+        let none = std::collections::HashSet::new();
+        assert!(doc_scope_for(None, &[], Some(&on), &ents, &none).is_none());
+        assert!(doc_scope_for(Some("d"), &[], None, &ents, &none).is_none());
+        assert!(doc_scope_for(Some("d"), &[], Some(&off), &ents, &none).is_none());
+        let other = vec![extracted("Acme", "Organization")];
+        assert!(doc_scope_for(Some("d"), &[], Some(&on), &other, &none).is_none());
+        let refused: std::collections::HashSet<String> = ["dana".to_string()].into();
+        assert!(doc_scope_for(Some("d"), &[], Some(&on), &ents, &refused).is_none());
+        let scope = doc_scope_for(Some("d"), &["e1".to_string()], Some(&on), &ents, &none).unwrap();
+        assert_eq!(scope.entity_types, vec![Some("Person".to_string())]);
+        assert!(scope.retiring.contains("e1"));
+    }
+
+    #[test]
+    fn doc_candidates_drop_retiring_mentions_tombstones_and_duplicates() {
+        let retiring: std::collections::HashSet<String> = ["old".to_string()].into();
+        let rows = vec![
+            (
+                "old".to_string(),
+                doc_row("a", "Dana Whitfield", &["Entity", "Person"]),
+            ),
+            (
+                "new".to_string(),
+                doc_row("b", "Dana Brandt", &["Entity", "Person"]),
+            ),
+            (
+                "new2".to_string(),
+                doc_row("b", "Dana Brandt", &["Entity", "Person"]),
+            ),
+            (
+                "new".to_string(),
+                doc_row("c", "Dana Gone", &["Entity", "Person", "Merged"]),
+            ),
+            (
+                "old".to_string(),
+                doc_row("d", "Dana Kept", &["Entity", "Person"]),
+            ),
+            (
+                "new".to_string(),
+                doc_row("d", "Dana Kept", &["Entity", "Person"]),
+            ),
+        ];
+        let got: Vec<String> = build_doc_candidates(rows, &retiring)
+            .into_iter()
+            .map(|r| r.uuid)
+            .collect();
+        assert_eq!(got, vec!["b", "d"]);
+    }
+
+    #[test]
+    fn doc_short_name_matches_use_strict_whole_token_prefix_type_and_kind() {
+        let mut other_kind = doc_row("k", "Dana Kind", &["Entity", "Person"]);
+        other_kind.kind = "Asserted".to_string();
+        let cands = vec![
+            doc_row("a", "Dana Whitfield", &["Entity", "Person"]),
+            doc_row("b", "Dana", &["Entity", "Person"]),
+            doc_row("c", "Danaher Corp", &["Entity", "Organization"]),
+            doc_row("e", "Dana Org", &["Entity", "Organization"]),
+            other_kind,
+        ];
+        let m = doc_short_name_matches(&cands, "  dana ", "Person", crate::types::DEFAULT_KIND);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].uuid, "a");
+        assert!(
+            doc_short_name_matches(&cands, "Dan", "Person", crate::types::DEFAULT_KIND).is_empty()
+        );
     }
 
     /// FR-007: a genuine (non-missing-index) error from the hybrid dedup query must be
@@ -2895,6 +3209,7 @@ mod tests {
             vec![crate::types::DEFAULT_KIND.to_string()],
             vec![wrong_dim_embedding],
             true, // use_hybrid
+            None,
         )
         .await;
 

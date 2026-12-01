@@ -346,6 +346,22 @@ pub async fn process_document(
     } else {
         SourceType::Text
     };
+    // Episodes this revision's commit step will supersede (#973): still live while the units
+    // extract, but not content the revision keeps, so short-name resolution must not see them.
+    let retiring_episode_uuids: Vec<String> = d
+        .matches
+        .iter()
+        .filter(|m| m.classification != Classification::Unchanged)
+        .filter_map(|m| m.previous)
+        .flat_map(|j| baseline.chunks[j].episode_uuids.iter().cloned())
+        .chain(
+            d.removed
+                .iter()
+                .flat_map(|&j| baseline.chunks[j].episode_uuids.iter().cloned()),
+        )
+        .chain(baseline.stale_uuids.iter().cloned())
+        .chain(baseline.mode_transition_uuids.iter().cloned())
+        .collect();
     let mut outcomes: Vec<ChunkOutcome> = Vec::with_capacity(chunked.chunks.len());
     let mut extraction_calls = 0usize;
     let mut nodes_extracted = 0usize;
@@ -413,6 +429,7 @@ pub async fn process_document(
                 cancel: Some(cancel.clone()),
                 progress: None,
                 phase: None,
+                retiring_episode_uuids: retiring_episode_uuids.clone(),
             };
             extraction_calls += 1;
             let result = episode::add_episode_with_opts(

@@ -1003,6 +1003,13 @@ pub fn registry() -> Vec<ToolSpec> {
                            `edges_group_collapsed` counts the clique edges not stored. \
                            Otherwise the clique is stored and `edges_group_flagged` counts its \
                            edges, each marked `attributes.group_statement = true`. \
+                           `dedup_paths.short_name` counts first-name mentions merged into a \
+                           full-name entity of the same episode, and \
+                           `dedup_paths.short_name_document` (issue #973) those merged into the \
+                           one full-name entity of the same `doc_id`'s live episodes (types with \
+                           `short_name_resolution: true`, forward references only, no alias \
+                           recorded); `dedup_paths.short_name_ambiguous` counts first names left \
+                           alone because two or more full names qualified. \
                            Recommended maximum `chunk_text` size is 8,000 characters (default, \
                            overridable via `LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`) — extraction \
                            quality degrades well before any context-window limit is reached. \

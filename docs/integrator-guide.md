@@ -246,8 +246,8 @@ extraction of `Sol` in the same group and kind resolves to that entity instead o
 duplicate. Aliases are added to the entity's existing set on every call, never replaced, and
 entities read back with `aliases`. To clean up duplicates that already exist, merge them with
 `knowledge_merge_entities`: the merged-away name and its aliases become aliases of the survivor, so
-the old name stops re-creating the duplicate on the next ingest. A within-episode first-name merge
-(`short_name_resolution`) records no alias, because aliases match group-wide and persist and a
+the old name stops re-creating the duplicate on the next ingest. A first-name merge
+(`short_name_resolution`, within an episode or within a document) records no alias, because aliases match group-wide and persist and a
 first name is a weak identifier; pass `aliases` yourself if you want a bare first name to resolve
 across documents. Detect support with the
 `entity_aliases` feature. See [Entity aliases](ipc-mcp-reference.md#entity-aliases-issue-959).

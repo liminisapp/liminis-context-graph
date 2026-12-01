@@ -87,6 +87,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "short_name_document": {
+          "description": "First-name mentions merged into the same document's one full-name entity (#973).",
+          "minimum": 0,
+          "type": "integer"
+        },
         "vetoed": {
           "minimum": 0,
           "type": "integer"
@@ -103,6 +108,7 @@
         "salvage_vetoed",
         "short_name",
         "short_name_ambiguous",
+        "short_name_document",
         "alias",
         "alias_ambiguous"
       ],

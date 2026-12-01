@@ -5522,6 +5522,49 @@ impl<'db> Conn<'db> {
         Ok(rows)
     }
 
+    /// The entities mentioned by `doc_id`'s live episodes in `group_id` (issue #973): the candidate
+    /// set of document-scoped short-name resolution. "Live" is the predicate of
+    /// [`Self::live_episode_uuids_for_doc`] (`superseded_at IS NULL`), so the current revision's
+    /// pending episodes count — document mode writes units one at a time (ADR-0785 §4).
+    ///
+    /// One `(episode_uuid, entity)` pair per `MENTIONS` edge, so the caller can drop episodes a
+    /// revision is retiring and then de-duplicate by entity uuid. Includes `Merged` tombstones —
+    /// the caller filters them. Rows carry no `name_embedding`.
+    pub fn document_mention_candidates(
+        &self,
+        group_id: &str,
+        doc_id: &str,
+    ) -> Result<Vec<(String, EntityRow)>, Error> {
+        let result = self.query_params(
+            "MATCH (ep:Episodic)-[:MENTIONS]->(n:Entity) \
+             WHERE ep.group_id = $gid AND ep.doc_id = $doc_id AND ep.superseded_at IS NULL \
+             AND n.group_id = $gid \
+             RETURN ep.uuid, n.uuid, n.name, n.group_id, n.labels, n.created_at, \
+             n.summary, n.attributes, n.kind, n.ingested_at, n.aliases",
+            serde_json::json!({ "gid": group_id, "doc_id": doc_id }),
+        )?;
+        let mut rows = Vec::with_capacity(result.len());
+        for row in result {
+            rows.push((
+                value_as_string(&row[0]),
+                EntityRow {
+                    uuid: value_as_string(&row[1]),
+                    name: value_as_string(&row[2]),
+                    group_id: value_as_string(&row[3]),
+                    labels: value_as_str_list(&row[4]),
+                    created_at: value_as_timestamp_str(&row[5]),
+                    summary: value_as_string(&row[6]),
+                    attributes: value_as_string(&row[7]),
+                    kind: value_as_kind(&row[8]),
+                    ingested_at: value_as_timestamp_str(&row[9]),
+                    aliases: value_as_str_list(&row[10]),
+                    ..Default::default()
+                },
+            ));
+        }
+        Ok(rows)
+    }
+
     /// Returns a full EntityRow by UUID.
     pub fn get_entity_by_uuid(&self, uuid: &str) -> Result<Option<EntityRow>, Error> {
         let rows = self.query_params(

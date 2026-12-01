@@ -1646,6 +1646,7 @@ async fn handle_knowledge_process_chunk(
             cancel: Some(token.clone()),
             progress: progress_tx,
             phase: Some(phase.clone()),
+            retiring_episode_uuids: Vec::new(),
         };
         let result = episode::add_episode_with_opts(
             Arc::clone(&state),
