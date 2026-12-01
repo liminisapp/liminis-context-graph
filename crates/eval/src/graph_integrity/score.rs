@@ -299,10 +299,26 @@ pub fn score(inp: ScoreInput<'_>) -> Report {
         });
         self_loops_naming += usize::from(names_other);
     }
+    // Group-clique edges (#957): the commit-time detector, minus its fallback test — this
+    // measures what is stored.
+    let group_edges: Vec<lcg_core::group_statement::GroupEdge> = inp
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| lcg_core::group_statement::GroupEdge {
+            idx: i,
+            a: e.source_node_uuid.clone(),
+            b: e.target_node_uuid.clone(),
+            relation: e.relation_type.clone(),
+            fact: e.fact.clone(),
+        })
+        .collect();
+    let clique_edges = lcg_core::group_statement::clique_edge_count(&group_edges);
     let value_facts = ValueFacts {
         stated: Ratio::new(stated, value_total),
         misattached: Ratio::new(misattached, value_total),
         self_loop_naming_entity: Ratio::new(self_loops_naming, self_loops),
+        clique_edges: Ratio::new(clique_edges, inp.edges.len()),
     };
     let unstated_breakdown = inp.unstated_breakdown.then(|| {
         classify_unstated(
@@ -1037,6 +1053,31 @@ mod tests {
         ];
         let r = run(&s, &m, &n, &e, None);
         assert_eq!(r.value_facts.self_loop_naming_entity, Ratio::new(1, 3));
+    }
+
+    // #957: pairwise edges sharing one relation and fact text over a complete set of three or
+    // more nodes are clique edges; a pair, a path and a differing-fact edge are not.
+    #[test]
+    fn group_clique_edges_are_counted() {
+        let s = skeleton(&fact("Marlin Core", "Budget", "$4,200"));
+        let m = mapping();
+        let n = vec![
+            node("a", "Alice", "Person"),
+            node("b", "Bob", "Person"),
+            node("c", "Lena Moreau", "Person"),
+            node("d", "Tomas Kowalski", "Person"),
+        ];
+        let f = "They discussed the budget";
+        let e = vec![
+            edge("1", "DISCUSSED", "a", "b", f),
+            edge("2", "DISCUSSED", "b", "c", "  THEY discussed   the budget "),
+            edge("3", "DISCUSSED", "c", "a", f),
+            // Same fact but a different relation: not part of the clique.
+            edge("4", "DECIDED", "a", "d", f),
+            edge("5", "REPORTS_TO", "b", "c", "Bob reports to Lena Moreau"),
+        ];
+        let r = run(&s, &m, &n, &e, None);
+        assert_eq!(r.value_facts.clique_edges, Ratio::new(3, 5));
     }
 
     #[test]

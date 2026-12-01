@@ -79,6 +79,15 @@ pub struct ValueFacts {
     /// number of self-loop edges. Absent from reports written before #950 (reads as 0/0).
     #[serde(default = "zero_ratio")]
     pub self_loop_naming_entity: Ratio,
+    /// Edges that belong to a group clique (#957): edges sharing one relation type and normalised
+    /// fact text whose endpoints, as unordered pairs, cover every pair of three or more nodes —
+    /// the pairwise person↔person edges a group statement ("A, B, C and D discussed X") is
+    /// mis-extracted as. Same detector as the commit-time collapse
+    /// (`lcg_core::group_statement`); counts what is stored, so collapsed edges are absent and
+    /// flagged ones present. Denominator is all edges. Absent from reports written before #957
+    /// (reads as 0/0).
+    #[serde(default = "zero_ratio")]
+    pub clique_edges: Ratio,
 }
 
 fn zero_ratio() -> Ratio {
@@ -230,6 +239,11 @@ impl Report {
             self.value_facts.self_loop_naming_entity,
             Lower,
         ));
+        m.push(ratio(
+            "value_facts.clique_edges",
+            self.value_facts.clique_edges,
+            Lower,
+        ));
         m.push(count("junk.nodes", self.junk.nodes, Lower));
         m.push(count(
             "signature.marked_total",
@@ -352,6 +366,11 @@ impl Report {
             s,
             "| Self-loop whose fact names another entity | {} |",
             v.self_loop_naming_entity
+        );
+        let _ = writeln!(
+            s,
+            "| Edges in a pairwise group clique (one fact text) | {} |",
+            v.clique_edges
         );
         let _ = writeln!(
             s,
