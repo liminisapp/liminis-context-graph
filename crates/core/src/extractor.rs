@@ -137,13 +137,24 @@ pub trait Extractor: Send + Sync {
     }
 }
 
-/// Builds the `extract_edges` tool schema for the Anthropic tool-use call. Constrains
-/// `source_name`/`target_name` to `sanitized_names` via a JSON-schema `enum` (FR-001) — this is
-/// enforced by the provider regardless of whether the model attends to the prompt's own
-/// "names not in the list will be rejected" instruction. `sanitized_names` must be non-empty and
-/// already sanitized via `prompts::sanitize_entity_names` (an empty `enum` is invalid schema and
-/// the caller should skip the extraction call entirely in that case).
-fn build_edge_tool_schema(sanitized_names: &[String]) -> Value {
+/// Builds the `extract_edges` tool schema for the Anthropic tool-use call.
+///
+/// `endpoint_names = Some(names)` (default path) constrains `source_name`/`target_name` to the
+/// batch's sanitized names via a JSON-schema `enum` (FR-001) — enforced by the provider regardless
+/// of whether the model attends to the prompt's own "names not in the list will be rejected"
+/// instruction. The names must be non-empty and already sanitized via
+/// `prompts::sanitize_entity_names` (an empty `enum` is invalid schema; the caller skips the call
+/// in that case). That tool differs per batch, so it can never be part of a cached prefix.
+///
+/// `endpoint_names = None` (opt-in `LCG_EXTRACTION_STABLE_EDGE_TOOL=on`, #961) returns a constant
+/// schema with plain-string endpoints: byte-identical across calls, so the `tools` + `system`
+/// prefix is cacheable. The batch's names are already in the user message (`<ENTITIES>`), and
+/// endpoint salvage / Phase C (ADR-0051) remain the authority for names outside the batch.
+fn build_edge_tool_schema(endpoint_names: Option<&[String]>) -> Value {
+    let endpoint = match endpoint_names {
+        Some(names) => json!({"type": "string", "enum": names}),
+        None => json!({"type": "string"}),
+    };
     json!({
         "name": "extract_edges",
         "description": "Extract factual relationship edges between the given entities.",
@@ -155,8 +166,8 @@ fn build_edge_tool_schema(sanitized_names: &[String]) -> Value {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "source_name": {"type": "string", "enum": sanitized_names},
-                            "target_name": {"type": "string", "enum": sanitized_names},
+                            "source_name": endpoint.clone(),
+                            "target_name": endpoint,
                             "fact": {"type": "string"},
                             "relation_type": {"type": ["string", "null"]},
                             "valid_at": {"type": ["string", "null"]},
@@ -251,19 +262,27 @@ impl AnthropicExtractor {
         &self.model
     }
 
-    fn is_sonnet(&self) -> bool {
-        self.model.to_lowercase().contains("sonnet")
-    }
-
-    /// Prompt caching (the `anthropic-beta` header and `cache_control` system blocks) applies to
-    /// Sonnet-class models unless the operator turned it off for a strict gateway (#346).
+    /// Prompt caching (`cache_control` on the stable system prefix) applies to every Anthropic
+    /// model unless the operator turned it off for a strict gateway (#346). A prefix below the
+    /// model's minimum cacheable length is accepted by the API and simply not cached (#961).
     fn caching_enabled(&self) -> bool {
-        self.is_sonnet() && self.endpoint.prompt_caching
+        self.endpoint.prompt_caching
     }
 
-    /// Builds the POST request with URL, auth, version header (header placement only) and the
-    /// prompt-caching beta header. The single place that decides request headers, so every
-    /// Anthropic-backed call path shares one gateway shape (#346 FR-009).
+    /// Renders the `system` field: a single text block carrying `cache_control` when caching is
+    /// on, the plain string otherwise (strict gateways, `LCG_ANTHROPIC_PROMPT_CACHING=off`).
+    fn system_block(&self, text: &str) -> Value {
+        if self.caching_enabled() {
+            json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}])
+        } else {
+            json!(text)
+        }
+    }
+
+    /// Builds the POST request with URL, auth and version header (header placement only). No
+    /// `anthropic-beta` header is sent: prompt caching is generally available (#961). The single
+    /// place that decides request headers, so every Anthropic-backed call path shares one gateway
+    /// shape (#346 FR-009).
     fn post(&self) -> reqwest::RequestBuilder {
         let mut req = self.client.post(&self.endpoint.url);
         req = match &self.endpoint.auth {
@@ -272,9 +291,6 @@ impl AnthropicExtractor {
         };
         if self.endpoint.version_in == VersionPlacement::Header {
             req = req.header("anthropic-version", &self.endpoint.version);
-        }
-        if self.caching_enabled() {
-            req = req.header("anthropic-beta", "prompt-caching-2024-07-31");
         }
         req
     }
@@ -353,11 +369,7 @@ impl AnthropicExtractor {
             ),
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let entity_tool = json!({
             "name": "extract_entities",
@@ -535,13 +547,21 @@ impl AnthropicExtractor {
             ),
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
+        // `cache_control` on the edge system block covers `tools` + `system`. With the per-batch
+        // `enum` tool that prefix changes on every call, so a marker would pay the cache-write
+        // premium each time and never read back: only mark it when the tool is stable (#961).
+        let stable = self.endpoint.stable_edge_tool;
+        let system_value: Value = if stable {
+            self.system_block(&system_text)
         } else {
             json!(system_text)
         };
 
-        let edge_tool = build_edge_tool_schema(&sanitized_names);
+        let edge_tool = build_edge_tool_schema(if stable {
+            None
+        } else {
+            Some(sanitized_names.as_slice())
+        });
 
         let ceiling = resolve_max_tokens_ceiling();
         let chunk_len_bytes = opts.episode_body.len();
@@ -739,11 +759,7 @@ impl AnthropicExtractor {
     ) -> Result<String, Error> {
         let (system_text, user_text) =
             crate::summary_merge::consolidation_prompts(entity_name, existing, incoming);
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
         let mut body = json!({
             "model": &self.model,
             "max_tokens": 512,
@@ -806,11 +822,7 @@ impl AnthropicExtractor {
                 .to_string()
         };
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let input: Vec<Value> = entities
             .iter()
@@ -913,11 +925,7 @@ impl AnthropicExtractor {
         if pairs.is_empty() {
             return Ok(vec![]);
         }
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": dedup_judge::JUDGE_SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(dedup_judge::JUDGE_SYSTEM_PROMPT)
-        };
+        let system_value: Value = self.system_block(dedup_judge::JUDGE_SYSTEM_PROMPT);
         let mut body = json!({
             "model": &self.model,
             "max_tokens": dedup_judge::JUDGE_MAX_TOKENS,
@@ -981,11 +989,7 @@ impl AnthropicExtractor {
             input."
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let input: Vec<Value> = edges
             .iter()
@@ -2743,28 +2747,24 @@ mod tests {
     use super::*;
     use crate::telemetry::{CaptureSink, NoopSink};
 
-    // T015: Sonnet model uses prompt-caching path; non-Sonnet does not.
+    // #961: caching is model-independent and controlled only by the endpoint flag.
     #[test]
-    fn sonnet_model_detected_for_prompt_cache() {
+    fn system_block_cache_control_follows_flag_for_every_model() {
         let sink: Arc<dyn TelemetrySink> = Arc::new(NoopSink);
-        let sonnet = AnthropicExtractor::with_model(
-            "claude-sonnet-4-5-20251115".to_string(),
-            "key".to_string(),
-            Arc::clone(&sink),
-        );
-        let haiku = AnthropicExtractor::with_model(
-            "claude-haiku-4-5-20251001".to_string(),
-            "key".to_string(),
-            Arc::clone(&sink),
-        );
-        assert!(
-            sonnet.is_sonnet(),
-            "sonnet model name should trigger prompt-cache path"
-        );
-        assert!(
-            !haiku.is_sonnet(),
-            "haiku model name should not trigger prompt-cache path"
-        );
+        for model in ["claude-haiku-5-5", "claude-sonnet-4-6", "some-other-model"] {
+            let on =
+                AnthropicExtractor::with_model(model.to_string(), "k".to_string(), sink.clone());
+            let v = on.system_block("sys");
+            assert_eq!(v[0]["text"], "sys");
+            assert_eq!(v[0]["cache_control"]["type"], "ephemeral");
+
+            let mut cfg = AnthropicEndpointConfig::default_with_key("k".to_string());
+            cfg.prompt_caching = false;
+            let off =
+                AnthropicExtractor::with_model(model.to_string(), "k".to_string(), sink.clone())
+                    .with_endpoint_config(cfg);
+            assert_eq!(off.system_block("sys"), json!("sys"));
+        }
     }
 
     #[test]
@@ -3951,12 +3951,12 @@ mod tests {
         )));
     }
 
-    // FR-001: the extract_edges tool schema constrains source_name/target_name to an enum
-    // built from the batch's sanitized entity names.
+    // FR-001: by default the extract_edges tool schema constrains source_name/target_name to an
+    // enum built from the batch's sanitized entity names.
     #[test]
     fn build_edge_tool_schema_enum_contains_exactly_sanitized_names() {
         let names = vec!["Alice".to_string(), "Acme Corp".to_string()];
-        let schema = build_edge_tool_schema(&names);
+        let schema = build_edge_tool_schema(Some(&names));
 
         let source_enum = schema["input_schema"]["properties"]["edges"]["items"]["properties"]
             ["source_name"]["enum"]
@@ -3971,6 +3971,17 @@ mod tests {
         let target_names: Vec<&str> = target_enum.iter().filter_map(|v| v.as_str()).collect();
         assert_eq!(source_names, vec!["Alice", "Acme Corp"]);
         assert_eq!(target_names, vec!["Alice", "Acme Corp"]);
+    }
+
+    // #961: the opt-in stable tool has plain-string endpoints and is constant.
+    #[test]
+    fn build_edge_tool_schema_stable_has_plain_string_endpoints_and_is_constant() {
+        let a = build_edge_tool_schema(None);
+        let b = build_edge_tool_schema(None);
+        assert_eq!(a.to_string(), b.to_string());
+        let props = &a["input_schema"]["properties"]["edges"]["items"]["properties"];
+        assert_eq!(props["source_name"], json!({"type": "string"}));
+        assert_eq!(props["target_name"], json!({"type": "string"}));
     }
 
     #[tokio::test]

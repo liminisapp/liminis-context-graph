@@ -35,6 +35,8 @@ pub const ENV_VERSION: &str = "LCG_ANTHROPIC_VERSION";
 pub const ENV_VERSION_IN: &str = "LCG_ANTHROPIC_VERSION_IN";
 /// Env var: prompt caching (`on` | `off`).
 pub const ENV_PROMPT_CACHING: &str = "LCG_ANTHROPIC_PROMPT_CACHING";
+/// Env var: stable (enum-free, cacheable) edge-extraction tool (`on` | `off`, default `off`, #961).
+pub const ENV_STABLE_EDGE_TOOL: &str = "LCG_EXTRACTION_STABLE_EDGE_TOOL";
 /// CLI flag name for the base URL (used in error messages).
 pub const FLAG_BASE_URL: &str = "--anthropic-base-url";
 /// CLI flag name for the full endpoint (used in error messages).
@@ -100,8 +102,14 @@ pub struct AnthropicEndpointConfig {
     pub omit_model: bool,
     pub version: String,
     pub version_in: VersionPlacement,
-    /// When false, suppresses both the `anthropic-beta` header and `cache_control` blocks.
+    /// When false, suppresses `cache_control` blocks. No `anthropic-beta` header is sent in either
+    /// mode (#961).
     pub prompt_caching: bool,
+    /// Opt-in (`LCG_EXTRACTION_STABLE_EDGE_TOOL=on`, default off; #961): edge extraction uses a
+    /// constant tool definition (plain-string endpoints, no per-batch `enum`) and carries
+    /// `cache_control`. When false the per-batch `enum` tool is sent and edge calls carry no
+    /// `cache_control`, because that prefix changes on every call and could never be read back.
+    pub stable_edge_tool: bool,
     /// Human-readable notes produced during resolution (for the startup log).
     pub notes: Vec<String>,
 }
@@ -116,6 +124,7 @@ impl fmt::Debug for AnthropicEndpointConfig {
             .field("version", &self.version)
             .field("version_in", &self.version_in)
             .field("prompt_caching", &self.prompt_caching)
+            .field("stable_edge_tool", &self.stable_edge_tool)
             .finish()
     }
 }
@@ -135,6 +144,7 @@ impl AnthropicEndpointConfig {
             version: DEFAULT_ANTHROPIC_VERSION.to_string(),
             version_in: VersionPlacement::Header,
             prompt_caching: true,
+            stable_edge_tool: false,
             notes: Vec::new(),
         }
     }
@@ -177,6 +187,9 @@ impl AnthropicEndpointConfig {
         }
         if !self.prompt_caching {
             s.push_str(", prompt_caching=off");
+        }
+        if self.stable_edge_tool {
+            s.push_str(", stable_edge_tool=on");
         }
         s
     }
@@ -290,6 +303,19 @@ impl AnthropicEndpointConfig {
             },
         };
 
+        let stable_edge_tool = match env_non_empty(env, ENV_STABLE_EDGE_TOOL)? {
+            None => false,
+            Some(v) => match v.to_ascii_lowercase().as_str() {
+                "on" => true,
+                "off" => false,
+                _ => {
+                    return Err(format!(
+                        "{ENV_STABLE_EDGE_TOOL} must be `on` or `off`, got `{v}`"
+                    ))
+                }
+            },
+        };
+
         Ok(Self {
             url,
             auth,
@@ -297,6 +323,7 @@ impl AnthropicEndpointConfig {
             version,
             version_in,
             prompt_caching,
+            stable_edge_tool,
             notes,
         })
     }
@@ -686,6 +713,7 @@ mod tests {
             "LCG_ANTHROPIC_VERSION",
             "LCG_ANTHROPIC_VERSION_IN",
             "LCG_ANTHROPIC_PROMPT_CACHING",
+            "LCG_EXTRACTION_STABLE_EDGE_TOOL",
         ] {
             let e = resolve(&[(var, "  ")], AnthropicCliArgs::default()).unwrap_err();
             assert!(e.contains(var), "{var}: {e}");
@@ -814,6 +842,34 @@ mod tests {
         assert!(s.contains("model_in_body=false"), "{s}");
         assert!(s.contains("anthropic_version_in=body"), "{s}");
         assert!(s.contains("prompt_caching=off"), "{s}");
+    }
+
+    #[test]
+    fn stable_edge_tool_defaults_off_and_parses_on_off() {
+        let c = resolve(&[], AnthropicCliArgs::default()).unwrap();
+        assert!(!c.stable_edge_tool);
+        assert!(!c.startup_summary().contains("stable_edge_tool"));
+        let c = resolve(
+            &[("LCG_EXTRACTION_STABLE_EDGE_TOOL", "ON")],
+            AnthropicCliArgs::default(),
+        )
+        .unwrap();
+        assert!(c.stable_edge_tool);
+        // Not a gateway-shape setting: a stock endpoint stays "default".
+        assert!(c.is_default());
+        assert!(c.startup_summary().contains("stable_edge_tool=on"));
+        let c = resolve(
+            &[("LCG_EXTRACTION_STABLE_EDGE_TOOL", "off")],
+            AnthropicCliArgs::default(),
+        )
+        .unwrap();
+        assert!(!c.stable_edge_tool);
+        let e = resolve(
+            &[("LCG_EXTRACTION_STABLE_EDGE_TOOL", "maybe")],
+            AnthropicCliArgs::default(),
+        )
+        .unwrap_err();
+        assert!(e.contains("LCG_EXTRACTION_STABLE_EDGE_TOOL"), "{e}");
     }
 
     #[test]
