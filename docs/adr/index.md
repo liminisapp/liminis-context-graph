@@ -211,6 +211,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0961](0961-prompt-caching-all-models-stable-edge-tool.md) | Prompt Caching for Every Anthropic Model; Stable Edge Tool Behind an Opt-in Switch | 2026-11-30 |
 | [0970](0970-recreate-rewrites-drift-records.md) | Recreate Rewrites the Ontology Drift Records | 2026-12-01 |
 | [0973](0973-document-scoped-short-name-resolution.md) | Document-Scoped Short-Name Resolution as a Phase B Decision | 2026-12-01 |
+| [0991](0991-short-call-effort-and-cap-for-thinking-models.md) | Short-Answer Calls — Low Effort and a Thinking-Sized Cap on Claude 5-Family Models | 2026-12-01 |
 
 ## Historical numbering
 

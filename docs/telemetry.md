@@ -59,7 +59,7 @@ Emitted after every successful Anthropic API call from `extractor.rs`. This is a
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `role` | string | Which LLM use-case produced these tokens (`"extraction"`, `"dedup"` — the LLM dedup check, #652) |
+| `role` | string | Which LLM use-case produced these tokens: `"extraction"`, `"dedup"` (the LLM dedup judge, #652), `"classify"` (entity/relation classification, #936) or `"consolidate"` (entity-summary consolidation, #991) |
 | `model` | string | Anthropic model identifier (e.g. `claude-haiku-4-5-20251001`) |
 | `input_tokens` | u64 | Input tokens billed by the API |
 | `output_tokens` | u64 | Output tokens billed by the API |
@@ -70,6 +70,22 @@ Emitted after every successful Anthropic API call from `extractor.rs`. This is a
 Example:
 ```json
 {"type":"token_usage","ts_ms":1716100000001,"role":"extraction","model":"claude-haiku-4-5-20251001","input_tokens":512,"output_tokens":128,"cache_read_tokens":384,"cache_creation_tokens":0,"estimated_cost_usd":0.000512}
+```
+
+### `short_call_cap_hit`
+
+Emitted when the **first** request of a short-answer Anthropic call (summary consolidation, the LLM dedup judge, entity or relation classification) stops on the output-token limit and so triggers the one-shot cap retry (#975, #936). One event per call, first attempt only — a second-attempt hit is not counted. Emitted for every Anthropic model, so a non-thinking model gives a before/after baseline (#991). For consolidation and the judge the trigger is a `max_tokens` stop with no `text` block (thinking spent the budget); for classification it is any `max_tokens` stop, matching the retry.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `call` | string | `"consolidate_summary"`, `"judge_duplicates"`, `"classify_entities"` or `"classify_relations"` |
+| `model` | string | Model identifier |
+| `max_tokens` | u32 | The first-attempt cap that was hit |
+| `thinking_default` | bool | `true` when the model thinks by default (the larger cap and `LCG_SHORT_CALL_EFFORT` applied) |
+
+Example:
+```json
+{"type":"short_call_cap_hit","ts_ms":1716100000003,"call":"consolidate_summary","model":"claude-haiku-5-5","max_tokens":2048,"thinking_default":true}
 ```
 
 ### `extraction_truncated`

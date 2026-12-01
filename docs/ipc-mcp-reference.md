@@ -2356,7 +2356,7 @@ group from source.
 to both its dry-run plan and its result.
 **Failed classification batches (issue #936).** Both reprocess methods classify in batches of 50.
 A batch whose LLM call is cut off by the output-token limit is first retried once with a larger
-limit (still within `LCG_EXTRACTION_MAX_TOKENS_CEILING`); if that also fails — or the call fails for
+limit (still within `LCG_EXTRACTION_MAX_TOKENS_CEILING`; on Claude 5-family models the first attempt already starts at `max(2048, …)` with `output_config.effort` set by `LCG_SHORT_CALL_EFFORT`, #991); if that also fails — or the call fails for
 any other reason — only that batch fails. Its entities/relations are left exactly as they were, the
 other batches' results are kept (in a dry run they appear in `plan`; in a real run they are applied
 and WAL-durable), and the run continues. Every success-shaped response carries two additive
