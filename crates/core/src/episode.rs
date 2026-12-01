@@ -2010,7 +2010,7 @@ pub async fn add_episode_with_opts(
                     src_uuid, edge.source_name, edge.target_name
                 );
                 edges_dropped_self_loop += 1;
-            continue;
+                continue;
             }
             // Group clique (#957): collapsed edges are never written (so never WAL-logged) and,
             // like the other counted drops, carry no `dropped_edges` entry.
