@@ -7,7 +7,7 @@
 
 ## Background
 
-Cross-episode entity resolution in production has produced massive identical-name duplication: **53 nodes literally named "Brett"**, 15 "Tyto", 13 "Ben", 12 "Brett Adam", 11 "Kevin", 9 "Alex"/"Matt". A track-1 analysis found ~**2,230 nodes (17%)** are duplicates across 1,329 clusters.
+Cross-episode entity resolution in production has produced massive identical-name duplication: **53 nodes literally named "Brett"**, 15 "Project X", 13 "Ben", 12 "Brett Adam", 11 "Kevin", 9 "Alex"/"Matt". A track-1 analysis found ~**2,230 nodes (17%)** are duplicates across 1,329 clusters.
 
 The existing `same_as` correction mechanism (`knowledge_apply_corrections`, Issue #30) cannot fix this class of problem. `apply_same_as` resolves each alias via `get_entity_by_name(name, group)`, which uses `MATCH (e:Entity) WHERE e.name = $name … LIMIT 1`. With 53 nodes named "Brett", one `same_as` entry merges ONE node and leaves 52 untouched. `same_as` is built for name-*variant* dedup (e.g., "Brett Adam" → "Brett"), not identical-name clusters.
 
