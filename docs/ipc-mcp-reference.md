@@ -2296,7 +2296,8 @@ none, as for extraction):
    {"name": "Employee", "description": "...", "parent": "Person", "identity": false, "extract": true}],
  "relation_type_count": 1, "relation_types": [
    {"name": "REPORTS_TO", "description": "...", "source_type": ["Employee"], "target_type": ["Person"],
-    "inverse_aliases": [], "symmetric": false, "aliases": [], "keywords": [], "extract": true}]}
+    "inverse_aliases": [], "symmetric": false, "aliases": [], "keywords": [], "extract": true,
+    "literal_object": true, "literal_target": false}]}
 ```
 
 Types with `extract: false` (assert-only) are omitted unless `include_asserted: true`. A group with
@@ -2832,6 +2833,19 @@ result fields exist for that, both introduced in 0.13.2.
   self-loop's endpoints have the same UUID in `knowledge_get_edges_by_group` and the other edge
   reads. See [Ontology → Literal-valued facts](ontology.md#literal-valued-facts) and
   [ADR-0823](adr/0823-literal-object-edges-as-self-loops.md).
+
+- **`edges_literal_repointed` and `edges_literal_misattached` report the literal self-loop check
+  (#950).** Two additive top-level counters, always present (`0` with no ontology).
+  `edges_literal_repointed` counts self-loops whose fact names exactly one other entity of the
+  chunk: they were stored as an ordinary edge to that entity with
+  `"repointed_from_literal": true` and are *not* in `edges_literal_object`.
+  `edges_literal_misattached` counts self-loops kept but marked `"suspected_misattachment": true`
+  (the fact names several entities, or the relation has `literal_object: false` and no
+  `literal_target` relation exists); they are also in `edges_literal_object`, and not in
+  `edges_suspected_misattachment`. A value moved to the ontology's `literal_target` relation is in
+  `edges_literal_object` only. Advertised by the `literal_object_repoint` feature. See
+  [Ontology → Literal-valued facts](ontology.md#literal-valued-facts) and
+  [ADR-0950](adr/0950-literal-object-repoint-and-flag.md).
 
 - **`warning` reports oversized input.** A `chunk_text` longer than the advisory threshold
   (`LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`, default 8,000 characters — see
