@@ -995,6 +995,14 @@ pub fn registry() -> Vec<ToolSpec> {
                            `edges_suspected_misattachment` counts edges marked \
                            `suspected_misattachment` because their fact states a value but does \
                            not name both endpoints (never dropped). \
+                           Under an ontology, a group statement extracted as a pairwise clique \
+                           of edges between the group's members (one relation, one fact text, \
+                           every pair of three or more participants; detection is by endpoint \
+                           identity and does not look at entity types) is collapsed when every participant \
+                           also has an edge to an entity outside the group: \
+                           `edges_group_collapsed` counts the clique edges not stored. \
+                           Otherwise the clique is stored and `edges_group_flagged` counts its \
+                           edges, each marked `attributes.group_statement = true`. \
                            Recommended maximum `chunk_text` size is 8,000 characters (default, \
                            overridable via `LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`) — extraction \
                            quality degrades well before any context-window limit is reached. \

@@ -55,6 +55,7 @@ pub const FEATURES: &[&str] = &[
     "entity_provenance",
     "episode_source_fields",
     "exact_source_match",
+    "group_statement_collapse",
     "hybrid_passage_search",
     "implicit_default_group_warning",
     "lint",

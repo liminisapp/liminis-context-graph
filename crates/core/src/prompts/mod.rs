@@ -196,6 +196,16 @@ const SINGLE_ENTITY_RULES_LITERAL: &str = "\
    - BAD: \"Orbit Supply is the subject of strategic direction and oversight\" → Orbit Supply and Orbit Supply (no value is stated — skip it)
    - Do not extract a single entity's mood or feeling as a literal value; for a state or feeling, identify the second entity it relates to (\"Alice feels happy about Bob's promotion\") or skip it.";
 
+/// Group-statement rule appended to the ontology-mode rules (#957): a statement about a group of
+/// people yields one edge per participant to the topic (or the meeting), never the pairwise
+/// participant↔participant clique. Exactly one GOOD and one BAD example, reusing the prompt's
+/// existing fictional names. Deliberately says nothing about attendance edges — the host asserts
+/// those itself. Ontology mode only; the free-form prompt never includes this text.
+const GROUP_STATEMENT_RULES_LITERAL: &str = "\
+   - **Group statements**: when one sentence states something about a GROUP of people (three or more, for example \"A, B, C and D discussed X\"), extract one edge from EACH participant to the topic, using the relation the text supports (discussed, decided, approved, ...). When the topic is not an entity in the ENTITIES list, link each participant to the meeting instead. NEVER extract the pairwise participant-to-participant edges for such a sentence (n people would produce n(n-1)/2 identical facts) — unless the text states a relationship between two specific people (\"Alice and Bob will pair on the rollout\", \"Bob reports to Lena Moreau\"); that one is extracted as usual.
+   - GOOD: \"Tomas Kowalski, Lena Moreau, Alice and Bob discussed the Marlin Core budget\" → Tomas Kowalski, Lena Moreau, Alice and Bob each linked to Marlin Core (four edges)
+   - BAD: the same sentence → Tomas Kowalski–Lena Moreau, Tomas Kowalski–Alice, Tomas Kowalski–Bob, Lena Moreau–Alice, Lena Moreau–Bob and Alice–Bob, all with the same fact (six pairwise edges)";
+
 /// Returns the edge extraction system prompt with optional ontology injection.
 ///
 /// With no ontology (or one offering no extractable relation type) the rendering is
@@ -203,13 +213,19 @@ const SINGLE_ENTITY_RULES_LITERAL: &str = "\
 pub fn edge_system_prompt(ontology: Option<&Ontology>) -> String {
     let section = build_fact_types_section(ontology);
     let (task, rules) = if literal_object_edges_enabled(ontology) {
-        (TASK_ENDPOINT_CLAUSE_LITERAL, SINGLE_ENTITY_RULES_LITERAL)
+        (
+            TASK_ENDPOINT_CLAUSE_LITERAL,
+            format!("{SINGLE_ENTITY_RULES_LITERAL}\n{GROUP_STATEMENT_RULES_LITERAL}"),
+        )
     } else {
-        (TASK_ENDPOINT_CLAUSE_DEFAULT, SINGLE_ENTITY_RULES_DEFAULT)
+        (
+            TASK_ENDPOINT_CLAUSE_DEFAULT,
+            SINGLE_ENTITY_RULES_DEFAULT.to_string(),
+        )
     };
     EXTRACT_EDGES
         .replace("{{TASK_ENDPOINT_CLAUSE}}", task)
-        .replace("{{SINGLE_ENTITY_RULES}}", rules)
+        .replace("{{SINGLE_ENTITY_RULES}}", &rules)
         .replace("{{FACT_TYPES_SECTION}}", &section)
 }
 
@@ -843,6 +859,32 @@ mod tests {
         }
         assert!(!literal_object_edges_enabled(Some(&onto)));
         assert_eq!(edge_system_prompt(Some(&onto)), NO_ONTOLOGY_GOLDEN);
+    }
+
+    // #957: ontology mode carries the group-statement rule with exactly one GOOD and one BAD
+    // example, no attendance rule, and the free-form prompt never contains it.
+    #[test]
+    fn ontology_edge_prompt_carries_group_statement_rule_in_both_modes() {
+        for mode in [OntologyMode::Open, OntologyMode::Strict] {
+            let onto = direction_ontology(mode);
+            let prompt = edge_system_prompt(Some(&onto));
+            let start = prompt
+                .find("**Group statements**")
+                .expect("group-statement rule present");
+            let rule = &prompt[start..];
+            let rule = &rule[..rule.find("\n4. ").expect("rule 4 follows")];
+            assert!(rule.contains("EACH participant to the topic"));
+            assert!(rule.contains("link each participant to the meeting"));
+            assert!(rule.contains("NEVER extract the pairwise participant-to-participant edges"));
+            assert!(rule.contains("unless the text states a relationship between two specific"));
+            assert_eq!(rule.matches("- GOOD:").count(), 1);
+            assert_eq!(rule.matches("- BAD:").count(), 1);
+            // FR-003: no rule asking for attendance edges anywhere in the prompt.
+            assert!(!prompt.to_uppercase().contains("ATTENDED"));
+            assert!(!prompt.to_lowercase().contains("attendee"));
+        }
+        let free_form = edge_system_prompt(None);
+        assert!(!free_form.contains("Group statements"));
     }
 
     #[test]

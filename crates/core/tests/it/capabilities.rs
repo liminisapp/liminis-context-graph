@@ -120,6 +120,7 @@ async fn reports_version_protocol_and_seeded_features() {
         "delete_orphan_prune",
         "embedding_profiles",
         "literal_object_edges",
+        "group_statement_collapse",
         "ontology_edge_direction",
         "ontology_hash",
         "passage_expansion",

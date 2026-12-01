@@ -181,6 +181,46 @@ another entity. These are literal-object self-loops that should have been an edg
 entity (ADR-0950); lower is better. It is independent of the skeleton, so it can also surface
 misattachments the skeleton has no value fact for. Reports written before #950 read it as `0/0`.
 
+### Clique edges (#957)
+
+**Clique edges (`value_facts.clique_edges`).** Of all edges in the graph, the share that belong to a
+*group clique*: edges that share one relation type and one normalised fact text (trimmed,
+case-folded, whitespace collapsed) and whose endpoints, as unordered pairs, cover every pair of a set
+of three or more nodes. These are the pairwise person↔person edges a group statement ("A, B, C and D
+discussed X") is mis-extracted as (n(n-1)/2 of them per sentence). The detector is
+`lcg_core::group_statement`, the same one ingest uses to collapse them, minus the fallback test: this
+metric counts what is *stored*, so a clique that was collapsed at commit is absent and a flagged one
+(`attributes.group_statement`) is present. Lower is better. It is independent of the skeleton. Reports
+written before #957 read it as `0/0`.
+
+**Scope: whole graph, not per episode.** Ingest runs the detector over one episode's edges at a time,
+but the stored `RelatesToEdge` rows carry no per-edge episode id (`episode_uuids` is either-endpoint
+and is not populated on this read path), so the metric runs it over *every* edge in the graph. On a
+large multi-episode graph, three nodes that share one relation and one generic fact text across
+different episodes count as a clique here although commit would never have grouped them, and a
+bucket spanning more than `MAX_BUCKET_VERTICES` (64) distinct nodes is skipped (counted as 0). Read
+the number as exact on a single-note fixture such as `meetings-v1`, and as an upper-bound-ish
+trend indicator, to be compared before and after on the same corpus, on anything larger.
+
+The fixture for it is `crates/eval/fixtures/meetings-v1/`: one fictional meeting note with an
+attendee list, five group statements and two explicit pairwise controls. It carries no value facts, so
+the other value-fact ratios read `0/0` there; ingest it under an ontology and read this metric:
+
+```sh
+lcg-eval retrieval --corpus crates/eval/fixtures/meetings-v1 \
+  --ontology crates/eval/fixtures/retrieval-v2/ontology-v3.1.yaml --keep-workspace <ws>
+lcg-eval graph-integrity --workspace <ws> \
+  --skeleton crates/eval/fixtures/meetings-v1/skeleton.json \
+  --mapping crates/eval/fixtures/meetings-v1/graph-mapping.json
+```
+
+Run it once on `main` and once on the branch with the same model and name the model when reporting.
+The `value_facts` metrics must not regress.
+
+| Metric | Before | After | Model | Target |
+|---|---|---|---|---|
+| Clique edges (`meetings-v1`) | _pending_ | _pending_ | _pending_ | lower |
+
 **Why a fact is not stated (`--unstated-breakdown`, #823).** "Stated" reads only edge `fact` text,
 so a value can be in the graph and still count as not stated. With the flag, each not-stated value
 fact is put in the first of these that holds:

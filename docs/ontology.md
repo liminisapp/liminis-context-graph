@@ -438,6 +438,37 @@ on it to keep the old behaviour. `knowledge_get_ontology` returns both fields pe
 **Graphs extracted before this change are not repaired.** Re-process a group to get the new
 representation.
 
+### Group statements (#957)
+
+A sentence about a group of people ("Alice, Bob, Tomas Kowalski and Lena Moreau discussed the Marlin
+Core budget") is sometimes extracted as every pairwise edge between the people, all with the same
+fact: *n(n-1)/2* edges (6 for four people, 45 for ten). They bury the useful participant → topic
+facts and make a relation such as `COLLABORATES_WITH` mean "were in the same room". Two layers
+address it, both under an ontology only:
+
+- **Prompt.** The edge prompt tells the model to link each participant to the topic (or to the
+  meeting, when the topic is not an entity) using the relation the text supports, and never to emit
+  the pairwise participant-to-participant edges unless the text states a relationship between two
+  specific people ("Alice and Bob will pair on the rollout", "Bob reports to Lena Moreau"). It has
+  one GOOD and one BAD example and no rule about attendance edges: the host asserts attendance from
+  the note's attendee list itself.
+- **Commit.** When an episode's edges are stored, a **group clique** is detected: at least three
+  edges that share one relation type and one fact text (trimmed, case-folded, whitespace
+  collapsed) and whose endpoints, as unordered pairs, cover every pair of a set of at least three
+  participants. If every participant also has an edge *from the same episode* to an entity outside
+  the participant set (the topic or the meeting), the clique's edges are **not stored** and are
+  counted in `edges_group_collapsed`. Otherwise they are **stored** with `"group_statement": true`
+  in their `attributes` and counted in `edges_group_flagged`: nothing is dropped without a fallback.
+
+Edges outside a clique are untouched, including two-person edges with the same fact text, a set of
+edges that is not a complete graph, and an explicit statement about two specific people. A
+participant's fallback is any such edge of any relation or direction that is not itself part of a
+detected clique, so overlapping cliques cannot justify each other's collapse. Detection does not look
+at entity types: it is the prompt that is about people, and any three entities sharing one relation
+and one fact text, each with an outside edge, are treated the same way. Free-form extraction
+and graphs extracted earlier are unchanged and not repaired. Advertised by the
+`group_statement_collapse` feature; see [ADR-0957](adr/0957-group-statement-collapse.md).
+
 ### Entity type hierarchy
 
 The optional `parent: <TypeName>` field on an entity type declares a single-parent (tree) subtype relationship. A node typed `Rfc` will carry labels `["Entity", "Document", "Rfc"]` — enabling both specific queries (`WHERE 'Rfc' IN e.labels`) and rollup queries (`WHERE 'Document' IN e.labels`).
