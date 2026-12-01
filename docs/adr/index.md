@@ -206,7 +206,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0945](0945-consolidated-integration-test-binaries.md) | Consolidated Integration-Test Binaries (one `it` binary per crate) | 2026-11-30 |
 | [0950](0950-literal-object-repoint-and-flag.md) | Re-point or Flag Literal-Object Self-Loops That Name Another Entity | 2026-11-30 |
 | [0957](0957-group-statement-collapse.md) | Collapse or Flag Group-Statement Cliques at Commit | 2026-11-30 |
-| [0961](0961-prompt-caching-all-models-stable-edge-tool.md) | Prompt Caching for Every Anthropic Model; Edge Tool Enum Kept Pending Measurement | 2026-11-30 |
+| [0961](0961-prompt-caching-all-models-stable-edge-tool.md) | Prompt Caching for Every Anthropic Model; Stable Edge Tool Behind an Opt-in Switch | 2026-11-30 |
 
 ## Historical numbering
 

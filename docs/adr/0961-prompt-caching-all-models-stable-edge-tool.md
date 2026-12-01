@@ -1,4 +1,4 @@
-# ADR-0961: Prompt Caching for Every Anthropic Model; Edge Tool Enum Kept Pending Measurement
+# ADR-0961: Prompt Caching for Every Anthropic Model; Stable Edge Tool Behind an Opt-in Switch
 
 **Status**: Accepted
 **Date**: 2026-11-30
@@ -21,8 +21,11 @@ causes, all in `crates/core/src/extractor.rs`:
 ### Part 1 (shipped): caching is model-independent, no beta header
 
 - `cache_control: {"type": "ephemeral"}` goes on the system block of every Anthropic call
-  (entities, edges, dedup judge, summary consolidation, and the two classify paths) whatever the
-  model, through one helper, `AnthropicExtractor::system_block`.
+  (entities, dedup judge, summary consolidation, and the two classify paths) whatever the
+  model, through one helper, `AnthropicExtractor::system_block`. Edge extraction is the exception
+  unless the stable edge tool is on (Part 2): the marker caches `tools` + `system`, and the default
+  edge tool's per-batch `enum` changes that prefix on every call, so a marker would pay the
+  cache-write premium (1.25x on roughly 12K input tokens per call) every time and never get a read.
 - `LCG_ANTHROPIC_PROMPT_CACHING=off` still sends a plain-string `system` and no `cache_control`.
 - The `anthropic-beta` header is never sent, in either mode.
 - A prefix below the model's minimum cacheable length is accepted by the API and just not cached,
@@ -44,31 +47,43 @@ under `prompt-caching-2024-07-31`". That is stale: tools are part of the cached 
 a per-call tool definition breaks caching. It is the reason the enum looked free when it was added
 (commit `c4f9f361`).
 
-### Part 2 (held back): stable edge tool definition
+### Part 2 (opt-in, default off): stable edge tool definition
 
-The plan is to make `build_edge_tool_schema` constant (plain-string `source_name`/`target_name`,
-batch names only in the user message's `<ENTITIES>` list; endpoint salvage, ADR-0051, stays the
-authority for out-of-batch names). It ships only if a live before/after on the eval fixtures shows
-`edges_dropped_unresolvable` rising by ≤10% relative and the endpoint resolution rate
-(`inserted / (inserted + dropped_unresolvable)`) dropping by ≤1 percentage point.
+`LCG_EXTRACTION_STABLE_EDGE_TOOL` (`on` | `off`, default `off`) selects the edge tool:
 
-**Outcome: not measured, so not shipped.** The Implement stage had no Anthropic API access, so
-neither the before nor the after live run could be made. Replay cassettes return recorded model
-output (recorded under the enum-constrained tool) and cannot measure the change. Per the spec,
-Part 2 is held back and the enum from `c4f9f361` stays. Consequently edge calls still do not hit
-the prompt cache, and entity calls do.
+- **`off` (default):** today's tool with the per-batch `enum` on `source_name`/`target_name`
+  (commit `c4f9f361`), and **no** `cache_control` on edge calls. The request is the same as on
+  `main` apart from the removed beta header.
+- **`on`:** `source_name`/`target_name` are plain strings, so `tools` is byte-identical across
+  calls. The batch's entity names are given in the user message's `<ENTITIES>` list (already
+  there), endpoint salvage (ADR-0051) and Phase C stay the authority for names outside the
+  batch, and edge calls get `cache_control`, so consecutive edge calls can hit the cache. The
+  system prompt text is unchanged.
 
-To pick this up: run the live eval twice on the same model (Haiku 5.5) on a tree that includes #950,
-before and after making the tool constant, with several repeats per arm, and apply the gate above.
-Record the baselines separately from #950's. If it passes, the change is `build_edge_tool_schema()`
-taking no argument and `do_extract_edges` no longer passing the sanitized names, plus a test that
-two edge requests for different batches have byte-identical `tools` and `system`.
+The enum is removed only on the opt-in path, which records its removal as the trade: a hard schema
+constraint on endpoints for cacheability. Tests: with `on`, two edge requests for different batches
+have byte-identical `tools` and `system`; with `off`, the enum tool is sent and edge calls carry
+no marker.
+
+**The default flips to `on` only after a live run passes the gate**: on the eval fixtures, same
+model (Haiku 5.5), a tree that includes #950, several repeats per arm, comparing `off` against
+`on`, `edges_dropped_unresolvable` rises by no more than 10% relative and the endpoint resolution
+rate (`inserted / (inserted + dropped_unresolvable)`) drops by no more than 1 percentage point.
+Record the baselines separately from #950's. If the gate fails, `off` stays the default and the
+measurement is recorded here.
+
+**Measurement status: not measured.** No live Anthropic access was available during
+implementation, and replay cassettes return recorded output (made under the enum tool), so they
+cannot measure this. The plan is to compare both modes on a real workspace in the 0.22.0 release
+candidate.
 
 ## Consequences
 
 - Haiku and every other Anthropic model get cache reads on repeated entity-extraction prefixes.
+- Edge calls get cache reads only with `LCG_EXTRACTION_STABLE_EDGE_TOOL=on`; by default they pay
+  no cache-write premium either.
 - No storage or protocol change; ships as a patch.
 - Cassettes are keyed at the `Extractor` trait boundary on rendered prompt text, so none are
   invalidated by Part 1; none were re-recorded.
-- The edge tool must stay per-call-invariant for edge caching to work. That constraint is the
-  reason to revisit Part 2.
+- The edge tool must stay per-call-invariant for edge caching to work; the `cache_control` on edge
+  calls and the stable tool must move together.

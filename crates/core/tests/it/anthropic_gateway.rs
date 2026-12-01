@@ -235,6 +235,31 @@ fn has_cache_control(r: &Captured) -> bool {
     r.body.to_string().contains("cache_control")
 }
 
+/// True for the edge-extraction request (the only one that carries the `extract_edges` tool).
+fn is_edge_request(r: &Captured) -> bool {
+    r.body["tools"][0]["name"] == "extract_edges"
+}
+
+/// Default shape with caching on: every path's system prefix carries `cache_control`, except edge
+/// extraction, whose per-batch `enum` tool makes its prefix unstable (a marker would pay the
+/// cache-write premium every call and never read back).
+fn assert_default_caching_shape(model: &str, r: &Captured) {
+    if is_edge_request(r) {
+        assert!(
+            !has_cache_control(r),
+            "{model}: edge call must not carry cache_control while the tool varies: {}",
+            r.body
+        );
+        assert!(r.body["system"].is_string(), "{model}: plain system string");
+    } else {
+        assert_eq!(
+            r.body["system"][0]["cache_control"]["type"], "ephemeral",
+            "{model}: cache_control on the system prefix: {}",
+            r.body["system"]
+        );
+    }
+}
+
 #[tokio::test]
 async fn default_config_request_shape_on_every_path() {
     let stub = Stub::start().await;
@@ -256,11 +281,7 @@ async fn default_config_request_shape_on_every_path() {
         assert_eq!(r.body["model"], "claude-haiku-4-5-20251001");
         assert!(r.body.get("anthropic_version").is_none());
         // #961: caching applies to every model, so Haiku gets a cache_control system block.
-        assert_eq!(
-            r.body["system"][0]["cache_control"]["type"], "ephemeral",
-            "haiku: cache_control on the system prefix: {}",
-            r.body["system"]
-        );
+        assert_default_caching_shape("haiku", &r);
     }
 }
 
@@ -275,7 +296,7 @@ async fn default_config_sonnet_sends_cache_control_and_no_beta_header() {
     );
     for r in drive_all_paths(&ex, &stub).await {
         assert!(r.header("anthropic-beta").is_none());
-        assert_eq!(r.body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_default_caching_shape("sonnet", &r);
     }
 }
 
@@ -308,15 +329,8 @@ async fn caching_off_sends_no_cache_control_and_no_beta_header_for_any_model() {
     }
 }
 
-#[tokio::test]
-async fn edge_requests_for_different_batches_share_an_identical_system_block() {
-    let stub = Stub::start().await;
-    let ex = AnthropicExtractor::with_url(
-        "claude-haiku-4-5-20251001".into(),
-        "test-key".into(),
-        stub.url("/v1/messages"),
-        sink(),
-    );
+/// Runs `extract` for two different batches and returns the two edge-extraction requests.
+async fn edge_requests_for_two_batches(ex: &AnthropicExtractor, stub: &Stub) -> Vec<Captured> {
     let entities = |name: &str| {
         json!({
             "stop_reason": "tool_use",
@@ -338,11 +352,114 @@ async fn edge_requests_for_different_batches_share_an_identical_system_block() {
         edge_reqs[0].body["messages"], edge_reqs[1].body["messages"],
         "batches differ in the user message"
     );
-    assert_eq!(
-        serde_json::to_string(&edge_reqs[0].body["system"]).unwrap(),
-        serde_json::to_string(&edge_reqs[1].body["system"]).unwrap(),
-        "system block must be byte-identical across batches so it can be cached"
+    edge_reqs
+}
+
+fn json_str(v: &Value) -> String {
+    serde_json::to_string(v).unwrap()
+}
+
+/// Stable-edge-tool OFF (default): the per-batch `enum` tool is sent, edge calls carry no
+/// `cache_control`, and the `system` text is still identical across batches.
+#[tokio::test]
+async fn stable_edge_tool_off_keeps_enum_tool_and_no_marker_on_edge_calls() {
+    let stub = Stub::start().await;
+    let ex = AnthropicExtractor::with_url(
+        "claude-haiku-4-5-20251001".into(),
+        "test-key".into(),
+        stub.url("/v1/messages"),
+        sink(),
     );
+    let reqs = edge_requests_for_two_batches(&ex, &stub).await;
+    for r in &reqs {
+        assert!(!has_cache_control(r), "no marker on edge calls: {}", r.body);
+        assert!(r.header("anthropic-beta").is_none());
+        let props =
+            &r.body["tools"][0]["input_schema"]["properties"]["edges"]["items"]["properties"];
+        assert!(
+            props["source_name"]["enum"].is_array(),
+            "enum kept: {props}"
+        );
+        assert!(
+            props["target_name"]["enum"].is_array(),
+            "enum kept: {props}"
+        );
+    }
+    assert_ne!(
+        json_str(&reqs[0].body["tools"]),
+        json_str(&reqs[1].body["tools"]),
+        "the enum tool differs per batch"
+    );
+    assert_eq!(
+        json_str(&reqs[0].body["system"]),
+        json_str(&reqs[1].body["system"])
+    );
+}
+
+/// Stable-edge-tool ON: `tools` and `system` are byte-identical across batches (so cacheable),
+/// the endpoints are plain strings, the batch's names are in the user message, and the system
+/// block carries `cache_control`.
+#[tokio::test]
+async fn stable_edge_tool_on_gives_byte_identical_tools_and_system_with_marker() {
+    let stub = Stub::start().await;
+    let cfg = resolved(
+        &[
+            ("ANTHROPIC_BASE_URL", &format!("http://{}", stub.addr)),
+            ("ANTHROPIC_API_KEY", "k"),
+            ("LCG_EXTRACTION_STABLE_EDGE_TOOL", "on"),
+        ],
+        AnthropicCliArgs::default(),
+    );
+    let ex =
+        AnthropicExtractor::with_model("claude-haiku-4-5-20251001".into(), String::new(), sink())
+            .with_endpoint_config(cfg);
+    let reqs = edge_requests_for_two_batches(&ex, &stub).await;
+    assert_eq!(
+        json_str(&reqs[0].body["tools"]),
+        json_str(&reqs[1].body["tools"]),
+        "tools must be byte-identical across batches"
+    );
+    assert_eq!(
+        json_str(&reqs[0].body["system"]),
+        json_str(&reqs[1].body["system"]),
+        "system must be byte-identical across batches"
+    );
+    for (r, name) in reqs.iter().zip(["Alice", "Zebediah"]) {
+        assert_eq!(r.body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(r.header("anthropic-beta").is_none());
+        let props =
+            &r.body["tools"][0]["input_schema"]["properties"]["edges"]["items"]["properties"];
+        assert_eq!(props["source_name"], json!({"type": "string"}));
+        assert_eq!(props["target_name"], json!({"type": "string"}));
+        assert!(
+            r.body["messages"][0]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(name),
+            "batch entity name `{name}` is in the user message"
+        );
+    }
+}
+
+/// Stable-edge-tool ON but caching OFF: still no `cache_control` anywhere.
+#[tokio::test]
+async fn stable_edge_tool_on_with_caching_off_sends_no_cache_control() {
+    let stub = Stub::start().await;
+    let cfg = resolved(
+        &[
+            ("ANTHROPIC_BASE_URL", &format!("http://{}", stub.addr)),
+            ("ANTHROPIC_API_KEY", "k"),
+            ("LCG_EXTRACTION_STABLE_EDGE_TOOL", "on"),
+            ("LCG_ANTHROPIC_PROMPT_CACHING", "off"),
+        ],
+        AnthropicCliArgs::default(),
+    );
+    let ex =
+        AnthropicExtractor::with_model("claude-haiku-4-5-20251001".into(), String::new(), sink())
+            .with_endpoint_config(cfg);
+    for r in drive_all_paths(&ex, &stub).await {
+        assert!(!has_cache_control(&r), "{}", r.body);
+    }
 }
 
 // ── SC-001 / User Story 1: plain proxy via base URL ───────────────────────────

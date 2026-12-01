@@ -137,13 +137,24 @@ pub trait Extractor: Send + Sync {
     }
 }
 
-/// Builds the `extract_edges` tool schema for the Anthropic tool-use call. Constrains
-/// `source_name`/`target_name` to `sanitized_names` via a JSON-schema `enum` (FR-001) — this is
-/// enforced by the provider regardless of whether the model attends to the prompt's own
-/// "names not in the list will be rejected" instruction. `sanitized_names` must be non-empty and
-/// already sanitized via `prompts::sanitize_entity_names` (an empty `enum` is invalid schema and
-/// the caller should skip the extraction call entirely in that case).
-fn build_edge_tool_schema(sanitized_names: &[String]) -> Value {
+/// Builds the `extract_edges` tool schema for the Anthropic tool-use call.
+///
+/// `endpoint_names = Some(names)` (default path) constrains `source_name`/`target_name` to the
+/// batch's sanitized names via a JSON-schema `enum` (FR-001) — enforced by the provider regardless
+/// of whether the model attends to the prompt's own "names not in the list will be rejected"
+/// instruction. The names must be non-empty and already sanitized via
+/// `prompts::sanitize_entity_names` (an empty `enum` is invalid schema; the caller skips the call
+/// in that case). That tool differs per batch, so it can never be part of a cached prefix.
+///
+/// `endpoint_names = None` (opt-in `LCG_EXTRACTION_STABLE_EDGE_TOOL=on`, #961) returns a constant
+/// schema with plain-string endpoints: byte-identical across calls, so the `tools` + `system`
+/// prefix is cacheable. The batch's names are already in the user message (`<ENTITIES>`), and
+/// endpoint salvage / Phase C (ADR-0051) remain the authority for names outside the batch.
+fn build_edge_tool_schema(endpoint_names: Option<&[String]>) -> Value {
+    let endpoint = match endpoint_names {
+        Some(names) => json!({"type": "string", "enum": names}),
+        None => json!({"type": "string"}),
+    };
     json!({
         "name": "extract_edges",
         "description": "Extract factual relationship edges between the given entities.",
@@ -155,8 +166,8 @@ fn build_edge_tool_schema(sanitized_names: &[String]) -> Value {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "source_name": {"type": "string", "enum": sanitized_names},
-                            "target_name": {"type": "string", "enum": sanitized_names},
+                            "source_name": endpoint.clone(),
+                            "target_name": endpoint,
                             "fact": {"type": "string"},
                             "relation_type": {"type": ["string", "null"]},
                             "valid_at": {"type": ["string", "null"]},
@@ -536,9 +547,21 @@ impl AnthropicExtractor {
             ),
         );
 
-        let system_value: Value = self.system_block(&system_text);
+        // `cache_control` on the edge system block covers `tools` + `system`. With the per-batch
+        // `enum` tool that prefix changes on every call, so a marker would pay the cache-write
+        // premium each time and never read back: only mark it when the tool is stable (#961).
+        let stable = self.endpoint.stable_edge_tool;
+        let system_value: Value = if stable {
+            self.system_block(&system_text)
+        } else {
+            json!(system_text)
+        };
 
-        let edge_tool = build_edge_tool_schema(&sanitized_names);
+        let edge_tool = build_edge_tool_schema(if stable {
+            None
+        } else {
+            Some(sanitized_names.as_slice())
+        });
 
         let ceiling = resolve_max_tokens_ceiling();
         let chunk_len_bytes = opts.episode_body.len();
@@ -3928,12 +3951,12 @@ mod tests {
         )));
     }
 
-    // FR-001: the extract_edges tool schema constrains source_name/target_name to an enum
-    // built from the batch's sanitized entity names.
+    // FR-001: by default the extract_edges tool schema constrains source_name/target_name to an
+    // enum built from the batch's sanitized entity names.
     #[test]
     fn build_edge_tool_schema_enum_contains_exactly_sanitized_names() {
         let names = vec!["Alice".to_string(), "Acme Corp".to_string()];
-        let schema = build_edge_tool_schema(&names);
+        let schema = build_edge_tool_schema(Some(&names));
 
         let source_enum = schema["input_schema"]["properties"]["edges"]["items"]["properties"]
             ["source_name"]["enum"]
@@ -3948,6 +3971,17 @@ mod tests {
         let target_names: Vec<&str> = target_enum.iter().filter_map(|v| v.as_str()).collect();
         assert_eq!(source_names, vec!["Alice", "Acme Corp"]);
         assert_eq!(target_names, vec!["Alice", "Acme Corp"]);
+    }
+
+    // #961: the opt-in stable tool has plain-string endpoints and is constant.
+    #[test]
+    fn build_edge_tool_schema_stable_has_plain_string_endpoints_and_is_constant() {
+        let a = build_edge_tool_schema(None);
+        let b = build_edge_tool_schema(None);
+        assert_eq!(a.to_string(), b.to_string());
+        let props = &a["input_schema"]["properties"]["edges"]["items"]["properties"];
+        assert_eq!(props["source_name"], json!({"type": "string"}));
+        assert_eq!(props["target_name"], json!({"type": "string"}));
     }
 
     #[tokio::test]
