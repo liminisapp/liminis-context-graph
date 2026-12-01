@@ -432,6 +432,38 @@ fn build_drift_summary(sidecar: &OntologySidecar, current: Option<&Ontology>) ->
     }
 }
 
+/// Lists the group ids that currently have a per-group drift sidecar under
+/// `{workspace_root}/.lcg/ontology-hash/` (issue #970). Only `*.json` entries are considered —
+/// in-flight `*.tmp` files and anything else are ignored — and each stem is decoded with
+/// [`crate::wal_group::decode_group_dir_name`]; an undecodable name is skipped with a warning.
+/// Returns the ids sorted; an absent or unreadable directory yields an empty list.
+pub fn list_group_sidecar_ids(workspace_root: &Path) -> Vec<String> {
+    let dir = workspace_root.join(".lcg").join("ontology-hash");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if stem.is_empty() {
+            continue;
+        }
+        match crate::wal_group::decode_group_dir_name(stem) {
+            Ok(id) => ids.push(id),
+            Err(e) => eprintln!(
+                "liminis-context-graph: ontology-sidecar: skipping undecodable group sidecar name {:?}: {}",
+                name, e
+            ),
+        }
+    }
+    ids.sort();
+    ids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,5 +736,35 @@ mod tests {
             compute_group_drift(Some(dir.path()), "group-a", Some(&old), false);
         assert!(drifted);
         assert!(summary.unwrap().contains("NewType"));
+    }
+
+    #[test]
+    fn list_group_sidecar_ids_missing_dir_is_empty() {
+        let dir = TempDir::new().unwrap();
+        assert!(list_group_sidecar_ids(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn list_group_sidecar_ids_round_trips_encoded_ids_sorted() {
+        let dir = TempDir::new().unwrap();
+        let o = sample_ontology();
+        write_group_sidecar(dir.path(), "group-b", Some(&o)).unwrap();
+        write_group_sidecar(dir.path(), "group-a", Some(&o)).unwrap();
+        write_group_sidecar(dir.path(), "weird/group id", Some(&o)).unwrap();
+        let ids = list_group_sidecar_ids(dir.path());
+        assert_eq!(ids, vec!["group-a", "group-b", "weird/group id"]);
+    }
+
+    #[test]
+    fn list_group_sidecar_ids_ignores_tmp_and_non_json_and_bad_names() {
+        let dir = TempDir::new().unwrap();
+        let o = sample_ontology();
+        write_group_sidecar(dir.path(), "group-a", Some(&o)).unwrap();
+        let d = dir.path().join(".lcg").join("ontology-hash");
+        std::fs::write(d.join("group-a.json.1234.tmp"), "{}").unwrap();
+        std::fs::write(d.join("notes.txt"), "x").unwrap();
+        std::fs::write(d.join("bad%ZZ.json"), "{}").unwrap();
+        std::fs::write(d.join(".json"), "{}").unwrap();
+        assert_eq!(list_group_sidecar_ids(dir.path()), vec!["group-a"]);
     }
 }

@@ -122,6 +122,10 @@ ingest for that group (`knowledge_add_episode`, e.g. following "Recreate + re-in
 `knowledge_rebuild_from_wal` replay for that group. Clearing one group's drift never clears (or
 affects) any other group's drift status.
 
+**Recreate** (`knowledge_clear_all` with `preserve_wal: false`) also clears drift: the empty graph has nothing to
+drift from, so the workspace record and every existing per-group record are rewritten to the current ontology.
+With `preserve_wal: true` they are left alone, because the replayed data was built under the old ontology.
+
 ## Reading the effective ontology
 
 `knowledge_get_ontology {group_id?, include_asserted?}` (MCP tool of the same name, `read` scope)
