@@ -4,7 +4,9 @@
 //!
 //! The summing is defined once on `ExtractionCounters` / `DedupPathCounts` (`AddAssign`, exhaustive
 //! destructures), so a counter added later — e.g. `short_name_document` (#973) — is summed with no
-//! change to document ingest; `counter_keys_match_the_chunk_result_schema` guards the key set.
+//! change to the summing in document ingest. `counter_keys_match_the_chunk_result_schema` guards the key
+//! set against both the chunk schema and the published document schema (which, with the docs, is
+//! hand-maintained and must gain the new key too).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -389,4 +391,33 @@ fn counter_keys_match_the_chunk_result_schema() {
     let ours_dedup =
         dedup_keys(&serde_json::to_value(ExtractionCounters::default()).unwrap()["dedup_paths"]);
     assert_eq!(ours_dedup, chunk_dedup);
+
+    // The summed keys reach the wire from `ExtractionCounters`' serialization, but the published
+    // `ProcessDocumentResult` is hand-maintained. A counter added to `ExtractionCounters` must
+    // also be added there (and to the docs); this fails until it is.
+    let doc_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contract/knowledge_process_document.schema.json"
+    );
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(doc_path).unwrap()).unwrap();
+    let doc_props = doc["properties"].as_object().unwrap();
+    let doc_required: BTreeSet<&str> = doc["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for key in &ours {
+        assert!(
+            doc_props.contains_key(key),
+            "`{key}` is summed by document ingest but missing from the published \
+             knowledge_process_document schema (ProcessDocumentResult)"
+        );
+        assert!(doc_required.contains(key.as_str()), "`{key}` not required");
+    }
+    assert_eq!(
+        dedup_keys(&doc["definitions"]["DedupPaths"]["properties"]),
+        ours_dedup,
+        "document schema `dedup_paths` keys drifted from DedupPathCounts"
+    );
 }

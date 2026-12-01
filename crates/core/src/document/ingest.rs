@@ -685,7 +685,9 @@ pub async fn process_document(
 
 /// Adds the summed extraction counters (#976) to a result body, under the names and shapes
 /// `knowledge_process_chunk` uses. The set of keys comes from [`ExtractionCounters`]'s own
-/// serialization, so a counter added there appears here with no edit.
+/// serialization, so a counter added there appears here with no edit to this function. The
+/// published `ProcessDocumentResult` schema and the docs are maintained by hand; the
+/// `document_counters` drift test fails until a new key is added there too.
 fn merge_counters(body: &mut Value, counters: &ExtractionCounters) {
     if let (Some(obj), Ok(Value::Object(c))) =
         (body.as_object_mut(), serde_json::to_value(counters))
