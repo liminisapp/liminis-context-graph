@@ -88,7 +88,7 @@
           "type": "integer"
         },
         "short_name_document": {
-          "description": "First-name mentions merged into the one same-type full-name entity of the same document's live episodes (#973).",
+          "description": "First-name mentions merged into the same document's one full-name entity (#973).",
           "minimum": 0,
           "type": "integer"
         },

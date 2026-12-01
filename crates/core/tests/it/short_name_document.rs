@@ -599,7 +599,7 @@ async fn candidate_query_is_scoped_to_the_documents_live_episodes() {
 
     // A superseded episode drops out.
     conn.supersede_episodes_by_uuids(
-        &[r1.episode_uuid.clone()],
+        std::slice::from_ref(&r1.episode_uuid),
         "2026-02-01 00:00:00",
         None,
         "revision",
