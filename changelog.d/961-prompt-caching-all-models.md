@@ -5,4 +5,4 @@
 ### Added
 
 - **Cost estimate for `claude-haiku-5-5` (#961).** `estimated_cost_usd` is now a number for Haiku 5.5 (rates for prompts up to 100K tokens; cache read and write tokens priced at their own rates).
-- **Opt-in `LCG_EXTRACTION_STABLE_EDGE_TOOL=on` (default `off`) (#961).** Makes the Anthropic edge-extraction tool byte-identical across calls (plain-string `source_name`/`target_name`, entity names in the user message, endpoint salvage unchanged) and marks edge calls with `cache_control`, so consecutive edge calls can hit the prompt cache. Off by default until a live run passes the endpoint-quality gate in ADR-0961.
+- **Opt-in `LCG_EXTRACTION_STABLE_EDGE_TOOL=on` (default `off`) (#961).** Makes the Anthropic edge-extraction tool byte-identical across calls (plain-string `source_name`/`target_name`, entity names in the user message, endpoint salvage unchanged) and marks edge calls with `cache_control`, so consecutive edge calls can hit the prompt cache. Off by default; the gate for flipping it is in ADR-0961 (see #977).

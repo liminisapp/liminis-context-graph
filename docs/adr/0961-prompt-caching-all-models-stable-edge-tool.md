@@ -65,17 +65,68 @@ constraint on endpoints for cacheability. Tests: with `on`, two edge requests fo
 have byte-identical `tools` and `system`; with `off`, the enum tool is sent and edge calls carry
 no marker.
 
-**The default flips to `on` only after a live run passes the gate**: on the eval fixtures, same
-model (Haiku 5.5), a tree that includes #950, several repeats per arm, comparing `off` against
-`on`, `edges_dropped_unresolvable` rises by no more than 10% relative and the endpoint resolution
-rate (`inserted / (inserted + dropped_unresolvable)`) drops by no more than 1 percentage point.
-Record the baselines separately from #950's. If the gate fails, `off` stays the default and the
-measurement is recorded here.
+#### Flip gate
 
-**Measurement status: not measured.** No live Anthropic access was available during
-implementation, and replay cassettes return recorded output (made under the enum tool), so they
-cannot measure this. The plan is to compare both modes on a real workspace in the 0.22.0 release
-candidate.
+**The default stays `off`.** It flips to `on` only after a live run passes every condition below.
+The first run against the gate (v0.22.0-rc.1, below) passed the original endpoint-resolution
+conditions as written and still made extraction worse, so those conditions alone no longer decide.
+(Amended by #977.)
+
+The gate is measured on the eval fixtures or one real corpus, with the same model (Haiku 5.5), a
+tree that includes #950, **at least two runs per setting on the same corpus**, each setting
+starting from a cleared graph. Record the baselines separately from #950's. Averages are taken over
+the runs of a setting.
+
+Comparing the `on` average with the `off` average:
+
+- `edges_dropped_unresolvable` rises by no more than 10% relative (existing);
+- the endpoint resolution rate (`inserted / (inserted + dropped_unresolvable)`) drops by no more
+  than 1 percentage point (existing);
+- inserted edges drop by no more than 5% relative (new);
+- `edges_signature_mismatch` rises by no more than 10% relative (new).
+
+Applied within each setting (not across settings):
+
+- the inserted-edge counts across that setting's runs are within 10% of each other, with spread
+  defined as `(max − min) / max` (new). It guards against a setting whose result is too noisy to
+  trust a two-run average.
+
+If any condition fails, `off` stays the default and the measurement is recorded here.
+
+**Why the original gate was not enough.** It sees only endpoints that fail to resolve. It cannot
+see edges the model never emits (fewer inserted edges), or edges that resolve to the wrong type
+(`edges_signature_mismatch`). The rc.1 run below shows both effects with the endpoint gate green.
+
+**Measurement 1: v0.22.0-rc.1 live A/B (source: community report #955; setup also at #949).** 30
+chunks from four real notes through `knowledge_process_chunk`, Haiku 5.5, strict ontology, #950
+included. Each setting ran twice, each on its own engine from a cleared graph.
+
+| | `off` run 1 | `off` run 2 | `on` run 1 | `on` run 2 |
+|---|---|---|---|---|
+| edges inserted | 356 | 357 | 302 | 249 |
+| `edges_dropped_unresolvable` | 1 | 1 | 2 | 0 |
+| resolution rate | 99.72% | 99.72% | 99.34% | 100% |
+| `edges_signature_mismatch` | 7 | 8 | 17 | 21 |
+| `edges_suspected_misattachment` | 16 | 23 | 15 | 16 |
+
+The benefit side: cost was $0.098 with `on` against $0.181 with `off` (−46%), and cache-read tokens
+were 896K against 171K.
+
+Against the extended gate:
+
+| Condition | rc.1 value | Result |
+|---|---|---|
+| `edges_dropped_unresolvable` (average) | 1.0 with `on`, 1.0 with `off` | pass (original gate) |
+| Resolution rate | 0.05 points apart | pass (original gate) |
+| Inserted edges (average) | 275.5 `on` (about 276) against 356.5 `off` (about 357), down 22.7% | **fail** (limit 5%) |
+| `edges_signature_mismatch` (average) | 19 `on` against 7.5 `off`, up 153% (about 2.5×) | **fail** (limit 10%) |
+| Spread of inserted edges, `on` | (302 − 249) / 302 = 17.5% | **fail** (limit 10%) |
+| Spread of inserted edges, `off` | (357 − 356) / 357 = 0.3% | pass |
+
+**Measurement status: one measurement, failing the extended gate.** Replay cassettes return
+recorded output (made under the enum tool), so they cannot measure this; only a live run can. The
+rc.1 run is the first measurement and fails the extended gate, so the default stays `off`. The
+option and its documentation are kept. Later measurements are appended here.
 
 ## Consequences
 
