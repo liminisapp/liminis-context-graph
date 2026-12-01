@@ -521,16 +521,17 @@ only ever extracted the full name.
   two mentions (`Sol` → `Sol Amour`) relates one entity to itself and is dropped.
 - **Scope.** Only entities extracted from the same episode are compared; initials, surname-only
   mentions and nicknames are not handled. Existing graphs are not repaired.
-- **Aliases (part B, #959).** Each merge records the short form as an **alias** of the surviving
-  entity, so a later episode that says only `Sol` resolves to the same entity instead of creating a
-  new one. If two entities of the type hold the alias `Sol`, the later mention is ambiguous: nothing
-  merges and `dedup_paths.alias_ambiguous` counts it. See
-  [Entity aliases](ipc-mcp-reference.md#entity-aliases-issue-959) and
+- **No aliases (#972).** A short-name merge does **not** record the short form as an
+  [alias](ipc-mcp-reference.md#entity-aliases-issue-959) of the surviving entity. Aliases match
+  group-wide and persist, so one merge of `Sol` into `Sol Amour` would make every later bare `Sol`,
+  in any document, resolve to `Sol Amour`, and the alias would outlive the episode that justified
+  it. A first name is too weak an identifier for that. A later episode that says only `Sol` is
+  therefore a new entity. Aliases come only from deliberate sources: `knowledge_merge_entities` and
+  `same_as` corrections, and the host's `aliases` on `knowledge_assert_entity`. See
   [ADR-0959](adr/0959-entity-aliases.md).
 
 The flag enters the [ontology hash](#drift-detection) only when set, so an ontology that never
-mentions it keeps its hash. (The aliases that a merge records need a storage migration, which ships
-with #959.) `knowledge_get_ontology` returns it on
+mentions it keeps its hash. `knowledge_get_ontology` returns it on
 each entity type, and `knowledge_process_chunk` reports `dedup_paths.short_name` (merges) and
 `dedup_paths.short_name_ambiguous`. See [ADR-0958](adr/0958-short-name-resolution.md).
 
