@@ -1,0 +1,3 @@
+### Internal
+
+- **The Release workflow retries the cargo-dist install (#980).** GitHub's transient HTTP 618 on the installer download failed six Release runs and needed three reruns of the v0.22.0-rc.2 tag run. `plan` and the Linux and macOS builds now install `dist` with `scripts/install-dist.sh` (five attempts with backoff, success only when `dist --version` reports the version pinned in `Cargo.toml`); Windows retries cargo-dist's PowerShell installer the same way. A failed install now fails the `Install dist` step instead of a later `dist: command not found`. No change to the released artifacts.
