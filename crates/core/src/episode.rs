@@ -172,8 +172,6 @@ pub struct AddEpisodeResult {
     pub left_alone_episode_uuids: Vec<String>,
 }
 
-/// Whether an ingest needs the origin guards at all: only a `doc_id` (FR-013) or a non-
-/// corroborating chunk (FR-012) can be refused, so a plain primary ingest pays no extra query.
 /// Applies the short-name merge plan (#958) to one episode's extraction: folds each merged short
 /// entity's summary into its target, rewrites edge endpoints naming it to the target's name,
 /// drops edges the rewrite collapsed into a self-reference (they related two mentions of one
@@ -260,6 +258,8 @@ fn apply_short_name_resolution(
     });
 }
 
+/// Whether an ingest needs the origin guards at all: only a `doc_id` (FR-013) or a non-
+/// corroborating chunk (FR-012) can be refused, so a plain primary ingest pays no extra query.
 fn guard_needed(origin: crate::origin::Origin, doc_id: Option<&str>, chunk_guard: bool) -> bool {
     doc_id.is_some() || (chunk_guard && !origin.is_corroborating())
 }
