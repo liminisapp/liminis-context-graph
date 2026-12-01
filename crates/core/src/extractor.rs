@@ -269,8 +269,9 @@ impl AnthropicExtractor {
     }
 
     /// Builds the POST request with URL, auth and version header (header placement only). No
-    /// `anthropic-beta` header is sent: prompt caching is generally available (#961). The single place that decides request headers, so every
-    /// Anthropic-backed call path shares one gateway shape (#346 FR-009).
+    /// `anthropic-beta` header is sent: prompt caching is generally available (#961). The single
+    /// place that decides request headers, so every Anthropic-backed call path shares one gateway
+    /// shape (#346 FR-009).
     fn post(&self) -> reqwest::RequestBuilder {
         let mut req = self.client.post(&self.endpoint.url);
         req = match &self.endpoint.auth {
