@@ -243,7 +243,7 @@ during a rebuild and under any `--writable-groups` policy.
 {"server_version": "0.20.0", "protocol_version": 1,
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
-              "document_max_bytes_env", "embedding_profiles",
+              "document_max_bytes_env", "edge_provenance_descriptions", "embedding_profiles",
               "entity_provenance", "episode_source_fields", "exact_source_match",
               "hybrid_passage_search", "implicit_default_group_warning", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
@@ -283,6 +283,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `chunk_supersede` | closest known origin: #785 ([ADR-0292](adr/0292-chunk-ingest-never-supersedes-unattributed-episodes.md)); seeded by #854 | Chunk ingest can supersede earlier episodes of the same document. |
 | `delete_orphan_prune` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_delete_by_source` and `knowledge_delete_chunk_episode` report `orphaned_entity_uuids`, `orphaned_entity_count`, `pruned_entity_count` and `pruned_edge_count`, and accept `prune_orphans: true`. |
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
+| `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance and filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
@@ -1203,6 +1204,30 @@ the compaction time, which says nothing about when the record was learned, so it
 after WAL files were pruned. The backfill is idempotent and never rewrites a record that already
 has an ingest time. See [ADR-0673](adr/0673-ingest-time-separate-from-event-time.md).
 
+### Edge fields: provenance vs endpoint mentions (issue #960, feature `edge_provenance_descriptions`)
+
+| Fields | Meaning |
+|---|---|
+| `episodes` / `episode_source_descriptions` | **Provenance**: the episode or episodes that produced the edge. |
+| `episode_uuids` / `source_descriptions` | **Endpoint mentions, not provenance**: episodes that mention either endpoint entity ([ADR-0012](adr/0012-edge-episode-via-entity-traversal.md)). |
+
+To show where a fact came from, read `episodes` and `episode_source_descriptions`. Never use
+`episode_uuids` / `source_descriptions` for that: they list every episode that mentions the source or
+the target, whether or not it said anything about this relationship.
+
+`knowledge_list_relationships` and `knowledge_get_entity_neighbors` return both provenance fields on
+every edge that has a producing episode:
+
+- `episode_source_descriptions[i]` is the `source_description` of `episodes[i]`. The arrays have the
+  same length, one entry per `episodes` entry (a repeated episode repeats its entry).
+- An episode that no longer exists, or has no `source_description`, gives `""`, so the arrays stay
+  aligned. A superseded episode that is still stored keeps its description.
+- Only the episodes in `episodes` are looked up, never the endpoints' episodes.
+- An edge with no producing episode (a direct assertion, or a legacy row) carries neither key.
+  `episode_source_descriptions` is never an empty array.
+- `episode_uuids` and `source_descriptions` are unchanged. The feature string
+  `edge_provenance_descriptions` lets a client detect the fields.
+
 ### Belief time: corrections supersede, they do not delete (issue #705)
 
 Alongside event time and ingest time (above) the graph records **when it stopped believing**
@@ -1352,8 +1377,9 @@ in its `fields` projection. `get_episodes` and `search_passages` still return su
 default.
 
 **Edge provenance.** Each extracted edge records the episode that produced it. That is
-`producing_episode_uuids` in the `belief` object below — **not** the `episode_uuids` field on edge
-reads, which remains the either-endpoint inference (episodes mentioning the source or target) and is
+`producing_episode_uuids` in the `belief` object below, also returned as `episodes` (with
+`episode_source_descriptions`; see [Edge fields](#edge-fields-provenance-vs-endpoint-mentions-issue-960-feature-edge_provenance_descriptions)) —
+**not** the `episode_uuids` field on edge reads, which remains the either-endpoint inference (episodes mentioning the source or target) and is
 not evidence for that specific relationship. Edges with no producing episode carry a `warrant`
 (`assertion` for `knowledge_assert_relationship`, `cross_group` for `knowledge_add_cross_group_edge`)
 and are believed until retracted. An extracted edge's `valid_at_source` is `text` when the extractor
