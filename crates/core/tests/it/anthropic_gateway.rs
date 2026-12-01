@@ -4,7 +4,7 @@
 // Anthropic-backed call path — extract (entities + edges), classify_entities, classify_relations,
 // consolidate_summary and judge_duplicates — so each path is asserted against the same
 // configured URL, auth and body shape (FR-009), and the default configuration is pinned
-// byte-for-byte (FR-003 / SC-003).
+// byte-for-byte (FR-003 / SC-003), amended by #961 (caching for every model, no beta header).
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -228,10 +228,15 @@ async fn drive_all_paths(ex: &AnthropicExtractor, stub: &Stub) -> Vec<Captured> 
     reqs
 }
 
-// ── SC-003 / FR-003: default configuration is byte-for-byte unchanged ───────────
+// ── Default request shape (#346 SC-003, amended by #961) ──────────────────────
+
+/// `cache_control` anywhere in the request body, serialised (catches nested placements).
+fn has_cache_control(r: &Captured) -> bool {
+    r.body.to_string().contains("cache_control")
+}
 
 #[tokio::test]
-async fn default_config_request_shape_is_unchanged_on_every_path() {
+async fn default_config_request_shape_on_every_path() {
     let stub = Stub::start().await;
     let ex = AnthropicExtractor::with_url(
         "claude-haiku-4-5-20251001".into(),
@@ -246,16 +251,21 @@ async fn default_config_request_shape_is_unchanged_on_every_path() {
         assert!(r.header("authorization").is_none());
         assert!(
             r.header("anthropic-beta").is_none(),
-            "haiku: no beta header"
+            "no beta header, ever (#961)"
         );
         assert_eq!(r.body["model"], "claude-haiku-4-5-20251001");
         assert!(r.body.get("anthropic_version").is_none());
-        assert!(r.body["system"].is_string(), "haiku: plain system string");
+        // #961: caching applies to every model, so Haiku gets a cache_control system block.
+        assert_eq!(
+            r.body["system"][0]["cache_control"]["type"], "ephemeral",
+            "haiku: cache_control on the system prefix: {}",
+            r.body["system"]
+        );
     }
 }
 
 #[tokio::test]
-async fn default_config_sonnet_keeps_beta_header_and_cache_control() {
+async fn default_config_sonnet_sends_cache_control_and_no_beta_header() {
     let stub = Stub::start().await;
     let ex = AnthropicExtractor::with_url(
         "claude-sonnet-4-5".into(),
@@ -264,12 +274,75 @@ async fn default_config_sonnet_keeps_beta_header_and_cache_control() {
         sink(),
     );
     for r in drive_all_paths(&ex, &stub).await {
-        assert_eq!(
-            r.header("anthropic-beta").as_deref(),
-            Some("prompt-caching-2024-07-31")
-        );
+        assert!(r.header("anthropic-beta").is_none());
         assert_eq!(r.body["system"][0]["cache_control"]["type"], "ephemeral");
     }
+}
+
+#[tokio::test]
+async fn caching_off_sends_no_cache_control_and_no_beta_header_for_any_model() {
+    for model in ["claude-haiku-4-5-20251001", "claude-sonnet-4-5"] {
+        let stub = Stub::start().await;
+        let cfg = resolved(
+            &[
+                ("ANTHROPIC_BASE_URL", &format!("http://{}", stub.addr)),
+                ("ANTHROPIC_API_KEY", "k"),
+                ("LCG_ANTHROPIC_PROMPT_CACHING", "off"),
+            ],
+            AnthropicCliArgs::default(),
+        );
+        let ex = AnthropicExtractor::with_model(model.into(), String::new(), sink())
+            .with_endpoint_config(cfg);
+        for r in drive_all_paths(&ex, &stub).await {
+            assert!(
+                !has_cache_control(&r),
+                "{model}: no cache_control: {}",
+                r.body
+            );
+            assert!(r.body["system"].is_string(), "{model}: plain system string");
+            assert!(
+                r.header("anthropic-beta").is_none(),
+                "{model}: no beta header"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn edge_requests_for_different_batches_share_an_identical_system_block() {
+    let stub = Stub::start().await;
+    let ex = AnthropicExtractor::with_url(
+        "claude-haiku-4-5-20251001".into(),
+        "test-key".into(),
+        stub.url("/v1/messages"),
+        sink(),
+    );
+    let entities = |name: &str| {
+        json!({
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "t1", "name": "extract_entities",
+                "input": {"entities": [{"name": name, "entity_type": "Person", "summary": "A person"}]}}],
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        })
+    };
+    let mut edge_reqs = Vec::new();
+    for (name, body) in [("Alice", "Alice met Bob."), ("Zebediah", "Zebediah left.")] {
+        stub.queue(200, entities(name));
+        stub.queue(200, edge_response());
+        ex.extract(opts(body)).await.expect("extract");
+        let mut reqs = stub.take();
+        assert_eq!(reqs.len(), 2, "entities request then edges request");
+        edge_reqs.push(reqs.remove(1));
+    }
+    assert_ne!(
+        edge_reqs[0].body["messages"], edge_reqs[1].body["messages"],
+        "batches differ in the user message"
+    );
+    assert_eq!(
+        serde_json::to_string(&edge_reqs[0].body["system"]).unwrap(),
+        serde_json::to_string(&edge_reqs[1].body["system"]).unwrap(),
+        "system block must be byte-identical across batches so it can be cached"
+    );
 }
 
 // ── SC-001 / User Story 1: plain proxy via base URL ───────────────────────────
@@ -334,8 +407,7 @@ async fn bedrock_gateway_contract_holds_on_every_path() {
         ],
         AnthropicCliArgs::default(),
     );
-    // A Sonnet model: model-specific behaviour (is_sonnet) must survive `model` omission, and
-    // prompt-caching=off must then suppress both the beta header and cache_control.
+    // prompt-caching=off must suppress cache_control (no beta header is ever sent, #961).
     let ex = AnthropicExtractor::with_model("claude-sonnet-4-5".into(), String::new(), sink())
         .with_endpoint_config(cfg);
     for r in drive_all_paths(&ex, &stub).await {

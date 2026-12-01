@@ -251,18 +251,25 @@ impl AnthropicExtractor {
         &self.model
     }
 
-    fn is_sonnet(&self) -> bool {
-        self.model.to_lowercase().contains("sonnet")
-    }
-
-    /// Prompt caching (the `anthropic-beta` header and `cache_control` system blocks) applies to
-    /// Sonnet-class models unless the operator turned it off for a strict gateway (#346).
+    /// Prompt caching (`cache_control` on the stable system prefix) applies to every Anthropic
+    /// model unless the operator turned it off for a strict gateway (#346). A prefix below the
+    /// model's minimum cacheable length is accepted by the API and simply not cached (#961).
     fn caching_enabled(&self) -> bool {
-        self.is_sonnet() && self.endpoint.prompt_caching
+        self.endpoint.prompt_caching
     }
 
-    /// Builds the POST request with URL, auth, version header (header placement only) and the
-    /// prompt-caching beta header. The single place that decides request headers, so every
+    /// Renders the `system` field: a single text block carrying `cache_control` when caching is
+    /// on, the plain string otherwise (strict gateways, `LCG_ANTHROPIC_PROMPT_CACHING=off`).
+    fn system_block(&self, text: &str) -> Value {
+        if self.caching_enabled() {
+            json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}])
+        } else {
+            json!(text)
+        }
+    }
+
+    /// Builds the POST request with URL, auth and version header (header placement only). No
+    /// `anthropic-beta` header is sent: prompt caching is generally available (#961). The single place that decides request headers, so every
     /// Anthropic-backed call path shares one gateway shape (#346 FR-009).
     fn post(&self) -> reqwest::RequestBuilder {
         let mut req = self.client.post(&self.endpoint.url);
@@ -272,9 +279,6 @@ impl AnthropicExtractor {
         };
         if self.endpoint.version_in == VersionPlacement::Header {
             req = req.header("anthropic-version", &self.endpoint.version);
-        }
-        if self.caching_enabled() {
-            req = req.header("anthropic-beta", "prompt-caching-2024-07-31");
         }
         req
     }
@@ -353,11 +357,7 @@ impl AnthropicExtractor {
             ),
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let entity_tool = json!({
             "name": "extract_entities",
@@ -535,11 +535,7 @@ impl AnthropicExtractor {
             ),
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let edge_tool = build_edge_tool_schema(&sanitized_names);
 
@@ -739,11 +735,7 @@ impl AnthropicExtractor {
     ) -> Result<String, Error> {
         let (system_text, user_text) =
             crate::summary_merge::consolidation_prompts(entity_name, existing, incoming);
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
         let mut body = json!({
             "model": &self.model,
             "max_tokens": 512,
@@ -806,11 +798,7 @@ impl AnthropicExtractor {
                 .to_string()
         };
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let input: Vec<Value> = entities
             .iter()
@@ -913,11 +901,7 @@ impl AnthropicExtractor {
         if pairs.is_empty() {
             return Ok(vec![]);
         }
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": dedup_judge::JUDGE_SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(dedup_judge::JUDGE_SYSTEM_PROMPT)
-        };
+        let system_value: Value = self.system_block(dedup_judge::JUDGE_SYSTEM_PROMPT);
         let mut body = json!({
             "model": &self.model,
             "max_tokens": dedup_judge::JUDGE_MAX_TOKENS,
@@ -981,11 +965,7 @@ impl AnthropicExtractor {
             input."
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let input: Vec<Value> = edges
             .iter()
@@ -2743,28 +2723,24 @@ mod tests {
     use super::*;
     use crate::telemetry::{CaptureSink, NoopSink};
 
-    // T015: Sonnet model uses prompt-caching path; non-Sonnet does not.
+    // #961: caching is model-independent and controlled only by the endpoint flag.
     #[test]
-    fn sonnet_model_detected_for_prompt_cache() {
+    fn system_block_cache_control_follows_flag_for_every_model() {
         let sink: Arc<dyn TelemetrySink> = Arc::new(NoopSink);
-        let sonnet = AnthropicExtractor::with_model(
-            "claude-sonnet-4-5-20251115".to_string(),
-            "key".to_string(),
-            Arc::clone(&sink),
-        );
-        let haiku = AnthropicExtractor::with_model(
-            "claude-haiku-4-5-20251001".to_string(),
-            "key".to_string(),
-            Arc::clone(&sink),
-        );
-        assert!(
-            sonnet.is_sonnet(),
-            "sonnet model name should trigger prompt-cache path"
-        );
-        assert!(
-            !haiku.is_sonnet(),
-            "haiku model name should not trigger prompt-cache path"
-        );
+        for model in ["claude-haiku-5-5", "claude-sonnet-4-6", "some-other-model"] {
+            let on =
+                AnthropicExtractor::with_model(model.to_string(), "k".to_string(), sink.clone());
+            let v = on.system_block("sys");
+            assert_eq!(v[0]["text"], "sys");
+            assert_eq!(v[0]["cache_control"]["type"], "ephemeral");
+
+            let mut cfg = AnthropicEndpointConfig::default_with_key("k".to_string());
+            cfg.prompt_caching = false;
+            let off =
+                AnthropicExtractor::with_model(model.to_string(), "k".to_string(), sink.clone())
+                    .with_endpoint_config(cfg);
+            assert_eq!(off.system_block("sys"), json!("sys"));
+        }
     }
 
     #[test]

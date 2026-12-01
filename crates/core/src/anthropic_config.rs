@@ -100,7 +100,8 @@ pub struct AnthropicEndpointConfig {
     pub omit_model: bool,
     pub version: String,
     pub version_in: VersionPlacement,
-    /// When false, suppresses both the `anthropic-beta` header and `cache_control` blocks.
+    /// When false, suppresses `cache_control` blocks. No `anthropic-beta` header is sent in either
+    /// mode (#961).
     pub prompt_caching: bool,
     /// Human-readable notes produced during resolution (for the startup log).
     pub notes: Vec<String>,
