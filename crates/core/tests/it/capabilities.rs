@@ -95,6 +95,7 @@ async fn reports_version_protocol_and_seeded_features() {
         "retire_document",
         "chunk_supersede",
         "document_max_bytes_env",
+        "edge_provenance_descriptions",
         "request_size_limits",
         "walk",
         "walk_provenance",

@@ -63,15 +63,22 @@
           "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": "string"
         },
+        "episode_source_descriptions": {
+          "description": "`source_description` of each episode in `episodes`, index-aligned with it (an episode that\nno longer exists, or has no description, gives `\"\"`). Omitted whenever `episodes` is.\nReturned by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "episode_uuids": {
-          "description": "Episodes mentioning either endpoint entity (deduplicated). NOT evidence for this\nrelationship: use `episodes` or `belief.producing_episode_uuids` for provenance. Populated\nonly by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`; empty\notherwise.",
+          "description": "Episodes mentioning either endpoint entity (deduplicated): endpoint mentions, NOT\nprovenance. Use `episodes` (with `episode_source_descriptions`) or\n`belief.producing_episode_uuids` for provenance. Populated\nonly by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`; empty\notherwise.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "episodes": {
-          "description": "The producing episode(s); omitted when empty, and not read by every method.",
+          "description": "The producing episode(s): provenance. Omitted when empty, and not read by every method;\n`knowledge_list_relationships` and `knowledge_get_entity_neighbors` return it, with\n`episode_source_descriptions` index-aligned beside it. Unlike `episode_uuids`, these are\nthe episodes that produced this edge, not the ones that mention its endpoints.",
           "items": {
             "type": "string"
           },
