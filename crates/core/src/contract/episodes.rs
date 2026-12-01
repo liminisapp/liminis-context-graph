@@ -6,6 +6,7 @@
 //! `knowledge_get_entities_by_source`), and the delete / supersede / retire / re-key family
 //! (handlers.rs `handle_*`, `document/ingest.rs`).
 
+use super::process_chunk::DedupPaths;
 use super::{schema_of, Nullable, OffsetTimestamp, SourceDescription, ZonelessTimestamp};
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -150,6 +151,27 @@ pub struct ProcessDocumentResult {
     pub nodes_extracted: u64,
     /// Relationships extracted across all calls of this ingest.
     pub edges_extracted: u64,
+    /// Summed across the units this call extracted; same name and meaning as on
+    /// `knowledge_process_chunk`. `0` when nothing was extracted.
+    pub edges_dropped_unresolvable: u64,
+    pub edges_dropped_self_loop: u64,
+    pub edges_reclassified_unclassified: u64,
+    pub edges_swapped: u64,
+    pub edges_signature_mismatch: u64,
+    pub edges_literal_object: u64,
+    pub edges_literal_repointed: u64,
+    pub edges_literal_misattached: u64,
+    pub edges_group_collapsed: u64,
+    pub edges_group_flagged: u64,
+    pub edges_suspected_misattachment: u64,
+    pub entities_reclassified_unclassified: u64,
+    pub entities_dropped_malformed: u64,
+    pub entities_dropped_source_id: u64,
+    pub edges_dropped_malformed: u64,
+    /// Entity-resolution outcomes by path, each key summed across the units this call
+    /// extracted; same keys as on `knowledge_process_chunk`. Every key is `0` when nothing was
+    /// extracted.
+    pub dedup_paths: DedupPaths,
     /// Wall-clock duration of the call, in seconds.
     pub duration_seconds: f64,
     /// `true` only when the request's `deadline_ms` elapsed after the commit step began, so the
