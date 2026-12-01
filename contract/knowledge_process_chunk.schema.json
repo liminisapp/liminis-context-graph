@@ -154,6 +154,14 @@
           "minimum": 0,
           "type": "integer"
         },
+        "edges_group_collapsed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edges_group_flagged": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "edges_literal_misattached": {
           "minimum": 0,
           "type": "integer"
@@ -253,6 +261,8 @@
         "edges_literal_object",
         "edges_literal_repointed",
         "edges_literal_misattached",
+        "edges_group_collapsed",
+        "edges_group_flagged",
         "edges_suspected_misattachment",
         "entities_reclassified_unclassified",
         "entities_dropped_malformed",

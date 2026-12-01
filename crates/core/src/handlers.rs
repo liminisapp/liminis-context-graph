@@ -1679,6 +1679,8 @@ async fn handle_knowledge_process_chunk(
             "edges_literal_object": result.edges_literal_object,
             "edges_literal_repointed": result.edges_literal_repointed,
             "edges_literal_misattached": result.edges_literal_misattached,
+            "edges_group_collapsed": result.edges_group_collapsed,
+            "edges_group_flagged": result.edges_group_flagged,
             "edges_suspected_misattachment": result.edges_suspected_misattachment,
             "entities_reclassified_unclassified": result.entities_reclassified_unclassified,
             "entities_dropped_malformed": result.entities_dropped_malformed,
