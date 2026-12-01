@@ -1,8 +1,8 @@
 //! Entity alias normalisation (#959, ADR-0959).
 //!
-//! An alias is an alternative name an entity answers to: recorded by a short-name merge (#958),
-//! by `knowledge_merge_entities` / `same_as` (the merged-away name) or supplied by the host via
-//! `knowledge_assert_entity`. These two pure functions are the single rule every writer and the
+//! An alias is an alternative name an entity answers to: recorded by
+//! `knowledge_merge_entities` / `same_as` (the merged-away name) or supplied by the host via
+//! `knowledge_assert_entity`. A short-name merge (#958) records none (#972). These two pure functions are the single rule every writer and the
 //! resolver share, so a stored alias and a lookup key can never disagree.
 
 /// The comparison key for an alias or a name: trimmed, internal whitespace collapsed to single

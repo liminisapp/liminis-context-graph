@@ -64,8 +64,8 @@ pub struct DedupPathCounts {
     /// Short-name entities left alone because two or more distinct longer names qualified, or
     /// the short name is shared with an entity of another type (#958). Counted once per entity.
     pub short_name_ambiguous: usize,
-    /// Resolved through exactly one entity's alias (#959): an alias recorded by a short-name
-    /// merge, a merge of entities, or the host — or a name merged away into a live survivor
+    /// Resolved through exactly one entity's alias (#959): an alias recorded by a merge of
+    /// entities, a `same_as` correction, or the host — or a name merged away into a live survivor
     /// (followed through `merged_into`). Skips the embedding, veto and LLM steps.
     pub alias: usize,
     /// The incoming name matched the alias of more than one entity of its kind, so nothing was
@@ -184,15 +184,13 @@ pub struct AddEpisodeResult {
 /// drops edges the rewrite collapsed into a self-reference (they related two mentions of one
 /// entity), and removes the short entities.
 ///
-/// Returns `(normalized target name, short name)` for every merge: the short form is recorded as
-/// an alias of whatever entity the target ends up as (#959). Keyed by name, not index, because
-/// the indices shift once the short entities are removed.
+/// Records no alias for the merged short form (#972): aliases match group-wide and persist past
+/// the episode that justified them, and a first name is too weak an identifier for that.
 fn apply_short_name_resolution(
     extraction: &mut crate::types::ExtractionResult,
     onto: &Ontology,
     counts: &mut DedupPathCounts,
-) -> Vec<(String, String)> {
-    let mut recorded: Vec<(String, String)> = Vec::new();
+) {
     let entities: Vec<(String, String)> = extraction
         .entities
         .iter()
@@ -209,7 +207,7 @@ fn apply_short_name_resolution(
         );
     }
     if plan.merges.is_empty() {
-        return recorded;
+        return;
     }
     counts.short_name += plan.merges.len();
 
@@ -218,7 +216,6 @@ fn apply_short_name_resolution(
         let short_summary = extraction.entities[short_idx].summary.trim().to_string();
         let target_name = extraction.entities[target_idx].name.clone();
         eprintln!("liminis-context-graph: short-name resolution: '{short_name}' → '{target_name}'");
-        recorded.push((normalize_name(&target_name), short_name.clone()));
 
         // Fold the short mention's summary in only when it adds something.
         let target = &mut extraction.entities[target_idx];
@@ -269,7 +266,6 @@ fn apply_short_name_resolution(
         idx += 1;
         keep
     });
-    recorded
 }
 
 /// Whether an ingest needs the origin guards at all: only a `doc_id` (FR-013) or a non-
@@ -493,10 +489,6 @@ enum DedupDecision {
         /// `SET`. `None` means "nothing to write" (summary unchanged, or superseded by a later
         /// merge into the same uuid in this chunk).
         summary_embedding: Option<Vec<f32>>,
-        /// Aliases to record on the surviving entity (#959): short forms merged into it. Phase C
-        /// unions them with the stored set under the write lock. Empty for most merges, and left
-        /// empty when the origin guard makes the match link-only.
-        new_aliases: Vec<String>,
     },
     Insert {
         // Boxed: `EntityRow` grew past clippy::large_enum_variant's threshold once
@@ -580,7 +572,6 @@ async fn merge_into(
         existing_uuid: existing.uuid.clone(),
         merged_summary: entry.1.clone(),
         summary_embedding: None,
-        new_aliases: Vec::new(),
     })
 }
 
@@ -1217,19 +1208,10 @@ pub async fn add_episode_with_opts(
     // Phase B decisions) is built, so the short entity never reaches Phase B and the full-name
     // entity resolves against the graph by the normal steps. Off unless a type opts in.
     let mut dedup_paths = DedupPathCounts::default();
-    // Short forms merged away above, as `(normalized target name, short name)` (#959): recorded
-    // as aliases of the surviving entity once Phase B has decided what it is.
-    let mut short_name_aliases: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
+    // A short-name merge records no alias (#972): aliases match group-wide and persist, and a
+    // first name is too weak an identifier for that.
     if let Some(onto) = ontology_ref.filter(|o| o.any_short_name_resolution()) {
-        for (target_key, short) in
-            apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths)
-        {
-            short_name_aliases
-                .entry(target_key)
-                .or_default()
-                .push(short);
-        }
+        apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths);
     }
 
     // Load the DB handle here (rather than at Phase B, below) — Phase B's entity-count check
@@ -1696,7 +1678,6 @@ pub async fn add_episode_with_opts(
         existing_uuid: existing.uuid.clone(),
         merged_summary: existing.summary.clone(),
         summary_embedding: None,
-        new_aliases: Vec::new(),
     };
     let mut decisions: Vec<Option<DedupDecision>> = Vec::with_capacity(extraction.entities.len());
     // (entity index, pair) for each candidate that survived the veto and still needs a verdict.
@@ -1867,31 +1848,6 @@ pub async fn add_episode_with_opts(
         .into_iter()
         .map(|d| d.expect("every entity resolved by pass 2"))
         .collect();
-
-    // Record each merged short form as an alias of the entity its target resolved to (#959). An
-    // inserted row carries them; a merge into an existing entity hands them to Phase C, which
-    // unions them with the stored set. A link-only (origin-guarded) match records nothing, like
-    // its summary.
-    if !short_name_aliases.is_empty() {
-        for (i, extracted) in extraction.entities.iter().enumerate() {
-            let Some(shorts) = short_name_aliases.get(&normalize_name(&extracted.name)) else {
-                continue;
-            };
-            match &mut decisions[i] {
-                DedupDecision::Insert { row } => {
-                    row.aliases = crate::aliases::union_aliases(&row.aliases, shorts, &row.name);
-                }
-                DedupDecision::Merge {
-                    existing_uuid,
-                    new_aliases,
-                    ..
-                } if !protected.contains(existing_uuid.as_str()) => {
-                    new_aliases.extend(shorts.iter().cloned());
-                }
-                DedupDecision::Merge { .. } => {}
-            }
-        }
-    }
 
     // Re-embed every merged summary that actually changed — one lock-free, cancellable batch
     // (issue #651, FR-005), outside `write_lock` per ADR-0543. Only the latest merge into a uuid
@@ -2097,7 +2053,6 @@ pub async fn add_episode_with_opts(
                     existing_uuid,
                     merged_summary,
                     summary_embedding,
-                    new_aliases,
                 } => {
                     // `summary` and `summary_embedding` go in ONE statement (issue #651): the
                     // logged WAL template then names `$summary_embedding`, `log_mutation` strips
@@ -2113,21 +2068,6 @@ pub async fn add_episode_with_opts(
                                 "summary_embedding": emb,
                             }),
                         )?;
-                    }
-                    // Aliases (#959) are unioned against the *stored* set under the write lock,
-                    // not the Phase B read, so concurrent writers and several mentions merging
-                    // into one entity in this chunk accumulate. The final list is logged, never a
-                    // read-modify-write, and in its own statement (HNSW write-order rule).
-                    if !new_aliases.is_empty() {
-                        if let Some((own_name, stored)) =
-                            conn.get_entity_alias_state(&existing_uuid)?
-                        {
-                            let merged =
-                                crate::aliases::union_aliases(&stored, &new_aliases, &own_name);
-                            if merged != stored {
-                                conn.update_entity_aliases(&existing_uuid, &merged)?;
-                            }
-                        }
                     }
                     entity_uuids.push(existing_uuid);
                 }

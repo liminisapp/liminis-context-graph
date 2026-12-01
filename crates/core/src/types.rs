@@ -91,8 +91,9 @@ pub struct EntityRow {
     pub source_descriptions: Vec<String>,
     #[serde(skip)]
     pub summary_embedding: Vec<f32>,
-    /// Alternative names this entity answers to (issue #959, ADR-0959): recorded by a short-name
-    /// merge, by merging entities, or supplied by the host. A NULL column reads as empty.
+    /// Alternative names this entity answers to (issue #959, ADR-0959): recorded by merging
+    /// entities (or a `same_as` correction), or supplied by the host. A short-name merge records
+    /// none. A NULL column reads as empty.
     /// Normalised by [`crate::aliases::union_aliases`]; never contains the entity's own name.
     #[serde(default)]
     pub aliases: Vec<String>,
