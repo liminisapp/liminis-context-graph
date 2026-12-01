@@ -455,6 +455,7 @@ fn ontology_with(mode: OntologyMode, names: &[&str]) -> Ontology {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             })
             .collect(),
         relation_types: vec![],
@@ -973,6 +974,7 @@ fn wal_sidecar_records_sorted_identity_set_and_old_format_still_reads() {
         parent: None,
         identity,
         extract: true,
+        short_name_resolution: false,
     };
     let o = Ontology {
         mode: OntologyMode::Open,

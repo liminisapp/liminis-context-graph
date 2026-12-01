@@ -101,6 +101,7 @@ mod tests {
             parent: parent.map(String::from),
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }
     }
 

@@ -54,6 +54,7 @@ fn ontology(mode: OntologyMode, types: &[(&str, bool, Option<&str>)]) -> Ontolog
             parent: p.map(|s| s.to_string()),
             identity: *id,
             extract: true,
+            short_name_resolution: false,
         })
         .collect();
     lcg_core::ontology::validate_and_clean_parents(&mut entity_types);

@@ -858,6 +858,7 @@ mod tests {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             }],
             ancestor_map: std::collections::HashMap::new(),
             relation_types: vec![
@@ -1146,6 +1147,7 @@ mod tests {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         });
         o.ancestor_map = crate::ontology::compute_ancestor_map(&o.entity_types);
         o.relation_types[0].source_types = vec!["Person".to_string()];

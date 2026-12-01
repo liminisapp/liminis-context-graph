@@ -44,6 +44,7 @@ fn etype(name: &str, identity: bool, extract: bool, parent: Option<&str>) -> Ent
         parent: parent.map(str::to_string),
         identity,
         extract,
+        short_name_resolution: false,
     }
 }
 

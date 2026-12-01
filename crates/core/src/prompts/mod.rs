@@ -619,6 +619,7 @@ mod tests {
                     parent: None,
                     identity: false,
                     extract: true,
+                    short_name_resolution: false,
                 },
                 EntityTypeDef {
                     name: "Source".to_string(),
@@ -626,6 +627,7 @@ mod tests {
                     parent: None,
                     identity: true,
                     extract: flag,
+                    short_name_resolution: false,
                 },
             ],
             relation_types: vec![
@@ -718,6 +720,7 @@ mod tests {
                 parent: None,
                 identity: true,
                 extract: false,
+                short_name_resolution: false,
             }],
             relation_types: vec![RelationTypeDef {
                 name: "DERIVED_FROM".to_string(),
@@ -774,6 +777,7 @@ mod tests {
                     parent: None,
                     identity: false,
                     extract: true,
+                    short_name_resolution: false,
                 })
                 .collect();
         let ancestor_map = crate::ontology::compute_ancestor_map(&entity_types);

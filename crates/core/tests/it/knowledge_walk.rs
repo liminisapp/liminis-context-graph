@@ -396,6 +396,7 @@ fn sample_ontology() -> Arc<Ontology> {
                 parent: None,
                 identity: true,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Employee".into(),
@@ -403,6 +404,7 @@ fn sample_ontology() -> Arc<Ontology> {
                 parent: Some("Person".into()),
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Asserted".into(),
@@ -410,6 +412,7 @@ fn sample_ontology() -> Arc<Ontology> {
                 parent: None,
                 identity: false,
                 extract: false,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![

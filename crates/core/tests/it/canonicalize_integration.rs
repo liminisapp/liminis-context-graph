@@ -46,6 +46,7 @@ fn test_ontology() -> Arc<Ontology> {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         ancestor_map: HashMap::new(),
         relation_types: vec![

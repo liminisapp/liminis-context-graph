@@ -90,6 +90,7 @@ fn strict_person_ontology() -> Ontology {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Organization".to_string(),
@@ -97,6 +98,7 @@ fn strict_person_ontology() -> Ontology {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Paper".to_string(),
@@ -104,6 +106,7 @@ fn strict_person_ontology() -> Ontology {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![],
@@ -162,6 +165,7 @@ fn open_mode_ontology_uses_prefer_sentence() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),

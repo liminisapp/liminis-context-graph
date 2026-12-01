@@ -447,6 +447,7 @@ mod tests {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             }],
             relation_types: vec![],
             ancestor_map: std::collections::HashMap::new(),
@@ -602,6 +603,7 @@ mod tests {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         });
         write_group_sidecar(dir.path(), "group-a", Some(&a)).unwrap();
         write_group_sidecar(dir.path(), "group-b", Some(&b)).unwrap();
@@ -666,6 +668,7 @@ mod tests {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         });
         // group-a's sidecar matches `a`; group-b has no sidecar at all.
         write_group_sidecar(dir.path(), "group-a", Some(&a)).unwrap();
@@ -695,6 +698,7 @@ mod tests {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         });
         let (drifted, summary) =
             compute_group_drift(Some(dir.path()), "group-a", Some(&old), false);

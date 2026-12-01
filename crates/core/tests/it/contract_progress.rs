@@ -189,6 +189,7 @@ fn entity_type(name: &str, parent: Option<&str>) -> EntityTypeDef {
         parent: parent.map(str::to_string),
         identity: false,
         extract: true,
+        short_name_resolution: false,
     }
 }
 
