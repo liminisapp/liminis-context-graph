@@ -292,6 +292,8 @@ fn edge_prompt_with_relation_types_injects_fact_types() {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };

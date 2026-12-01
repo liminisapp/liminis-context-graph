@@ -905,6 +905,8 @@ fn make_relation_ontology() -> Arc<Ontology> {
                 aliases: vec![],
                 keywords: vec![],
                 extract: true,
+                literal_object: true,
+                literal_target: false,
             },
             RelationTypeDef {
                 name: "AFFILIATED_WITH".to_string(),
@@ -916,6 +918,8 @@ fn make_relation_ontology() -> Arc<Ontology> {
                 aliases: vec![],
                 keywords: vec![],
                 extract: true,
+                literal_object: true,
+                literal_target: false,
             },
         ],
         ancestor_map: std::collections::HashMap::new(),
@@ -4174,6 +4178,8 @@ async fn parity_canonicalize_no_deletion_of_arrow_edges() {
             aliases: vec![],
             keywords: vec!["affiliat".to_string()],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: std::collections::HashMap::new(),
     });
@@ -4244,6 +4250,8 @@ async fn parity_canonicalize_relations_shape() {
             aliases: vec![],
             keywords: vec!["relat".to_string()],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: std::collections::HashMap::new(),
     });

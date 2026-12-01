@@ -2270,6 +2270,8 @@ mod tests {
                 symmetric: false,
                 keywords: vec![],
                 extract: true,
+                literal_object: true,
+                literal_target: false,
             }],
             ancestor_map: HashMap::from([
                 ("Person".to_string(), vec!["Person".to_string()]),
@@ -2324,6 +2326,8 @@ mod tests {
                 symmetric: false,
                 keywords: vec![],
                 extract: true,
+                literal_object: true,
+                literal_target: false,
             }],
             ancestor_map: HashMap::from([
                 ("Person".to_string(), vec!["Person".to_string()]),

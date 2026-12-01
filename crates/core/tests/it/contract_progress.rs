@@ -203,6 +203,8 @@ fn relation_type(name: &str, aliases: &[&str], keywords: &[&str]) -> RelationTyp
         aliases: aliases.iter().map(|s| s.to_string()).collect(),
         keywords: keywords.iter().map(|s| s.to_string()).collect(),
         extract: true,
+        literal_object: true,
+        literal_target: false,
     }
 }
 

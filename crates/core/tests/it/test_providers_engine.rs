@@ -200,6 +200,8 @@ async fn strict_ontology_reclassifies_unknown_relation() {
             symmetric: false,
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };

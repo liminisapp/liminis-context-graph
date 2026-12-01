@@ -59,6 +59,8 @@ fn rtype(name: &str, src: &[&str], tgt: &[&str]) -> RelationTypeDef {
         aliases: vec![],
         keywords: vec![],
         extract: true,
+        literal_object: true,
+        literal_target: false,
     }
 }
 

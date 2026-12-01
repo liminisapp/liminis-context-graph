@@ -407,6 +407,8 @@ async fn strict_mode_relation_type_reclassifies_non_matching_edges_to_unclassifi
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -493,6 +495,8 @@ async fn strict_mode_alias_edge_retained_under_canonical_name() {
             aliases: vec!["LAUNCHED_BY".to_string()],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -596,6 +600,8 @@ async fn strict_mode_alias_case_variant_recognized() {
             aliases: vec!["LAUNCHED_BY".to_string()],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -692,6 +698,8 @@ async fn strict_mode_no_aliases_declared_canonical_edge_unchanged() {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -751,6 +759,8 @@ async fn strict_mode_reclassify_count_reflects_n_out_of_vocab_edges() {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -869,6 +879,8 @@ async fn strict_mode_reclassify_count_includes_edges_with_no_original_relation_t
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -972,6 +984,8 @@ async fn strict_mode_reclassify_count_covers_stored_self_loop_not_dropped_edge()
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -1063,6 +1077,8 @@ async fn open_mode_literal_unclassified_relation_type_not_counted_as_reclassifie
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -1731,6 +1747,8 @@ async fn open_mode_relation_type_keeps_llm_derived_edges() {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -1815,6 +1833,8 @@ fn drift_detected_after_relation_type_rename() {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };
@@ -1837,6 +1857,8 @@ fn drift_detected_after_relation_type_rename() {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: true,
+            literal_target: false,
         }],
         ancestor_map: HashMap::new(),
     };

@@ -440,6 +440,8 @@ mod tests {
                     aliases: vec!["LAUNCHED_BY".to_string(), "LAUNCHED_FROM".to_string()],
                     keywords: vec!["launch".to_string()],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
                 crate::ontology::RelationTypeDef {
                     name: "USES".to_string(),
@@ -451,6 +453,8 @@ mod tests {
                     aliases: vec![],
                     keywords: vec![],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
             ],
             ancestor_map: std::collections::HashMap::new(),
@@ -611,6 +615,8 @@ mod tests {
                     aliases: vec![],
                     keywords: vec![],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
                 RelationTypeDef {
                     name: "DERIVED_FROM".to_string(),
@@ -622,6 +628,8 @@ mod tests {
                     aliases: vec!["SOURCED_FROM".to_string()],
                     keywords: vec![],
                     extract: flag,
+                    literal_object: true,
+                    literal_target: false,
                 },
             ],
             ancestor_map: std::collections::HashMap::new(),
@@ -697,6 +705,8 @@ mod tests {
                 aliases: vec![],
                 keywords: vec![],
                 extract: false,
+                literal_object: true,
+                literal_target: false,
             }],
             ancestor_map: std::collections::HashMap::new(),
         };
@@ -725,6 +735,8 @@ mod tests {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: !symmetric,
+            literal_target: false,
         }
     }
 

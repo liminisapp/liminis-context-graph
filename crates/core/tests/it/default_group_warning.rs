@@ -89,6 +89,8 @@ fn fixture() -> Fixture {
                 symmetric: false,
                 keywords: vec![],
                 extract: true,
+                literal_object: true,
+                literal_target: false,
             }],
             ancestor_map: HashMap::new(),
         })),

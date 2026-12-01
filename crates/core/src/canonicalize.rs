@@ -871,6 +871,8 @@ mod tests {
                     aliases: vec!["WROTE".to_string(), "AUTHORED_BY".to_string()],
                     keywords: vec!["author".to_string(), "writ".to_string()],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
                 RelationTypeDef {
                     name: "AFFILIATED_WITH".to_string(),
@@ -882,6 +884,8 @@ mod tests {
                     aliases: vec!["WORKS_FOR".to_string()],
                     keywords: vec!["affiliat".to_string(), "employ".to_string()],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
             ],
         }
@@ -975,6 +979,8 @@ mod tests {
             aliases: vec![],
             keywords: vec![],
             extract: false,
+            literal_object: true,
+            literal_target: false,
         });
         let idx = build_lexical_index(&ontology);
 

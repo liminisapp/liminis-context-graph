@@ -58,6 +58,8 @@ fn rtype(name: &str, extract: bool) -> RelationTypeDef {
         aliases: vec![],
         keywords: vec![],
         extract,
+        literal_object: true,
+        literal_target: false,
     }
 }
 
