@@ -47,6 +47,8 @@ pub struct EntityNode {
     /// One per entry of `episode_uuids`. `<source_file>:<chunk_id>` for chunk writes, free-form for
     /// `knowledge_add_episode`.
     pub source_descriptions: Vec<SourceDescription>,
+    /// Alternative names the entity answers to (issue #959); empty when none.
+    pub aliases: Vec<String>,
     /// Present only with `include_episodes` (#857): de-duplicated source files, not index-aligned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_files: Option<Vec<String>>,

@@ -519,12 +519,18 @@ only ever extracted the full name.
   is unaffected unless it sets the flag itself.
 - **Edges.** Edges that named the short mention are rewritten to the full name. An edge between the
   two mentions (`Sol` → `Sol Amour`) relates one entity to itself and is dropped.
-- **Scope.** Only entities extracted from the same episode are compared. A first name whose full
-  name appears only in another episode, and initials, surname-only mentions and nicknames, are not
-  handled (see entity aliases, part B of community report #952). Existing graphs are not repaired.
+- **Scope.** Only entities extracted from the same episode are compared; initials, surname-only
+  mentions and nicknames are not handled. Existing graphs are not repaired.
+- **Aliases (part B, #959).** Each merge records the short form as an **alias** of the surviving
+  entity, so a later episode that says only `Sol` resolves to the same entity instead of creating a
+  new one. If two entities of the type hold the alias `Sol`, the later mention is ambiguous: nothing
+  merges and `dedup_paths.alias_ambiguous` counts it. See
+  [Entity aliases](ipc-mcp-reference.md#entity-aliases-issue-959) and
+  [ADR-0959](adr/0959-entity-aliases.md).
 
 The flag enters the [ontology hash](#drift-detection) only when set, so an ontology that never
-mentions it keeps its hash, and needs no storage migration. `knowledge_get_ontology` returns it on
+mentions it keeps its hash. (The aliases that a merge records need a storage migration, which ships
+with #959.) `knowledge_get_ontology` returns it on
 each entity type, and `knowledge_process_chunk` reports `dedup_paths.short_name` (merges) and
 `dedup_paths.short_name_ambiguous`. See [ADR-0958](adr/0958-short-name-resolution.md).
 

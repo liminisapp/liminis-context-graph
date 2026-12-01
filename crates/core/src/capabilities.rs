@@ -52,6 +52,7 @@ pub const FEATURES: &[&str] = &[
     "document_max_bytes_env",
     "edge_provenance_descriptions",
     "embedding_profiles",
+    "entity_aliases",
     "entity_provenance",
     "episode_source_fields",
     "exact_source_match",

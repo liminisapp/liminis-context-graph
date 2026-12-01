@@ -44,6 +44,7 @@ mod edge_direction_repair;
 mod edge_endpoint_resolution;
 mod edge_provenance;
 mod embedder_instructions;
+mod entity_aliases;
 mod entity_merge_consolidation;
 mod episode_origin;
 mod episodic_lookup_index;

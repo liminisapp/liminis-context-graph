@@ -244,7 +244,7 @@ during a rebuild and under any `--writable-groups` policy.
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
               "document_max_bytes_env", "edge_provenance_descriptions", "embedding_profiles",
-              "entity_provenance", "episode_source_fields", "exact_source_match",
+              "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
@@ -285,6 +285,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
+| `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; a short-name merge and `knowledge_merge_entities` record the merged-away name; the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance and filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |
@@ -2188,8 +2189,19 @@ you have unstructured text and want the graph populated by extraction; use the a
 you already know exactly which entity or edge you want to write.
 
 **`knowledge_assert_entity`** accepts `name` (required), `entity_uuid` (optional), `kind`
-(optional, see [Entity kinds](#entity-kinds-kind-identity)), `labels`, `summary`, `attributes`, and
-`group_id` (default `liminis`).
+(optional, see [Entity kinds](#entity-kinds-kind-identity)), `labels`, `summary`, `attributes`,
+`aliases` (optional, see below), and `group_id` (default `liminis`).
+
+- **`aliases` (optional, issue #959).** An array of strings: alternative names the entity answers
+  to, such as a person page's `aliases:` frontmatter. A later extraction of an alias, in the same
+  group and of the same kind, resolves to this entity instead of creating a new one
+  ([Entity aliases](#entity-aliases-issue-959)). Omitted, `null` and `[]` change nothing. On an
+  update, aliases are **added** to the entity's existing set — unlike `summary`, `attributes` and
+  `labels` they are never replaced, and there is no call to remove one. Entries are trimmed and
+  whitespace-collapsed, compared case-insensitively, and de-duplicated (the first-seen spelling is
+  kept); blank entries and the entity's own name are ignored. A value that is not an array of
+  strings is a `-32000` validation error. An alias already held by another entity is accepted: the
+  collision shows up at resolution time as `dedup_paths.alias_ambiguous` and nothing merges.
 
 - **Upsert identity is `(group_id, kind, name)`** (kind defaults to `Entity`), unless `entity_uuid` is supplied. `entity_uuid`, when
   given, is a **strict, group-scoped lookup** — the call fails if no entity with that UUID exists
@@ -2237,6 +2249,53 @@ omitted), `attributes`, `relation_type`, `valid_at`, and `group_id` (default `li
 
 See [ADR-0379](adr/0379-direct-assertion-conventions.md) for the full rationale behind these
 upsert and embedding decisions.
+
+### Entity aliases (issue #959)
+
+An entity carries `aliases`: alternative names it answers to. Every entity read that returns an
+entity (`knowledge_get_nodes_by_group`, `knowledge_resolve_entity`, `knowledge_find_entities`,
+`knowledge_list_entities` and the rest) includes `aliases`, an array of strings that is `[]` when
+there are none — including for every entity written before the feature existed. `knowledge_list_entities`
+accepts `aliases` in `fields`. Detect support with the `entity_aliases` feature of
+[`knowledge_capabilities`](#capabilities).
+
+Three things record an alias:
+
+| Source | What is recorded |
+|---|---|
+| A [short-name merge](ontology.md#short-name-resolution-short_name_resolution) (#958) | The merged short form (`Sol`) becomes an alias of the surviving entity (`Sol Amour`). |
+| `knowledge_merge_entities` and a `same_as` correction | The name of each merged-away entity, and every alias it held, become aliases of the survivor. A survivor later merged into another carries them on. A dry run records nothing. |
+| `knowledge_assert_entity` with `aliases` | The host's names, added to the existing set. |
+
+**Resolution.** The exact-match step of entity resolution (in `knowledge_process_chunk`,
+`knowledge_process_document` and `knowledge_add_episode`) also matches aliases:
+
+- A primary-name match always wins, so a name that resolves today resolves identically.
+- Otherwise the name is compared with aliases, case-insensitively after trimming and collapsing
+  whitespace, **within the same group and the same entity kind** as the exact-name step. Exactly one
+  holder: the name resolves to it (`dedup_paths.alias`). Two or more: nothing merges, the entity is
+  inserted, and `dedup_paths.alias_ambiguous` counts it. The embedding, identifier-veto and LLM
+  steps do not run for an alias match: the host or an earlier merge already asserted the identity.
+- A name that was merged away resolves to the live survivor, also counted as `alias`. This follows
+  the tombstone's `merged_into` pointer, so it works for graphs merged before aliases existed and
+  for chains (B into A, then A into C). `Merged` tombstones are never alias targets themselves.
+- For a derived or answer episode, an alias match that lands on an entity with a live primary
+  mention only links the episode to it, as an exact-name match does; no alias is recorded then.
+- Aliases apply to every entity type. `short_name_resolution` controls only whether the short-name
+  merge happens.
+
+Not covered: fuzzy, nickname, initial or surname-only matching; removing or editing an alias
+individually; repairing existing duplicates (merge them with `knowledge_merge_entities`, which now
+also records the aliases). See [ADR-0959](adr/0959-entity-aliases.md).
+
+**Upgrading and downgrading.** This is a storage migration: the first start adds a nullable
+`Entity.aliases` column, with no backfill (NULL reads as `[]`), so a 0.21.x database opens as is and
+a WAL written by 0.21.x replays with empty aliases. A graph with no aliases logs the same WAL
+statements as before. Once any entity has aliases, the WAL and `knowledge_dump_wal` output mention
+the column, and **an older binary cannot rebuild from them** (its schema has no `aliases` column, the
+statement fails to prepare and batched replay drops every row sharing it). Do not roll a workspace
+back past this release after aliases were written without first rebuilding it from a WAL that
+predates them.
 
 ### Entity kinds (`kind` identity)
 
@@ -2918,7 +2977,9 @@ result fields exist for that, both introduced in 0.13.2.
       "llm_unavailable": 0,
       "salvage_vetoed": 0,
       "short_name": 0,
-      "short_name_ambiguous": 0
+      "short_name_ambiguous": 0,
+      "alias": 0,
+      "alias_ambiguous": 0
     }
   }
   ```
@@ -2940,8 +3001,12 @@ result fields exist for that, both introduced in 0.13.2.
   ([ADR-0958](adr/0958-short-name-resolution.md), types with `short_name_resolution: true` only; a
   merged mention increments only this counter, not one of the paths above); `short_name_ambiguous`
   counts short names skipped because two or more distinct longer names qualified, or the name is
-  shared with an entity of another type. Both are `0` for an ontology that does not opt in. The
-  tallies are per chunk; sum them across chunks for a run total.
+  shared with an entity of another type. Both are `0` for an ontology that does not opt in.
+  `alias` counts names resolved through exactly one entity's alias, or through a merged-away name's
+  live survivor ([ADR-0959](adr/0959-entity-aliases.md), `entity_aliases`); the embedding, veto and
+  LLM steps are skipped for these. `alias_ambiguous` counts names that matched the alias of more than
+  one entity of the same kind: nothing merges and the entity is inserted. Both are `0` for a graph
+  with no aliases. The tallies are per chunk; sum them across chunks for a run total.
 
 ### Progress notifications
 

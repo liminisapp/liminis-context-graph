@@ -64,6 +64,13 @@ pub struct DedupPathCounts {
     /// Short-name entities left alone because two or more distinct longer names qualified, or
     /// the short name is shared with an entity of another type (#958). Counted once per entity.
     pub short_name_ambiguous: usize,
+    /// Resolved through exactly one entity's alias (#959): an alias recorded by a short-name
+    /// merge, a merge of entities, or the host — or a name merged away into a live survivor
+    /// (followed through `merged_into`). Skips the embedding, veto and LLM steps.
+    pub alias: usize,
+    /// The incoming name matched the alias of more than one entity of its kind, so nothing was
+    /// merged and the entity was inserted (#959). Counted once per incoming entity.
+    pub alias_ambiguous: usize,
 }
 
 #[derive(Debug)]
@@ -176,11 +183,16 @@ pub struct AddEpisodeResult {
 /// entity's summary into its target, rewrites edge endpoints naming it to the target's name,
 /// drops edges the rewrite collapsed into a self-reference (they related two mentions of one
 /// entity), and removes the short entities.
+///
+/// Returns `(normalized target name, short name)` for every merge: the short form is recorded as
+/// an alias of whatever entity the target ends up as (#959). Keyed by name, not index, because
+/// the indices shift once the short entities are removed.
 fn apply_short_name_resolution(
     extraction: &mut crate::types::ExtractionResult,
     onto: &Ontology,
     counts: &mut DedupPathCounts,
-) {
+) -> Vec<(String, String)> {
+    let mut recorded: Vec<(String, String)> = Vec::new();
     let entities: Vec<(String, String)> = extraction
         .entities
         .iter()
@@ -197,7 +209,7 @@ fn apply_short_name_resolution(
         );
     }
     if plan.merges.is_empty() {
-        return;
+        return recorded;
     }
     counts.short_name += plan.merges.len();
 
@@ -206,6 +218,7 @@ fn apply_short_name_resolution(
         let short_summary = extraction.entities[short_idx].summary.trim().to_string();
         let target_name = extraction.entities[target_idx].name.clone();
         eprintln!("liminis-context-graph: short-name resolution: '{short_name}' → '{target_name}'");
+        recorded.push((normalize_name(&target_name), short_name.clone()));
 
         // Fold the short mention's summary in only when it adds something.
         let target = &mut extraction.entities[target_idx];
@@ -256,6 +269,7 @@ fn apply_short_name_resolution(
         idx += 1;
         keep
     });
+    recorded
 }
 
 /// Whether an ingest needs the origin guards at all: only a `doc_id` (FR-013) or a non-
@@ -479,6 +493,10 @@ enum DedupDecision {
         /// `SET`. `None` means "nothing to write" (summary unchanged, or superseded by a later
         /// merge into the same uuid in this chunk).
         summary_embedding: Option<Vec<f32>>,
+        /// Aliases to record on the surviving entity (#959): short forms merged into it. Phase C
+        /// unions them with the stored set under the write lock. Empty for most merges, and left
+        /// empty when the origin guard makes the match link-only.
+        new_aliases: Vec<String>,
     },
     Insert {
         // Boxed: `EntityRow` grew past clippy::large_enum_variant's threshold once
@@ -562,6 +580,7 @@ async fn merge_into(
         existing_uuid: existing.uuid.clone(),
         merged_summary: entry.1.clone(),
         summary_embedding: None,
+        new_aliases: Vec::new(),
     })
 }
 
@@ -622,6 +641,11 @@ fn resolve_stored_endpoint(
 enum PhaseBResult {
     /// Exact case-insensitive name match found in the persisted graph.
     NameMatch { existing: EntityRow },
+    /// No live primary-name match, but exactly one entity of the kind holds the name as an alias
+    /// — or the name belongs to a `Merged` tombstone, redirected to its live survivor (#959).
+    AliasMatch { existing: EntityRow },
+    /// Several entities of the kind hold the name as an alias: nothing merges (#959).
+    AliasAmbiguous,
     /// No name match; embedding-based candidate (may be None if no similar entity exists).
     /// `vetoed` is the number of above-threshold candidates the identifier-mismatch veto
     /// discarded (issue #650).
@@ -629,6 +653,35 @@ enum PhaseBResult {
         candidate: Option<EntityRow>,
         vetoed: usize,
     },
+}
+
+/// `(kind, alias_key)` → live entities of that kind holding the alias (#959).
+type AliasIndex = std::collections::HashMap<(String, String), Vec<EntityRow>>;
+
+/// Indexes alias-bearing entities by `(kind, alias_key)`, dropping `Merged` tombstones (FR-013)
+/// and counting an entity once per key however its aliases are spelled.
+fn build_alias_index(rows: Vec<EntityRow>) -> AliasIndex {
+    let mut index: AliasIndex = std::collections::HashMap::new();
+    for row in rows {
+        if row.labels.iter().any(|l| l == "Merged") {
+            continue;
+        }
+        let mut keys: Vec<String> = row
+            .aliases
+            .iter()
+            .map(|a| crate::aliases::alias_key(a))
+            .filter(|k| !k.is_empty())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            index
+                .entry((row.kind.clone(), key))
+                .or_default()
+                .push(row.clone());
+        }
+    }
+    index
 }
 
 /// Validates and returns a timestamp string from LLM output.
@@ -670,6 +723,8 @@ async fn resolve_phase_b(
     tokio::task::spawn_blocking(move || {
         let conn = db.connect()?;
         let mut out = Vec::with_capacity(entity_names.len());
+        // Lazily loaded on the first name that misses the primary-name step (#959).
+        let mut alias_index: Option<AliasIndex> = None;
         for (i, name) in entity_names.iter().enumerate() {
             let trimmed = name.trim();
             // Name-first resolution: case-insensitive exact match short-circuits embedding lookup.
@@ -677,8 +732,45 @@ async fn resolve_phase_b(
             // kind only ever matches its own kind, and the default kind only the default kind.
             let kind = entity_kinds[i].as_str();
             if let Some(existing) = conn.get_entity_by_name_ci(trimmed, &group_id, kind)? {
+                // A merged-away name hits its `Merged` tombstone as a primary-name match. Follow
+                // `merged_into` to the live survivor (#959) so the old name stops re-creating
+                // the duplicate. A dead-end chain (dangling, cyclic, cross-group) or a survivor of
+                // another kind keeps the pre-#959 behaviour.
+                if existing.labels.iter().any(|l| l == "Merged") {
+                    if let Some(survivor) = crate::cross_group::follow_merged_into_chain(
+                        &conn,
+                        &group_id,
+                        existing.clone(),
+                    )? {
+                        if survivor.kind == kind {
+                            out.push(PhaseBResult::AliasMatch { existing: survivor });
+                            continue;
+                        }
+                    }
+                }
                 out.push(PhaseBResult::NameMatch { existing });
                 continue;
+            }
+            // Alias step (#959): only when no primary name matched, so a name that resolves
+            // today resolves identically. Matched on the shared `alias_key` normalisation, within
+            // the group and the entity's own kind; tombstones are never targets.
+            let akey = crate::aliases::alias_key(trimmed);
+            if !akey.is_empty() {
+                if alias_index.is_none() {
+                    alias_index = Some(build_alias_index(conn.entities_with_aliases(&group_id)?));
+                }
+                if let Some(holders) = alias_index
+                    .as_ref()
+                    .and_then(|idx| idx.get(&(kind.to_string(), akey)))
+                {
+                    match holders.as_slice() {
+                        [only] => out.push(PhaseBResult::AliasMatch {
+                            existing: only.clone(),
+                        }),
+                        _ => out.push(PhaseBResult::AliasAmbiguous),
+                    }
+                    continue;
+                }
             }
             // Embedding-based resolution fallback.
             let emb = &name_embeddings[i];
@@ -1125,8 +1217,19 @@ pub async fn add_episode_with_opts(
     // Phase B decisions) is built, so the short entity never reaches Phase B and the full-name
     // entity resolves against the graph by the normal steps. Off unless a type opts in.
     let mut dedup_paths = DedupPathCounts::default();
+    // Short forms merged away above, as `(normalized target name, short name)` (#959): recorded
+    // as aliases of the surviving entity once Phase B has decided what it is.
+    let mut short_name_aliases: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     if let Some(onto) = ontology_ref.filter(|o| o.any_short_name_resolution()) {
-        apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths);
+        for (target_key, short) in
+            apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths)
+        {
+            short_name_aliases
+                .entry(target_key)
+                .or_default()
+                .push(short);
+        }
     }
 
     // Load the DB handle here (rather than at Phase B, below) — Phase B's entity-count check
@@ -1552,6 +1655,7 @@ pub async fn add_episode_with_opts(
                 episode_uuids: vec![],
                 source_descriptions: vec![],
                 summary_embedding,
+                aliases: vec![],
             }),
         }
     };
@@ -1568,7 +1672,9 @@ pub async fn add_episode_with_opts(
         let mut uuids: Vec<String> = phase_b_results
             .iter()
             .filter_map(|r| match r {
-                PhaseBResult::NameMatch { existing } => Some(existing.uuid.clone()),
+                PhaseBResult::NameMatch { existing } | PhaseBResult::AliasMatch { existing } => {
+                    Some(existing.uuid.clone())
+                }
                 PhaseBResult::EmbeddingCandidate {
                     candidate: Some(existing),
                     ..
@@ -1590,6 +1696,7 @@ pub async fn add_episode_with_opts(
         existing_uuid: existing.uuid.clone(),
         merged_summary: existing.summary.clone(),
         summary_embedding: None,
+        new_aliases: Vec::new(),
     };
     let mut decisions: Vec<Option<DedupDecision>> = Vec::with_capacity(extraction.entities.len());
     // (entity index, pair) for each candidate that survived the veto and still needs a verdict.
@@ -1626,6 +1733,31 @@ pub async fn add_episode_with_opts(
                     )
                     .await?
                 }
+            }
+            PhaseBResult::AliasMatch { existing } => {
+                // Resolved by an alias (or a merged-away name's survivor): the host or an earlier
+                // merge asserted the identity, so the veto, embedding and LLM steps are skipped
+                // (#959). Otherwise treated exactly like an exact-name match, origin guard included.
+                dedup_paths.alias += 1;
+                if protected.contains(&existing.uuid) {
+                    link_only(existing)
+                } else {
+                    merge_into(
+                        &state,
+                        &cancel,
+                        &mut merge_state,
+                        decisions.len(),
+                        existing,
+                        &extracted.summary,
+                    )
+                    .await?
+                }
+            }
+            PhaseBResult::AliasAmbiguous => {
+                // Two or more entities hold the alias: merging into either would be a guess, and
+                // letting the embedding or LLM step choose between them would defeat the rule.
+                dedup_paths.alias_ambiguous += 1;
+                make_insert_row(i)
             }
             PhaseBResult::EmbeddingCandidate {
                 candidate: Some(existing),
@@ -1735,6 +1867,31 @@ pub async fn add_episode_with_opts(
         .into_iter()
         .map(|d| d.expect("every entity resolved by pass 2"))
         .collect();
+
+    // Record each merged short form as an alias of the entity its target resolved to (#959). An
+    // inserted row carries them; a merge into an existing entity hands them to Phase C, which
+    // unions them with the stored set. A link-only (origin-guarded) match records nothing, like
+    // its summary.
+    if !short_name_aliases.is_empty() {
+        for (i, extracted) in extraction.entities.iter().enumerate() {
+            let Some(shorts) = short_name_aliases.get(&normalize_name(&extracted.name)) else {
+                continue;
+            };
+            match &mut decisions[i] {
+                DedupDecision::Insert { row } => {
+                    row.aliases = crate::aliases::union_aliases(&row.aliases, shorts, &row.name);
+                }
+                DedupDecision::Merge {
+                    existing_uuid,
+                    new_aliases,
+                    ..
+                } if !protected.contains(existing_uuid.as_str()) => {
+                    new_aliases.extend(shorts.iter().cloned());
+                }
+                DedupDecision::Merge { .. } => {}
+            }
+        }
+    }
 
     // Re-embed every merged summary that actually changed — one lock-free, cancellable batch
     // (issue #651, FR-005), outside `write_lock` per ADR-0543. Only the latest merge into a uuid
@@ -1940,6 +2097,7 @@ pub async fn add_episode_with_opts(
                     existing_uuid,
                     merged_summary,
                     summary_embedding,
+                    new_aliases,
                 } => {
                     // `summary` and `summary_embedding` go in ONE statement (issue #651): the
                     // logged WAL template then names `$summary_embedding`, `log_mutation` strips
@@ -1955,6 +2113,21 @@ pub async fn add_episode_with_opts(
                                 "summary_embedding": emb,
                             }),
                         )?;
+                    }
+                    // Aliases (#959) are unioned against the *stored* set under the write lock,
+                    // not the Phase B read, so concurrent writers and several mentions merging
+                    // into one entity in this chunk accumulate. The final list is logged, never a
+                    // read-modify-write, and in its own statement (HNSW write-order rule).
+                    if !new_aliases.is_empty() {
+                        if let Some((own_name, stored)) =
+                            conn.get_entity_alias_state(&existing_uuid)?
+                        {
+                            let merged =
+                                crate::aliases::union_aliases(&stored, &new_aliases, &own_name);
+                            if merged != stored {
+                                conn.update_entity_aliases(&existing_uuid, &merged)?;
+                            }
+                        }
                     }
                     entity_uuids.push(existing_uuid);
                 }

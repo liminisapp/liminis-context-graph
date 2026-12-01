@@ -58,6 +58,8 @@ pub const ENTITY_FIELDS: &[&str] = &[
     "attributes",
     "episode_uuids",
     "source_descriptions",
+    // Alternative names (issue #959, ADR-0959); `[]` when none.
+    "aliases",
 ];
 
 pub const EPISODES_TAG: &str = "episodes";

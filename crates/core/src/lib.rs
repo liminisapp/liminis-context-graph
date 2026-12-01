@@ -1,3 +1,4 @@
+pub mod aliases;
 pub mod anthropic_config;
 pub mod app_state;
 pub mod assert;

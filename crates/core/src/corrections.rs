@@ -632,6 +632,9 @@ fn apply_same_as(
             // Record what this alias became (FR-005), same as merge_entities.
             let new_attrs = pointer::write_merged_into(&alias_entity.attributes, &canonical_uuid);
             conn.update_entity_attributes(&alias_uuid, &new_attrs)?;
+
+            // The merged-away name keeps resolving to the survivor (#959).
+            record_merged_aliases(conn, &canonical_uuid, &[&alias_entity])?;
         }
     }
 
@@ -645,6 +648,30 @@ fn apply_same_as(
         "same_as"
     }
     .to_string())
+}
+
+/// Records each merged-away entity's name, and the aliases it held, as aliases of the survivor
+/// (#959, ADR-0959), so a later extraction of the old name resolves to the survivor and a chain
+/// (B into A, A later into C) stays resolvable. Reads the survivor's stored aliases fresh and
+/// writes the final list in one statement; a no-op when nothing new is added (for instance a
+/// same-named duplicate, whose name equals the survivor's own).
+pub(crate) fn record_merged_aliases(
+    conn: &Conn,
+    survivor_uuid: &str,
+    merged: &[&EntityRow],
+) -> Result<(), Error> {
+    let Some((own_name, stored)) = conn.get_entity_alias_state(survivor_uuid)? else {
+        return Ok(());
+    };
+    let incoming: Vec<&str> = merged
+        .iter()
+        .flat_map(|m| std::iter::once(m.name.as_str()).chain(m.aliases.iter().map(String::as_str)))
+        .collect();
+    let updated = crate::aliases::union_aliases(&stored, &incoming, &own_name);
+    if updated != stored {
+        conn.update_entity_aliases(survivor_uuid, &updated)?;
+    }
+    Ok(())
 }
 
 fn apply_retract(
@@ -1262,6 +1289,8 @@ pub fn merge_entities(conn: &Conn, params: &MergeEntitiesParams, ts: &str) -> Me
     let mut total_foreign_skipped = 0usize;
     let mut plan_aliases: Vec<AliasInfo> = Vec::new();
     let mut earliest_created_at = canonical.created_at.clone();
+    // Entities folded into the canonical, whose names become its aliases (#959).
+    let mut merged_rows: Vec<&EntityRow> = Vec::new();
 
     // Collect and sort aliases for deterministic ordering
     let mut aliases: Vec<EntityRow> = alias_map.into_values().collect();
@@ -1314,12 +1343,20 @@ pub fn merge_entities(conn: &Conn, params: &MergeEntitiesParams, ts: &str) -> Me
                     if !alias.created_at.is_empty() && alias.created_at < earliest_created_at {
                         earliest_created_at = alias.created_at.clone();
                     }
+                    merged_rows.push(alias);
                 }
                 merged_count += 1;
             }
             Err(e) => {
                 errors.push(format!("merge failed for alias {}: {e}", alias.uuid));
             }
+        }
+    }
+
+    // The merged-away names, and any aliases they held, become aliases of the canonical (#959).
+    if !params.dry_run && !merged_rows.is_empty() {
+        if let Err(e) = record_merged_aliases(conn, &canonical_uuid, &merged_rows) {
+            errors.push(format!("failed to record merged aliases on canonical: {e}"));
         }
     }
 

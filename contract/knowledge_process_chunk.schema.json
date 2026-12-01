@@ -43,6 +43,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "alias": {
+          "description": "Names resolved through exactly one entity's alias, or through a merged-away name's\nsurvivor (#959).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "alias_ambiguous": {
+          "description": "Names matching the alias of more than one entity; nothing merged (#959).",
+          "minimum": 0,
+          "type": "integer"
+        },
         "embedding_merge": {
           "minimum": 0,
           "type": "integer"
@@ -92,7 +102,9 @@
         "llm_unavailable",
         "salvage_vetoed",
         "short_name",
-        "short_name_ambiguous"
+        "short_name_ambiguous",
+        "alias",
+        "alias_ambiguous"
       ],
       "type": "object"
     },

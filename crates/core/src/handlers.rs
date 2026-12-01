@@ -6746,6 +6746,7 @@ fn resolve_and_update_entity(
     labels: &[String],
     summary: &str,
     attributes: &str,
+    aliases: &[String],
 ) -> Result<Option<String>, Error> {
     let resolved = if let Some(eu) = entity_uuid {
         let e = assert::resolve_entity_by_uuid(conn, group_id, eu)?;
@@ -6798,6 +6799,19 @@ fn resolve_and_update_entity(
         )));
     }
     conn.update_entity_core(&existing, name, labels, summary, attributes)?;
+    // Host-supplied aliases (#959) are added to the stored set — unlike `summary`/`attributes`/
+    // `labels` they never replace it — read fresh under this lock and logged as the final list,
+    // in a statement of their own. Omitted, null and `[]` leave the entity untouched.
+    if !aliases.is_empty() {
+        let stored = conn
+            .get_entity_alias_state(&existing.uuid)?
+            .map(|(_, a)| a)
+            .unwrap_or_default();
+        let merged = crate::aliases::union_aliases(&stored, aliases, name);
+        if merged != stored {
+            conn.update_entity_aliases(&existing.uuid, &merged)?;
+        }
+    }
     let seq = wal_exec::wal_flush_ungrouped(state, gid_wal, conn.drain_mutations());
     wal_exec::advance_wal_position(conn, gid_wal, seq, state);
     Ok(Some(existing.uuid))
@@ -6847,6 +6861,25 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
         .unwrap_or_else(|| vec!["Entity".to_string()]);
     let summary = p["summary"].as_str().unwrap_or("").to_string();
     let attributes = attributes_param_to_string(&p["attributes"]);
+    // `aliases` (#959): optional array of alternative names; omitted or null means none. Entries
+    // are normalised and de-duplicated downstream by `aliases::union_aliases`, which also drops
+    // blank entries and any equal to the entity's own name.
+    let aliases: Vec<String> = match &p["aliases"] {
+        Value::Null => Vec::new(),
+        Value::Array(arr) => arr
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| Error::Ipc("aliases must be an array of strings".to_string()))
+            })
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(Error::Ipc(
+                "aliases must be an array of strings".to_string(),
+            ))
+        }
+    };
     // `kind` (issue #615, FR-003/FR-012): omitted ⇒ the default kind `Entity` — a write only ever
     // acts on one kind (D2). A supplied kind is validated and, if absent from `labels`, appended
     // by `labels_with_kind` (after `Entity`) on both the create and the update path.
@@ -6874,6 +6907,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
         let labels1 = labels.clone();
         let summary1 = summary.clone();
         let attributes1 = attributes.clone();
+        let aliases1 = aliases.clone();
         let entity_uuid1 = entity_uuid.clone();
         tokio::task::spawn_blocking(move || {
             let conn = db1.connect().map_err(|e| Error::Ipc(format!("db: {e}")))?;
@@ -6889,6 +6923,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                 &labels1,
                 &summary1,
                 &attributes1,
+                &aliases1,
             )
         })
         .await??
@@ -6937,6 +6972,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
             let labels2 = labels.clone();
             let summary2 = summary.clone();
             let attributes2 = attributes.clone();
+            let aliases2 = aliases.clone();
             let (uuid, race_created) = tokio::task::spawn_blocking(move || {
                 let conn = db2.connect().map_err(|e| Error::Ipc(format!("db: {e}")))?;
                 if let Some(uuid) = resolve_and_update_entity(
@@ -6951,6 +6987,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                     &labels2,
                     &summary2,
                     &attributes2,
+                    &aliases2,
                 )? {
                     // Lost the race: a concurrent writer created or altered this entity while
                     // this call's lock was dropped for the embed. Take the update path against
@@ -6958,6 +6995,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                     return Ok::<_, Error>((uuid, false));
                 }
                 let ts = chrono::Utc::now().to_rfc3339();
+                let row_aliases = crate::aliases::union_aliases(&[], &aliases2, &name2);
                 let row = EntityRow {
                     ingested_at: String::new(),
                     uuid: Uuid::new_v4().to_string(),
@@ -6972,6 +7010,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                     episode_uuids: vec![],
                     source_descriptions: vec![],
                     summary_embedding,
+                    aliases: row_aliases,
                 };
                 conn.insert_entity(&row)?;
                 let seq = wal_exec::wal_flush_ungrouped(&state2, &gid2, conn.drain_mutations());

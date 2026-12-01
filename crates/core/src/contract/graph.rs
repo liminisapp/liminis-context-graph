@@ -40,6 +40,10 @@ pub struct GraphEntity {
     /// `source_description` of each mentioning episode, index-aligned with `episode_uuids` when
     /// both are populated; empty otherwise.
     pub source_descriptions: Vec<SourceDescription>,
+    /// Alternative names the entity answers to (issue #959): recorded by a short-name merge, by
+    /// merging entities (the merged-away names) or supplied through `knowledge_assert_entity`.
+    /// Empty when none, including for every entity written before aliases existed.
+    pub aliases: Vec<String>,
 }
 
 /// One entity of a `knowledge_list_entities` page. With the `fields` parameter only the
@@ -81,6 +85,9 @@ pub struct ListedEntity {
     /// `source_description` of each mentioning episode, index-aligned with `episode_uuids`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_descriptions: Option<Vec<SourceDescription>>,
+    /// Alternative names the entity answers to (issue #959); empty when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
 }
 
 /// Stored supersession state of a fact (present only when it has been superseded).
