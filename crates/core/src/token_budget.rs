@@ -126,6 +126,113 @@ pub fn classify_max_tokens_with_ceiling(batch_len: usize, baseline: u32, ceiling
     scaled.max(baseline).min(ceiling)
 }
 
+// ── Short-answer calls on thinking-by-default models (issue #991) ────────────────────────────
+
+/// Minimum first-attempt `max_tokens` for a short-answer call (consolidation, dedup judge,
+/// classification) on a model that thinks by default. Thinking counts toward `max_tokens`, so the
+/// historical 512 cap was routinely spent before any answer text was written (#975).
+pub const SHORT_CALL_MIN_MAX_TOKENS: u32 = 2_048;
+
+/// Env var selecting the `output_config.effort` the short-answer calls send (#991).
+pub const ENV_SHORT_CALL_EFFORT: &str = "LCG_SHORT_CALL_EFFORT";
+
+/// Whether `model` is a Claude 5-family id: one that thinks by default when the request does not
+/// configure `thinking` (Haiku 5.5, Sonnet 5 / 5.5, Opus 5 / 5.5, Fable ...). Everything else —
+/// Claude 4.x and earlier, unknown models, non-Anthropic providers — is `false`.
+///
+/// The id is matched as sent, case-insensitively, and may carry a provider prefix (Bedrock
+/// `us.anthropic.claude-haiku-5-5-...-v1:0`, `anthropic.claude-...`) or suffix (Vertex
+/// `claude-haiku-5-5@20260101`). The Claude major version is read from the segment after the
+/// family name (`claude-<family>-<major>[-<minor>]`), so `claude-haiku-4-5`, the legacy
+/// `claude-3-5-sonnet-...` and date suffixes are never mistaken for major 5. Major 6 and later are
+/// not covered (a follow-up, see ADR-0991).
+pub fn thinks_by_default(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    // Provider prefixes are dot-separated (`us.anthropic.`, `global.anthropic.`) and gateways may
+    // add a path; the Claude id is the piece that starts with `claude-`.
+    let Some(id) = lower
+        .split(['.', '/'])
+        .find(|piece| piece.starts_with("claude-"))
+    else {
+        return false;
+    };
+    // Vertex `@<version>` and Bedrock `:<n>` suffixes are not part of the version segments.
+    let id = id.split(['@', ':']).next().unwrap_or(id);
+    let mut segs = id["claude-".len()..].split('-');
+    let family = segs.next().unwrap_or("");
+    if family.is_empty() || !family.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    segs.next() == Some("5")
+}
+
+/// `LCG_SHORT_CALL_EFFORT`: the effort the short-answer calls send on thinking-by-default models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortCallEffort {
+    /// `output_config: {"effort": "low"}` (the default).
+    Low,
+    Medium,
+    High,
+    /// Send no `output_config` (keep the larger cap only).
+    Default,
+}
+
+impl ShortCallEffort {
+    /// The `output_config.effort` value to send, or `None` for [`ShortCallEffort::Default`].
+    pub fn as_wire(self) -> Option<&'static str> {
+        match self {
+            ShortCallEffort::Low => Some("low"),
+            ShortCallEffort::Medium => Some("medium"),
+            ShortCallEffort::High => Some("high"),
+            ShortCallEffort::Default => None,
+        }
+    }
+}
+
+/// Parses an `LCG_SHORT_CALL_EFFORT` value (pure). `None` (unset) is `Low`; the value is trimmed
+/// and case-insensitive. Anything else — including an empty-but-set value — is `Err(raw)`.
+pub fn parse_short_call_effort(raw: Option<&str>) -> Result<ShortCallEffort, String> {
+    let Some(raw) = raw else {
+        return Ok(ShortCallEffort::Low);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => Ok(ShortCallEffort::Low),
+        "medium" => Ok(ShortCallEffort::Medium),
+        "high" => Ok(ShortCallEffort::High),
+        "default" => Ok(ShortCallEffort::Default),
+        _ => Err(raw.to_string()),
+    }
+}
+
+static SHORT_CALL_EFFORT_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Reads `LCG_SHORT_CALL_EFFORT`. An invalid value logs one warning per process (not per call) and
+/// resolves to `Low`.
+pub fn short_call_effort() -> ShortCallEffort {
+    let raw = std::env::var(ENV_SHORT_CALL_EFFORT).ok();
+    match parse_short_call_effort(raw.as_deref()) {
+        Ok(effort) => effort,
+        Err(bad) => {
+            if !SHORT_CALL_EFFORT_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "liminis-context-graph: {ENV_SHORT_CALL_EFFORT}={bad:?} is not one of \
+                     low|medium|high|default; using low"
+                );
+            }
+            ShortCallEffort::Low
+        }
+    }
+}
+
+/// First-attempt `max_tokens` for a short-answer call on a thinking-by-default model:
+/// `min(max(2048, baseline_cap), ceiling)`. `baseline_cap` is the call's historical cap (512 for
+/// consolidation and the judge) or, for classification, `classify_max_tokens(n, baseline)`, so a
+/// large classification batch keeps its larger computed cap.
+pub fn short_call_first_cap(baseline_cap: u32, ceiling: u32) -> u32 {
+    baseline_cap.max(SHORT_CALL_MIN_MAX_TOKENS).min(ceiling)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +351,81 @@ mod tests {
             classify_max_tokens_with_ceiling(usize::MAX, 1024, 32_768),
             32_768
         );
+    }
+    #[test]
+    fn thinks_by_default_table() {
+        for id in [
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-fable-5-2",
+            "CLAUDE-HAIKU-5-5",
+            "claude-haiku-5-5-20260101",
+            "us.anthropic.claude-haiku-5-5-20260101-v1:0",
+            "global.anthropic.claude-opus-5-5-v1:0",
+            "anthropic.claude-sonnet-5-5",
+            "claude-haiku-5-5@20260101",
+            "claude-opus-5@20260101",
+            "projects/p/locations/l/publishers/anthropic/models/claude-haiku-5-5@20260101",
+        ] {
+            assert!(thinks_by_default(id), "{id} should think by default");
+        }
+        for id in [
+            "claude-haiku-4-5",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-6",
+            "claude-opus-4-8",
+            "claude-opus-4-20250514",
+            "claude-3-5-sonnet-20241022",
+            "claude-3-opus-20240229",
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "claude-haiku-4-5@20251001",
+            "claude-haiku-6-1",
+            "claude-sonnet-50",
+            "claude-haiku-",
+            "claude-5-5",
+            "claude-instant-1.2",
+            "some-other-model",
+            "gpt-5-5",
+            "gemma-5-5",
+            "my-claude-haiku-5-5",
+            "test-model",
+            "",
+        ] {
+            assert!(!thinks_by_default(id), "{id:?} should not think by default");
+        }
+    }
+
+    #[test]
+    fn parse_short_call_effort_values() {
+        use ShortCallEffort::*;
+        assert_eq!(parse_short_call_effort(None), Ok(Low));
+        assert_eq!(parse_short_call_effort(Some("low")), Ok(Low));
+        assert_eq!(parse_short_call_effort(Some("MEDIUM")), Ok(Medium));
+        assert_eq!(parse_short_call_effort(Some(" high ")), Ok(High));
+        assert_eq!(parse_short_call_effort(Some("default")), Ok(Default));
+        assert_eq!(parse_short_call_effort(Some("turbo")), Err("turbo".into()));
+        assert_eq!(parse_short_call_effort(Some("")), Err(String::new()));
+    }
+
+    #[test]
+    fn short_call_effort_wire_values() {
+        assert_eq!(ShortCallEffort::Low.as_wire(), Some("low"));
+        assert_eq!(ShortCallEffort::Medium.as_wire(), Some("medium"));
+        assert_eq!(ShortCallEffort::High.as_wire(), Some("high"));
+        assert_eq!(ShortCallEffort::Default.as_wire(), None);
+    }
+
+    #[test]
+    fn short_call_first_cap_raises_to_min_and_clamps_to_ceiling() {
+        assert_eq!(short_call_first_cap(512, 32_768), 2_048);
+        assert_eq!(short_call_first_cap(1_024, 32_768), 2_048);
+        // A large classification batch keeps its larger computed cap.
+        assert_eq!(short_call_first_cap(5_000, 32_768), 5_000);
+        // The ceiling always wins, even below the 2048 minimum.
+        assert_eq!(short_call_first_cap(512, 1_000), 1_000);
+        assert_eq!(short_call_first_cap(5_000, 4_096), 4_096);
     }
 }
