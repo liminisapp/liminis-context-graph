@@ -751,7 +751,7 @@ pub fn registry() -> Vec<ToolSpec> {
             description: "List relationship edges (facts), optionally scoped to specific \
                            group IDs. Each edge's `episode_uuids` lists episodes that mention \
                            its source or target entity (either-endpoint co-occurrence), not \
-                           evidence for that specific relationship. Provenance is `episodes` \
+                           evidence for that specific relationship. The episodes that produced an edge are `episodes` \
                            (the episodes that produced the edge) with `episode_source_descriptions` \
                            index-aligned beside it; both are omitted for an edge with no \
                            producing episode. The response returns the \
@@ -777,7 +777,7 @@ pub fn registry() -> Vec<ToolSpec> {
             description: "Get the immediate graph neighborhood (connected edges and nodes) \
                            of an entity. Each returned edge's `episode_uuids` lists episodes \
                            that mention its source or target entity (either-endpoint \
-                           co-occurrence), not evidence for that specific relationship. Provenance is `episodes` \
+                           co-occurrence), not evidence for that specific relationship. The episodes that produced an edge are `episodes` \
                            (the episodes that produced the edge) with `episode_source_descriptions` \
                            index-aligned beside it; both are omitted for an edge with no \
                            producing episode. Does \
