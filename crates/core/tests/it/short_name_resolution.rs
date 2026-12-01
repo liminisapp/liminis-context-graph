@@ -225,7 +225,7 @@ async fn run(
     (r, db, dir)
 }
 
-fn sol_amour_and_sol() -> (Vec<ExtractedEntity>, Vec<ExtractedEdge>) {
+fn dana_whitfield_and_dana() -> (Vec<ExtractedEntity>, Vec<ExtractedEdge>) {
     (
         vec![
             ent("Dana Whitfield", "Person", "Dana Whitfield is a sculptor"),
@@ -245,7 +245,7 @@ fn sol_amour_and_sol() -> (Vec<ExtractedEntity>, Vec<ExtractedEdge>) {
 
 #[tokio::test]
 async fn first_name_mention_merges_into_the_full_name_entity() {
-    let (ents, edges) = sol_amour_and_sol();
+    let (ents, edges) = dana_whitfield_and_dana();
     let (r, db, _d) = run(Some(ontology(OntologyMode::Open, true, false)), ents, edges).await;
 
     assert_eq!(r.dedup_paths.short_name, 1);
@@ -327,7 +327,7 @@ async fn prefix_chain_merges_the_middle_and_flags_the_shortest() {
 #[tokio::test]
 async fn unchanged_without_the_flag_or_on_another_type() {
     // Flag unset everywhere.
-    let (ents, edges) = sol_amour_and_sol();
+    let (ents, edges) = dana_whitfield_and_dana();
     let (r, db, _d) = run(
         Some(ontology(OntologyMode::Open, false, false)),
         ents,
@@ -339,7 +339,7 @@ async fn unchanged_without_the_flag_or_on_another_type() {
     assert_eq!(names(&db), vec!["Dana", "Dana Whitfield", "Mira Okafor"]);
 
     // No ontology at all.
-    let (ents, edges) = sol_amour_and_sol();
+    let (ents, edges) = dana_whitfield_and_dana();
     let (r, db, _d) = run(None, ents, edges).await;
     assert_eq!(r.dedup_paths.short_name, 0);
     assert_eq!(names(&db), vec!["Dana", "Dana Whitfield", "Mira Okafor"]);
@@ -392,7 +392,7 @@ async fn open_mode_raw_type_labels_are_normalized_before_the_flag_lookup() {
 
 #[tokio::test]
 async fn works_in_strict_mode() {
-    let (ents, edges) = sol_amour_and_sol();
+    let (ents, edges) = dana_whitfield_and_dana();
     let (r, db, _d) = run(
         Some(ontology(OntologyMode::Strict, true, false)),
         ents,
@@ -483,7 +483,7 @@ async fn merged_full_name_entity_still_resolves_against_the_graph() {
 
 #[tokio::test]
 async fn counters_appear_in_the_serialized_dedup_paths() {
-    let (ents, edges) = sol_amour_and_sol();
+    let (ents, edges) = dana_whitfield_and_dana();
     let (r, _db, _d) = run(Some(ontology(OntologyMode::Open, true, false)), ents, edges).await;
     let v = serde_json::to_value(&r.dedup_paths).unwrap();
     assert_eq!(v["short_name"], 1);
