@@ -1,6 +1,7 @@
-//! Entity aliases (#959, ADR-0959; part B of #952): aliases are stored on entities, recorded by a
-//! short-name merge, by `knowledge_merge_entities` and by the host (`knowledge_assert_entity`),
-//! and matched by the exact-match step of entity resolution. Deterministic: canned extractor
+//! Entity aliases (#959, ADR-0959; part B of #952): aliases are stored on entities, recorded by
+//! `knowledge_merge_entities` and `same_as` corrections and by the host (`knowledge_assert_entity`)
+//! — never by a short-name merge (#972) — and matched by the exact-match step of entity
+//! resolution. Deterministic: canned extractor
 //! output, orthogonal-or-zero name embeddings, no live model.
 
 use std::collections::{BTreeMap, HashMap};
@@ -207,10 +208,11 @@ fn replayed(source: &std::path::Path) -> (Db, TempDir) {
 
 // ── Recording and resolution ─────────────────────────────────────────────────
 
-/// AC1 / SC-001: "Sol Amour" and "Sol" in episode 1, "Sol" alone in episode 2 → one Person
-/// carrying the alias "Sol".
+/// #972: a short-name merge records no alias. "Sol Amour" and "Sol" in episode 1 give one Person
+/// with no aliases; a later bare "Sol" does not resolve through an alias and inserts its own
+/// entity (document-scoped resolution is #971).
 #[tokio::test]
-async fn short_name_merge_records_alias_and_later_episode_resolves() {
+async fn short_name_merge_records_no_alias() {
     let (state, db, _d) = make_state(
         None,
         Some(person_ontology()),
@@ -222,28 +224,22 @@ async fn short_name_merge_records_alias_and_later_episode_resolves() {
     let r1 = ingest(&state, "ep-1").await;
     assert_eq!(r1.dedup_paths.short_name, 1);
     assert_eq!(live(&db), vec!["Sol Amour"]);
-    assert_eq!(aliases_of(&db, "Sol Amour"), vec!["Sol"]);
+    assert!(aliases_of(&db, "Sol Amour").is_empty());
 
     let r2 = ingest(&state, "ep-2").await;
-    assert_eq!(r2.dedup_paths.alias, 1);
+    assert_eq!(r2.dedup_paths.alias, 0);
     assert_eq!(r2.dedup_paths.alias_ambiguous, 0);
     assert_eq!(r2.dedup_paths.exact_name, 0);
-    assert_eq!(live(&db), vec!["Sol Amour"], "no second Person");
-    assert_eq!(aliases_of(&db, "Sol Amour"), vec!["Sol"]);
+    assert_eq!(live(&db), vec!["Sol", "Sol Amour"], "a separate Person");
+    assert!(aliases_of(&db, "Sol Amour").is_empty());
+    assert!(aliases_of(&db, "Sol").is_empty());
 }
 
 /// AC1 / SC-002: a second Person holding the same alias makes episode 2 ambiguous; nothing merges.
 #[tokio::test]
 async fn ambiguous_alias_merges_nothing() {
-    let (state, db, _d) = make_state(
-        None,
-        Some(person_ontology()),
-        vec![
-            vec![("Sol Amour", "Person"), ("Sol", "Person")],
-            vec![("Sol", "Person")],
-        ],
-    );
-    ingest(&state, "ep-1").await;
+    let (state, db, _d) = make_state(None, None, vec![vec![("Sol", "Person")]]);
+    assert_entity(&state, "Sol Amour", json!(["Sol"])).await;
     assert_entity(&state, "Sol Brandt", json!(["Sol"])).await;
 
     let r2 = ingest(&state, "ep-2").await;
@@ -446,7 +442,8 @@ async fn dry_run_merge_records_no_alias() {
 
 // ── Replay, rebuild and dump (FR-003, FR-004, SC-006) ────────────────────────
 
-/// Aliases from all three sources, with merges and assertions interleaved, are reproduced by a
+/// Aliases from the host and from merges (a short-name merge records none), with merges and
+/// assertions interleaved, are reproduced by a
 /// rebuild from the WAL and by a rebuild from a dumped (compacted) WAL.
 #[tokio::test]
 async fn aliases_survive_wal_replay_and_dump() {
@@ -460,20 +457,20 @@ async fn aliases_survive_wal_replay_and_dump() {
             vec![("Sol", "Person")],
         ],
     );
-    ingest(&state, "ep-1").await; // short-name alias on an inserted row
+    ingest(&state, "ep-1").await; // short-name merge: records no alias
     assert_entity(&state, "Host Person", json!(["HP", "H. Person"])).await; // host, create
     assert_entity(&state, "Host Person", json!(["Hosty"])).await; // host, update (additive)
     ingest(&state, "ep-2").await;
     assert_entity(&state, "Old Name", json!(["Legacy"])).await;
     merge(&state, "Mira Okafor", &["Old Name"]).await; // merged-away name + its alias
-    ingest(&state, "ep-3").await; // alias match: no change
+    ingest(&state, "ep-3").await; // no alias to match: a plain insert
     let expected = snapshot(&db);
     assert_eq!(
         expected["Mira Okafor"].0,
-        vec!["Mira", "Old Name", "Legacy"],
+        vec!["Old Name", "Legacy"],
         "{expected:?}"
     );
-    assert_eq!(expected["Sol Amour"].0, vec!["Sol"]);
+    assert!(expected["Sol Amour"].0.is_empty(), "{expected:?}");
     assert_eq!(expected["Host Person"].0, vec!["HP", "H. Person", "Hosty"]);
 
     let (db2, _d2) = replayed(wal.path());
