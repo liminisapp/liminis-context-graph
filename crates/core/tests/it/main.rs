@@ -53,6 +53,7 @@ mod extraction_quality;
 mod extractor_transport;
 mod fts_lbug020_migration;
 mod group_purge;
+mod group_statement_collapse;
 mod handlers_wal_admin;
 mod handlers_wal_dump;
 mod health_check_busy;
