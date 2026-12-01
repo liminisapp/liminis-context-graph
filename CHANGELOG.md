@@ -9,6 +9,89 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.22.0-rc.1] - 2026-12-01
+
+**Release candidate** for 0.22.0, published as a GitHub pre-release for testing against real workspaces. It is a minor release because of a storage migration (#959). lbug stays 0.21.2 and `PROTOCOL_VERSION` stays 1.
+
+### Upgrading
+
+- **Minor release: this adds a storage migration (#959, [ADR-0959](docs/adr/0959-entity-aliases.md)).** The first start adds a nullable `Entity.aliases` column with the existing probe-then-`ALTER` step. There is no backfill and no operator action: a 0.21.x database opens as it is, every entity reads `aliases: []`, and a WAL written by 0.21.x replays unchanged. lbug stays 0.21.2 and `PROTOCOL_VERSION` stays 1. A graph that never gets an alias writes the same WAL statements as before.
+- **Rolling back after aliases exist is unsupported.** A WAL or a `knowledge_dump_wal` that records an alias names the new column, so an older binary cannot rebuild from it: the statement fails to prepare and batched replay drops every row that shares it. Rebuilding from a WAL that predates the aliases is safe. Raw-socket clients are not affected: nothing is removed or retyped.
+
+- **`symmetric: true` relations no longer accept literal self-loops by default (#950).** A symmetric relation such as `COLLABORATES_WITH` now defaults to the new `literal_object: false`, so a self-loop the model puts on it is re-pointed at the entity its fact names, stored on the ontology's `literal_target` relation, or kept and flagged `suspected_misattachment`. Set `literal_object: true` on the relation to keep the old behaviour. Ontology content hashes are unchanged, there is no storage migration, and existing graphs are not repaired (re-extract to pick up the change).
+
+### Added
+
+- **Literal-object self-loops that name another entity are re-pointed or flagged (#950, [ADR-0950](docs/adr/0950-literal-object-repoint-and-flag.md)).** Under an ontology, when an edge would be stored as a `literal_object` self-loop, ingest matches its fact against the other entities of the same chunk. Exactly one match re-points the edge at that entity (stored as an ordinary edge with `attributes.repointed_from_literal = true`, after the usual direction/signature check); several matches keep the self-loop with `suspected_misattachment = true`; no match behaves as before. The ontology-mode extraction prompt now limits the same-entity form to literal values (number, amount, date, duration, status, role or title) and tells the model not to extract value-free descriptions. The free-form prompt is unchanged.
+- **`literal_object` and `literal_target` relation fields (#950).** `literal_object` (default `true`, `false` for `symmetric: true`) says whether a relation may hold a literal self-loop; `literal_target: true` (at most one extractable relation, otherwise the ontology fails to load naming both) names the relation that receives genuine value facts from relations that refuse them, keeping the model's choice in `attributes.original_relation_type`. lcg adds no built-in relation; declare `HAS_ATTRIBUTE` with `literal_target: true` in your own ontology.
+- **Feature string `literal_object_repoint` (#950).** Advertised by `knowledge_status` / `capabilities`.
+
+- **Group statements no longer become pairwise person cliques under an ontology (#957, [ADR-0957](docs/adr/0957-group-statement-collapse.md)).** A sentence such as "A, B, C and D discussed X" was extracted as every pairwise person-to-person edge with one fact text (6 edges for four people, 45 for ten; 26 of 51 edges on one sample meeting note). The ontology-mode edge prompt now asks for one edge per participant to the topic (or the meeting) and no pairwise edges unless the text states a relationship between two specific people. Because models still emit some, ingest also detects each *group clique* (at least three edges sharing one relation and normalised fact text whose endpoints cover every pair of three or more participants): when every participant also has an edge from the same episode to an entity outside the group, the clique's edges are not stored; otherwise they are stored with `attributes.group_statement = true`. Other edges, including two-person pairs with the same fact and explicit pairwise statements, are unaffected. The free-form prompt is unchanged. Patch release; no storage migration, and existing graphs are not repaired.
+- **Feature string `group_statement_collapse` (#957).** Advertised by `knowledge_status` / `capabilities`.
+
+- **Short-name resolution within an episode (#958, [ADR-0958](docs/adr/0958-short-name-resolution.md)).** An ontology entity type can set `short_name_resolution: true` (default `false`, not inherited through `parent`). When an episode names someone in full and again by first name, the first-name entity is merged into the one same-type entity whose name it is a whole-token prefix of (`Sol` into `Sol Amour` or `Sol A.`; `So` and `Sol Alvarez` never match `Sol A.`). Edges and summary facts attached to the short name move to the full-name entity, which then resolves against the graph by the usual steps. Two or more candidates (`Sol Amour` and `Sol Brandt`) merge nothing. Only entities of the same episode are compared; cross-episode mentions are out of scope. Ships as a patch: opt-in, ontology hashes are unchanged for ontologies that don't set the field, no storage migration, existing graphs are not repaired.
+- **Feature string `short_name_resolution` (#958).** Advertised by `knowledge_status` / `capabilities`.
+
+- **Entity aliases (#959, [ADR-0959](docs/adr/0959-entity-aliases.md); part B of #952).** An entity now carries `aliases`, the alternative names it answers to. Three things record them: a short-name merge (#958) records the merged short form on the surviving entity, `knowledge_merge_entities` and `same_as` corrections record the merged-away name and any aliases it held on the survivor, and `knowledge_assert_entity` accepts an optional `aliases` array (added to the existing set, never replacing it). The exact-match step of entity resolution also matches aliases, case-insensitively, within the same group and entity kind. Exactly one holder: the name resolves to it. Several holders: nothing merges and the case is counted as `alias_ambiguous`. A primary-name match keeps precedence.
+- **A merged-away name resolves to its survivor.** Extracting the name of an entity that was merged into another now resolves to the live survivor instead of landing on the merged tombstone and re-creating the duplicate. This also applies to merges made before this release, and follows chains (B into A, A into C).
+- **Feature string `entity_aliases` (#959).** Advertised by `knowledge_capabilities`.
+
+- **`episode_source_descriptions` on edges, and `episodes` on two edge reads (#960).** `knowledge_list_relationships` and `knowledge_get_entity_neighbors` now return, on every edge that has a producing episode, `episodes` (the episodes that produced the edge, #705) and `episode_source_descriptions`, index-aligned with it. An episode that no longer exists, or has no description, gives `""`. Both keys are omitted for a direct assertion or a legacy row with no producing episode. Only the producing episodes are looked up. Additive patch: `episode_uuids` and `source_descriptions` keep their values and meaning (episodes mentioning either endpoint, not provenance).
+- **Feature string `edge_provenance_descriptions` (#960).** Advertised by `knowledge_capabilities`.
+
+- **Cost estimate for `claude-haiku-5-5` (#961).** `estimated_cost_usd` is now a number for Haiku 5.5 (rates for prompts up to 100K tokens; cache read and write tokens priced at their own rates).
+- **Opt-in `LCG_EXTRACTION_STABLE_EDGE_TOOL=on` (default `off`) (#961).** Makes the Anthropic edge-extraction tool byte-identical across calls (plain-string `source_name`/`target_name`, entity names in the user message, endpoint salvage unchanged) and marks edge calls with `cache_control`, so consecutive edge calls can hit the prompt cache. Off by default until a live run passes the endpoint-quality gate in ADR-0961.
+
+### Changed
+
+- **Prompt caching now applies to every Anthropic model, not just Sonnet (#961, [ADR-0961](docs/adr/0961-prompt-caching-all-models-stable-edge-tool.md)).** The stable system prompt of entity-extraction, edge-extraction, dedup-judge, summary and classify calls carries `cache_control` for any model, so Haiku runs now report cache reads on repeated entity-extraction prefixes. Edge-extraction calls are the exception while the edge tool carries its per-batch `enum` (the changing tool would invalidate the prefix every call, so a marker would only add the cache-write premium), so they carry no `cache_control` by default. `LCG_ANTHROPIC_PROMPT_CACHING=off` still sends no `cache_control`. The obsolete `anthropic-beta: prompt-caching-2024-07-31` header is no longer sent in either mode. No storage or protocol change.
+
+### Response schemas
+
+- **`knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached` (#950).** Two additive integer fields beside `edges_literal_object` (always present). Not BREAKING for raw-socket clients: nothing is removed or retyped, and `edges_literal_object` keeps its meaning (every edge stored with `literal_object`, including flagged ones).
+- **`knowledge_get_ontology` relation entries carry `literal_object` and `literal_target` (#950).** Two additive booleans per relation (effective `literal_object`). Not BREAKING; the Liminis app composer can read them.
+
+- **`knowledge_process_chunk` reports `edges_group_collapsed` and `edges_group_flagged` (#957).** Two additive integer fields beside `edges_literal_object` (always present, `0` with no ontology). Not BREAKING for raw-socket clients such as the Liminis app composer (`graphiti_service.py`): nothing is removed or retyped, and a collapsed edge is simply absent from `edges_extracted`.
+
+- **`knowledge_process_chunk` `dedup_paths` gains `short_name` and `short_name_ambiguous` (#958).** Two additive integer fields (always present, `0` without the flag). Not BREAKING for raw-socket clients: nothing is removed or retyped.
+- **`knowledge_get_ontology` entity types carry `short_name_resolution` (#958).** One additive boolean per entity type. Not BREAKING; the Liminis app composer can read it.
+
+- **Entity reads gain `aliases` (#959).** An additive array of strings (`[]` when none) on every entity result: `knowledge_get_nodes_by_group`, `knowledge_resolve_entity`, `knowledge_find_entities`, `knowledge_list_entities` (also selectable in `fields`) and `knowledge_get_entity_neighbors`. Not BREAKING: nothing is removed or retyped.
+- **`knowledge_process_chunk` `dedup_paths` gains `alias` and `alias_ambiguous` (#959).** Two additive integer fields, always present, `0` for a graph with no aliases. Not BREAKING for raw-socket clients.
+- **`knowledge_assert_entity` accepts `aliases` (#959).** An optional array of strings, declared in the params schema and the MCP tool.
+
+- **Edges in `knowledge_list_relationships` and `knowledge_get_entity_neighbors` carry `episodes` and `episode_source_descriptions` (#960).** Two optional array fields on the shared edge schema (`GraphEdge`), regenerated into `contract/`. Not BREAKING for raw-socket clients such as the Liminis app (`graphiti_service.py`): nothing is removed or retyped, and a client that ignores unknown keys is unaffected.
+
+### Documentation
+
+- `docs/ontology.md` documents the narrowed literal rule, both fields and the `HAS_ATTRIBUTE` pattern; `docs/ipc-mcp-reference.md` lists the new counters and feature string; `docs/graph-integrity-evaluation.md` documents the new `value_facts.self_loop_naming_entity` metric.
+
+- `docs/ontology.md` documents the group-statement rule and the collapse and flag behaviour; `docs/ipc-mcp-reference.md` lists the counters and feature string; `docs/graph-integrity-evaluation.md` documents `value_facts.clique_edges` and the `meetings-v1` fixture.
+
+- `docs/ontology.md` documents the field and its matching and ambiguity rules; `docs/ipc-mcp-reference.md` lists the counters, the ontology field and the feature string.
+
+- `docs/ipc-mcp-reference.md` documents entity aliases (recording, resolution, upgrade and downgrade), the `aliases` input and read field, the counters and the feature string; `docs/ontology.md`, `docs/integrator-guide.md` and `docs/operations.md` cover the short-name link, the host workflow and the migration.
+
+- `docs/ipc-mcp-reference.md` opens a new "Edge fields: provenance vs endpoint mentions" section with a table mapping `episodes` / `episode_source_descriptions` to provenance and `episode_uuids` / `source_descriptions` to endpoint mentions. The `episodes` and `episode_uuids` schema descriptions and the two MCP tool descriptions say the same.
+
+### Internal
+
+- **Integration tests of `lcg-core` and `lcg-service` are consolidated into one test binary per crate (#945).** `crates/<crate>/tests/it/` replaces ~137 per-file test binaries, cutting the CI `cargo test --release --no-run` link step and the `release-build` artifact size. Env-mutating, once-per-process and tooling-named tests stay standalone. Run one former file with `cargo test --release -p lcg-core --test it -- <module>::`. No change to the wire protocol, `contract/` or any test's assertions.
+
+- `lcg-eval graph-integrity` gains `value_facts.self_loop_naming_entity` (self-loops whose fact names another graph entity). Reports from before this change read it as `0/0`.
+
+- `lcg-eval graph-integrity` gains `value_facts.clique_edges` (edges in a pairwise group clique). Reports from before this change read it as `0/0`.
+
+### Known issues
+
+- **Windows (#719):** unchanged. lbug's CHECKPOINT can silently corrupt some STRING and INT8/UINT8
+  data. The upstream fix shipped in lbug 0.23.0. lcg's upgrade to it (#930) is waiting on an lbug
+  release that builds on Windows: lbug 0.23.1 doesn't include the fix. `knowledge_rebuild_from_wal`
+  restores a graph.
+- **#778** stays open, as in 0.21.1.
+- **The stable edge tool is off by default (#961).** `LCG_EXTRACTION_STABLE_EDGE_TOOL=on` makes edge
+  extraction calls cacheable. It stays opt-in until a live run shows that endpoint resolution holds up.
+
 ## [0.21.1] - 2026-11-30
 
 ### Upgrading
