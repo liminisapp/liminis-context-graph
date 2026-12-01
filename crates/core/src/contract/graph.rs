@@ -164,16 +164,25 @@ pub struct GraphEdge {
     pub attributes: String,
     /// The canonical relation type, or `null` for an unclassified edge.
     pub relation_type: Nullable<String>,
-    /// Episodes mentioning either endpoint entity (deduplicated). NOT evidence for this
-    /// relationship: use `episodes` or `belief.producing_episode_uuids` for provenance. Populated
+    /// Episodes mentioning either endpoint entity (deduplicated): endpoint mentions, NOT
+    /// provenance. Use `episodes` (with `episode_source_descriptions`) or
+    /// `belief.producing_episode_uuids` for provenance. Populated
     /// only by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`; empty
     /// otherwise.
     pub episode_uuids: Vec<String>,
     /// `source_description` of each episode in `episode_uuids`; empty when that is.
     pub source_descriptions: Vec<SourceDescription>,
-    /// The producing episode(s); omitted when empty, and not read by every method.
+    /// The producing episode(s): provenance. Omitted when empty, and not read by every method;
+    /// `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return it, with
+    /// `episode_source_descriptions` index-aligned beside it. Unlike `episode_uuids`, these are
+    /// the episodes that produced this edge, not the ones that mention its endpoints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episodes: Option<Vec<String>>,
+    /// `source_description` of each episode in `episodes`, index-aligned with it (an episode that
+    /// no longer exists, or has no description, gives `""`). Omitted whenever `episodes` is.
+    /// Returned by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_source_descriptions: Option<Vec<String>>,
     /// `assertion` or `cross_group` for a fact with no producing episode; omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warrant: Option<String>,
