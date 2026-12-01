@@ -285,7 +285,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
-| `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; a short-name merge and `knowledge_merge_entities` record the merged-away name; the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
+| `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; `knowledge_merge_entities` and `same_as` corrections record the merged-away name (a short-name merge records no alias); the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance and filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |
@@ -2259,13 +2259,18 @@ there are none — including for every entity written before the feature existed
 accepts `aliases` in `fields`. Detect support with the `entity_aliases` feature of
 [`knowledge_capabilities`](#capabilities).
 
-Three things record an alias:
+Two deliberate sources record an alias:
 
 | Source | What is recorded |
 |---|---|
-| A [short-name merge](ontology.md#short-name-resolution-short_name_resolution) (#958) | The merged short form (`Sol`) becomes an alias of the surviving entity (`Sol Amour`). |
 | `knowledge_merge_entities` and a `same_as` correction | The name of each merged-away entity, and every alias it held, become aliases of the survivor. A survivor later merged into another carries them on. A dry run records nothing. |
 | `knowledge_assert_entity` with `aliases` | The host's names, added to the existing set. |
+
+A [short-name merge](ontology.md#short-name-resolution-short_name_resolution) (#958) records **no**
+alias (#972). Aliases match group-wide and persist after the episode that justified them, and a
+first name is a weak identifier: one merge of `Sol` into `Sol Amour` would otherwise make every later
+bare `Sol`, in any document, resolve to `Sol Amour`. A later episode naming only `Sol` is a new
+entity; pass `aliases` to `knowledge_assert_entity` to resolve it deliberately.
 
 **Resolution.** The exact-match step of entity resolution (in `knowledge_process_chunk`,
 `knowledge_process_document` and `knowledge_add_episode`) also matches aliases:

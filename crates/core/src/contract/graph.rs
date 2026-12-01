@@ -40,8 +40,9 @@ pub struct GraphEntity {
     /// `source_description` of each mentioning episode, index-aligned with `episode_uuids` when
     /// both are populated; empty otherwise.
     pub source_descriptions: Vec<SourceDescription>,
-    /// Alternative names the entity answers to (issue #959): recorded by a short-name merge, by
-    /// merging entities (the merged-away names) or supplied through `knowledge_assert_entity`.
+    /// Alternative names the entity answers to (issue #959): recorded by
+    /// merging entities or a `same_as` correction (the merged-away names) or supplied through
+    /// `knowledge_assert_entity`. A short-name merge records none.
     /// Empty when none, including for every entity written before aliases existed.
     pub aliases: Vec<String>,
 }

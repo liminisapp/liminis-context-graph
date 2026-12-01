@@ -1,8 +1,9 @@
-# ADR-0959: Entity Aliases — Stored on the Entity, Recorded Three Ways, Matched in the Exact-Match Step
+# ADR-0959: Entity Aliases — Stored on the Entity, Recorded Only Deliberately, Matched in the Exact-Match Step
 
 **Status**: Accepted
 **Date**: 2026-12-01
 **Issue**: #959 (part B of community report #952; part A is [ADR-0958](0958-short-name-resolution.md))
+**Amended by**: #972 — a short-name merge no longer records an alias (see "Recording" and "Consequences")
 
 ## Context
 
@@ -53,12 +54,19 @@ functions, so a stored alias and a lookup key cannot disagree.
 
 ### Recording
 
-1. **Short-name merge.** `apply_short_name_resolution` now returns `(normalized target name, short
-   name)` pairs (keyed by name, because indices shift when the short entities are removed). After
-   Phase B decides what the target resolved to, an `Insert` row carries the aliases and a `Merge`
-   carries `new_aliases`, which Phase C unions with the stored set. Several mentions merging into one
-   existing entity in a chunk accumulate. A link-only (origin-guarded, `protected`) match records
-   nothing, like its summary.
+Aliases come only from deliberate sources: merges and corrections, and the host.
+
+1. **A short-name merge records nothing (amended by #972).** The first design recorded each merged
+   short form as an alias of the surviving entity. That was dropped before 0.22.0 was final.
+   Aliases match **group-wide**, by exact match, and **persist**, so one within-episode merge of
+   "Dana" into "Dana Whitfield" would make every later bare "Dana", in any document, resolve to
+   Dana Whitfield. A first name is a weak identifier: the `alias_ambiguous` guard only fires when
+   two entities carry the same alias, and a second Dana almost never gets one. The alias would also
+   outlive the evidence, staying after the episode that justified it is edited or removed. That is
+   cross-document resolution, which nobody asked for and which is riskier than the within-episode
+   merge. The merge itself (edges re-pointed, summary folded, `dedup_paths.short_name`) is
+   unchanged; `apply_short_name_resolution` just returns nothing. Document-scoped short-name
+   resolution is a separate design (#971).
 2. **`knowledge_merge_entities` and `same_as`.** `corrections::record_merged_aliases` adds each
    merged-away entity's name and its own aliases to the survivor, so a chain (B into A, A into C)
    stays resolvable. The spec names only `knowledge_merge_entities`; `same_as` tombstones the same
@@ -119,8 +127,12 @@ registry count (60) and scope buckets are unchanged.
 
 ## Consequences
 
-- A person named in full once and by first name afterwards resolves to one entity across episodes;
-  merged-away names stop re-creating the duplicate; hosts can seed aliases.
+- Merged-away names stop re-creating the duplicate; hosts can seed aliases. A person named in full
+  in one episode and by first name only in a later one is **not** resolved by an alias: the bare
+  first name is a new entity, as before #959. A host that wants cross-document resolution passes
+  `aliases` to `knowledge_assert_entity`; document-scoped resolution is #971.
+- Graphs and WALs from `v0.22.0-rc.1` may already hold aliases recorded by short-name merges. They
+  are not cleaned up and still replay.
 - Aliasless graphs behave, and log, exactly as before; the new counters are `0`.
 - Minor release with a storage migration. Downgrade is unsupported once an alias exists.
 - Out of scope: fuzzy, nickname, initial or surname-only matching; removing or editing an alias;

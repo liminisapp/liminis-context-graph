@@ -174,7 +174,7 @@
       "description": "One entity (`Entity` node) as the graph reads serialize it. Embeddings are never included.",
       "properties": {
         "aliases": {
-          "description": "Alternative names the entity answers to (issue #959): recorded by a short-name merge, by\nmerging entities (the merged-away names) or supplied through `knowledge_assert_entity`.\nEmpty when none, including for every entity written before aliases existed.",
+          "description": "Alternative names the entity answers to (issue #959): recorded by\nmerging entities or a `same_as` correction (the merged-away names) or supplied through\n`knowledge_assert_entity`. A short-name merge records none.\nEmpty when none, including for every entity written before aliases existed.",
           "items": {
             "type": "string"
           },

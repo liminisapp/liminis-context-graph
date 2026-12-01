@@ -5,7 +5,7 @@
 
 ### Added
 
-- **Entity aliases (#959, [ADR-0959](docs/adr/0959-entity-aliases.md); part B of #952).** An entity now carries `aliases`, the alternative names it answers to. Three things record them: a short-name merge (#958) records the merged short form on the surviving entity, `knowledge_merge_entities` and `same_as` corrections record the merged-away name and any aliases it held on the survivor, and `knowledge_assert_entity` accepts an optional `aliases` array (added to the existing set, never replacing it). The exact-match step of entity resolution also matches aliases, case-insensitively, within the same group and entity kind. Exactly one holder: the name resolves to it. Several holders: nothing merges and the case is counted as `alias_ambiguous`. A primary-name match keeps precedence.
+- **Entity aliases (#959, [ADR-0959](docs/adr/0959-entity-aliases.md); part B of #952).** An entity now carries `aliases`, the alternative names it answers to. Two things record them: `knowledge_merge_entities` and `same_as` corrections record the merged-away name and any aliases it held on the survivor, and `knowledge_assert_entity` accepts an optional `aliases` array (added to the existing set, never replacing it). A short-name merge (#958) records no alias: aliases match group-wide and persist, and a first name is too weak an identifier for that (#972). The exact-match step of entity resolution also matches aliases, case-insensitively, within the same group and entity kind. Exactly one holder: the name resolves to it. Several holders: nothing merges and the case is counted as `alias_ambiguous`. A primary-name match keeps precedence.
 - **A merged-away name resolves to its survivor.** Extracting the name of an entity that was merged into another now resolves to the live survivor instead of landing on the merged tombstone and re-creating the duplicate. This also applies to merges made before this release, and follows chains (B into A, A into C).
 - **Feature string `entity_aliases` (#959).** Advertised by `knowledge_capabilities`.
 
@@ -17,4 +17,4 @@
 
 ### Documentation
 
-- `docs/ipc-mcp-reference.md` documents entity aliases (recording, resolution, upgrade and downgrade), the `aliases` input and read field, the counters and the feature string; `docs/ontology.md`, `docs/integrator-guide.md` and `docs/operations.md` cover the short-name link, the host workflow and the migration.
+- `docs/ipc-mcp-reference.md` documents entity aliases (recording, resolution, upgrade and downgrade), the `aliases` input and read field, the counters and the feature string; `docs/ontology.md`, `docs/integrator-guide.md` and `docs/operations.md` cover the host workflow and the migration.
