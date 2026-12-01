@@ -2701,6 +2701,31 @@ impl<'db> Conn<'db> {
         Ok(out)
     }
 
+    /// `source_description` of the given episode UUIDs, in batched lookups of at most 200 UUIDs
+    /// (issue #960). A UUID absent from the result no longer exists (hard-deleted); a NULL
+    /// description comes back as `""`. Deliberately applies no live-episode filter: a superseded
+    /// episode that is still stored keeps its description.
+    pub fn get_episode_source_descriptions(
+        &self,
+        uuids: &[String],
+    ) -> Result<HashMap<String, String>, Error> {
+        let mut out = HashMap::new();
+        for chunk in uuids.chunks(200) {
+            let rows = self.query_params(
+                "MATCH (ep:Episodic) WHERE ep.uuid IN $uuids \
+                 RETURN ep.uuid, ep.source_description",
+                serde_json::json!({ "uuids": chunk }),
+            )?;
+            for r in rows {
+                out.insert(
+                    value_as_string(&r[0]),
+                    value_as_optional_string(&r[1]).unwrap_or_default(),
+                );
+            }
+        }
+        Ok(out)
+    }
+
     // ── Episode origin (issue #752, ADR-0752) ─────────────────────────────────
 
     /// Origin, document and supersession state of the given episodes (one batched, uuid-keyed
