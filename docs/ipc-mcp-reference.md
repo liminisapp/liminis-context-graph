@@ -1601,6 +1601,13 @@ document are serialized.
 | `superseded_episode_uuids`, `retired_episode_uuids` | Superseded with `revision`, retired with `chunk_removed`. |
 | `mode_transition_superseded_episode_uuids`, `stale_superseded_episode_uuids` | Chunk-mode episodes of the document replaced on transition; overlap left by an interrupted earlier commit, repaired now. |
 | `nodes_extracted`, `edges_extracted`, `duration_seconds` | Totals. |
+| `edges_dropped_unresolvable`, `edges_dropped_self_loop`, `edges_reclassified_unclassified`, `edges_swapped`, `edges_signature_mismatch`, `edges_literal_object`, `edges_literal_repointed`, `edges_literal_misattached`, `edges_group_collapsed`, `edges_group_flagged`, `edges_suspected_misattachment`, `entities_reclassified_unclassified`, `entities_dropped_malformed`, `entities_dropped_source_id`, `edges_dropped_malformed` | The per-extraction counters `knowledge_process_chunk` reports, with the same names and meanings, each **summed over the units this call extracted** (#976). Always present: `0` when nothing was extracted, including a `status: unchanged` resubmission. Unchanged chunks are not extracted and contribute nothing. |
+| `dedup_paths` | Object with the same keys as `knowledge_process_chunk`'s `dedup_paths` (`exact_name`, `embedding_merge`, `short_name`, `alias`, …), each summed over the extracted units. Every key is always present. |
+
+The non-counter fields of the chunk result (`dropped_edges`, `warning`, `joined`,
+`left_alone_episode_uuids`) are not surfaced on the document result, and `chunks[]` carries no
+per-chunk counters. A counter added to the chunk result's `dedup_paths` later is summed here
+automatically.
 
 Disconnecting cancels the call before its commit step
 (see [Connections, concurrency and timeouts](#connections-concurrency-and-timeouts-issue-861)).

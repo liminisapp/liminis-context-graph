@@ -1102,7 +1102,11 @@ pub fn registry() -> Vec<ToolSpec> {
                            `byte_start`/`byte_end` span in the submitted content. The result \
                            lists each chunk's `classification` (added / changed / unchanged), \
                            the `removed` chunks, `extraction_calls`, and the episodes created, \
-                           superseded and retired. `origin` (issue #752) applies to every \
+                           superseded and retired. It also carries the per-extraction \
+                           counters `knowledge_process_chunk` reports (`edges_literal_repointed`, \
+                           `edges_group_collapsed`, `dedup_paths`, …) with the same names and \
+                           shapes, each summed over the units this call extracted and `0` when \
+                           nothing was (issue #976). `origin` (issue #752) applies to every \
                            episode; a different origin for a known `doc_id` is refused with \
                            `origin_conflict:`. `attributes` (issue #528) are recorded on the \
                            revision and on every episode the call extracts. Identical content \
