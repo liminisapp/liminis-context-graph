@@ -77,11 +77,11 @@ fn ontology(mode: OntologyMode, person_flag: bool, org_flag: bool) -> Ontology {
 /// Orthogonal vectors for every name used, so nothing dedup-merges unless it should.
 fn vectors() -> HashMap<String, Vec<f32>> {
     let names = [
-        "Sol Amour",
-        "Sol Brandt",
-        "Sol",
-        "Sol A.",
-        "Sol A. Smith",
+        "Dana Whitfield",
+        "Dana Brandt",
+        "Dana",
+        "Dana W.",
+        "Dana W. Smith",
         "Mira Okafor",
         "Acme",
         "Acme Corp",
@@ -155,7 +155,7 @@ async fn ingest(state: &Arc<AppState>, ep: &str) -> AddEpisodeResult {
     episode::add_episode(
         Arc::clone(state),
         ep,
-        "Sol Amour met Mira Okafor. Later Sol waved.",
+        "Dana Whitfield met Mira Okafor. Later Dana waved.",
         "test",
         "test source",
         "2026-01-01T00:00:00Z",
@@ -228,13 +228,17 @@ async fn run(
 fn sol_amour_and_sol() -> (Vec<ExtractedEntity>, Vec<ExtractedEdge>) {
     (
         vec![
-            ent("Sol Amour", "Person", "Sol Amour is a sculptor"),
+            ent("Dana Whitfield", "Person", "Dana Whitfield is a sculptor"),
             ent("Mira Okafor", "Person", "Mira Okafor is a curator"),
-            ent("Sol", "Person", "Sol likes tea"),
+            ent("Dana", "Person", "Dana likes tea"),
         ],
         vec![
-            edge("Sol Amour", "Mira Okafor", "Sol Amour met Mira Okafor"),
-            edge("Sol", "Mira Okafor", "Sol waved at Mira Okafor"),
+            edge(
+                "Dana Whitfield",
+                "Mira Okafor",
+                "Dana Whitfield met Mira Okafor",
+            ),
+            edge("Dana", "Mira Okafor", "Dana waved at Mira Okafor"),
         ],
     )
 }
@@ -246,64 +250,68 @@ async fn first_name_mention_merges_into_the_full_name_entity() {
 
     assert_eq!(r.dedup_paths.short_name, 1);
     assert_eq!(r.dedup_paths.short_name_ambiguous, 0);
-    assert_eq!(names(&db), vec!["Mira Okafor", "Sol Amour"]);
-    // Every edge points at the one Sol Amour entity.
+    assert_eq!(names(&db), vec!["Dana Whitfield", "Mira Okafor"]);
+    // Every edge points at the one Dana Whitfield entity.
     assert_eq!(
         stored_edges(&db),
         vec![
-            ("Sol Amour".to_string(), "Mira Okafor".to_string()),
-            ("Sol Amour".to_string(), "Mira Okafor".to_string()),
+            ("Dana Whitfield".to_string(), "Mira Okafor".to_string()),
+            ("Dana Whitfield".to_string(), "Mira Okafor".to_string()),
         ]
     );
     // The short mention's facts are folded into the full-name summary.
-    let sol = entities(&db)
+    let dana = entities(&db)
         .into_iter()
-        .find(|(n, _)| n == "Sol Amour")
+        .find(|(n, _)| n == "Dana Whitfield")
         .unwrap();
-    assert!(sol.1.contains("sculptor"), "{}", sol.1);
-    assert!(sol.1.contains("likes tea"), "{}", sol.1);
+    assert!(dana.1.contains("sculptor"), "{}", dana.1);
+    assert!(dana.1.contains("likes tea"), "{}", dana.1);
 }
 
 #[tokio::test]
 async fn trailing_punctuation_belongs_to_the_token() {
     let ents = vec![
-        ent("Sol A.", "Person", "Sol A. is a sculptor"),
-        ent("Sol", "Person", ""),
+        ent("Dana W.", "Person", "Dana W. is a sculptor"),
+        ent("Dana", "Person", ""),
         ent("Mira Okafor", "Person", ""),
     ];
-    let edges = vec![edge("Sol", "Mira Okafor", "Sol waved")];
+    let edges = vec![edge("Dana", "Mira Okafor", "Dana waved")];
     let (r, db, _d) = run(Some(ontology(OntologyMode::Open, true, false)), ents, edges).await;
     assert_eq!(r.dedup_paths.short_name, 1);
-    assert_eq!(names(&db), vec!["Mira Okafor", "Sol A."]);
+    assert_eq!(names(&db), vec!["Dana W.", "Mira Okafor"]);
     assert_eq!(
         stored_edges(&db),
-        vec![("Sol A.".to_string(), "Mira Okafor".to_string())]
+        vec![("Dana W.".to_string(), "Mira Okafor".to_string())]
     );
 }
 
 #[tokio::test]
 async fn two_candidates_leave_everything_alone_and_count_ambiguous() {
     let ents = vec![
-        ent("Sol Amour", "Person", ""),
-        ent("Sol Brandt", "Person", ""),
-        ent("Sol", "Person", ""),
+        ent("Dana Whitfield", "Person", ""),
+        ent("Dana Brandt", "Person", ""),
+        ent("Dana", "Person", ""),
     ];
     let edges = vec![
-        edge("Sol Amour", "Sol Brandt", "Sol Amour knows Sol Brandt"),
-        edge("Sol", "Sol Brandt", "Sol waved"),
+        edge(
+            "Dana Whitfield",
+            "Dana Brandt",
+            "Dana Whitfield knows Dana Brandt",
+        ),
+        edge("Dana", "Dana Brandt", "Dana waved"),
     ];
     let (r, db, _d) = run(Some(ontology(OntologyMode::Open, true, false)), ents, edges).await;
     assert_eq!(r.dedup_paths.short_name, 0);
     assert_eq!(r.dedup_paths.short_name_ambiguous, 1);
-    assert_eq!(names(&db), vec!["Sol", "Sol Amour", "Sol Brandt"]);
+    assert_eq!(names(&db), vec!["Dana", "Dana Brandt", "Dana Whitfield"]);
 }
 
 #[tokio::test]
 async fn prefix_chain_merges_the_middle_and_flags_the_shortest() {
     let ents = vec![
-        ent("Sol", "Person", ""),
-        ent("Sol A.", "Person", ""),
-        ent("Sol A. Smith", "Person", ""),
+        ent("Dana", "Person", ""),
+        ent("Dana W.", "Person", ""),
+        ent("Dana W. Smith", "Person", ""),
     ];
     let (r, db, _d) = run(
         Some(ontology(OntologyMode::Open, true, false)),
@@ -313,7 +321,7 @@ async fn prefix_chain_merges_the_middle_and_flags_the_shortest() {
     .await;
     assert_eq!(r.dedup_paths.short_name, 1);
     assert_eq!(r.dedup_paths.short_name_ambiguous, 1);
-    assert_eq!(names(&db), vec!["Sol", "Sol A. Smith"]);
+    assert_eq!(names(&db), vec!["Dana", "Dana W. Smith"]);
 }
 
 #[tokio::test]
@@ -328,13 +336,13 @@ async fn unchanged_without_the_flag_or_on_another_type() {
     .await;
     assert_eq!(r.dedup_paths.short_name, 0);
     assert_eq!(r.dedup_paths.short_name_ambiguous, 0);
-    assert_eq!(names(&db), vec!["Mira Okafor", "Sol", "Sol Amour"]);
+    assert_eq!(names(&db), vec!["Dana", "Dana Whitfield", "Mira Okafor"]);
 
     // No ontology at all.
     let (ents, edges) = sol_amour_and_sol();
     let (r, db, _d) = run(None, ents, edges).await;
     assert_eq!(r.dedup_paths.short_name, 0);
-    assert_eq!(names(&db), vec!["Mira Okafor", "Sol", "Sol Amour"]);
+    assert_eq!(names(&db), vec!["Dana", "Dana Whitfield", "Mira Okafor"]);
 
     // Flag on Person only: Organization "Acme" / "Acme Corp" are not merged.
     let ents = vec![
@@ -368,7 +376,10 @@ async fn unchanged_without_the_flag_or_on_another_type() {
 
 #[tokio::test]
 async fn open_mode_raw_type_labels_are_normalized_before_the_flag_lookup() {
-    let ents = vec![ent("Sol Amour", "person", ""), ent("Sol", "PERSON", "")];
+    let ents = vec![
+        ent("Dana Whitfield", "person", ""),
+        ent("Dana", "PERSON", ""),
+    ];
     let (r, db, _d) = run(
         Some(ontology(OntologyMode::Open, true, false)),
         ents,
@@ -376,7 +387,7 @@ async fn open_mode_raw_type_labels_are_normalized_before_the_flag_lookup() {
     )
     .await;
     assert_eq!(r.dedup_paths.short_name, 1);
-    assert_eq!(names(&db), vec!["Sol Amour"]);
+    assert_eq!(names(&db), vec!["Dana Whitfield"]);
 }
 
 #[tokio::test]
@@ -389,15 +400,15 @@ async fn works_in_strict_mode() {
     )
     .await;
     assert_eq!(r.dedup_paths.short_name, 1);
-    assert_eq!(names(&db), vec!["Mira Okafor", "Sol Amour"]);
+    assert_eq!(names(&db), vec!["Dana Whitfield", "Mira Okafor"]);
 }
 
 #[tokio::test]
 async fn name_shared_with_another_type_is_not_attributable_so_nothing_merges() {
     let ents = vec![
-        ent("Sol Amour", "Person", ""),
-        ent("Sol", "Person", ""),
-        ent("Sol", "Organization", ""),
+        ent("Dana Whitfield", "Person", ""),
+        ent("Dana", "Person", ""),
+        ent("Dana", "Organization", ""),
     ];
     let (r, db, _d) = run(
         Some(ontology(OntologyMode::Open, true, false)),
@@ -413,19 +424,23 @@ async fn name_shared_with_another_type_is_not_attributable_so_nothing_merges() {
 #[tokio::test]
 async fn edge_between_two_mentions_of_one_entity_is_dropped() {
     let ents = vec![
-        ent("Sol Amour", "Person", ""),
-        ent("Sol", "Person", ""),
+        ent("Dana Whitfield", "Person", ""),
+        ent("Dana", "Person", ""),
         ent("Mira Okafor", "Person", ""),
     ];
     let edges = vec![
-        edge("Sol", "Sol Amour", "Sol is Sol Amour"),
-        edge("Sol Amour", "Mira Okafor", "Sol Amour met Mira Okafor"),
+        edge("Dana", "Dana Whitfield", "Dana is Dana Whitfield"),
+        edge(
+            "Dana Whitfield",
+            "Mira Okafor",
+            "Dana Whitfield met Mira Okafor",
+        ),
     ];
     let (r, db, _d) = run(Some(ontology(OntologyMode::Open, true, false)), ents, edges).await;
     assert_eq!(r.dedup_paths.short_name, 1);
     assert_eq!(
         stored_edges(&db),
-        vec![("Sol Amour".to_string(), "Mira Okafor".to_string())]
+        vec![("Dana Whitfield".to_string(), "Mira Okafor".to_string())]
     );
 }
 
@@ -433,16 +448,20 @@ async fn edge_between_two_mentions_of_one_entity_is_dropped() {
 async fn merged_full_name_entity_still_resolves_against_the_graph() {
     let (db, _d) = make_db();
     let first = ExtractionResult {
-        entities: vec![ent("Sol Amour", "Person", "Sol Amour is a sculptor")],
+        entities: vec![ent(
+            "Dana Whitfield",
+            "Person",
+            "Dana Whitfield is a sculptor",
+        )],
         edges: vec![],
     };
     let second = ExtractionResult {
         entities: vec![
-            ent("Sol Amour", "Person", "Sol Amour returned"),
-            ent("Sol", "Person", "Sol waved"),
+            ent("Dana Whitfield", "Person", "Dana Whitfield returned"),
+            ent("Dana", "Person", "Dana waved"),
             ent("Mira Okafor", "Person", ""),
         ],
-        edges: vec![edge("Sol", "Mira Okafor", "Sol waved at Mira Okafor")],
+        edges: vec![edge("Dana", "Mira Okafor", "Dana waved at Mira Okafor")],
     };
     let state = make_state(
         Arc::clone(&db),
@@ -455,10 +474,10 @@ async fn merged_full_name_entity_still_resolves_against_the_graph() {
     assert_eq!(r2.dedup_paths.short_name, 1);
     // The full-name entity took the normal exact-name path against the graph.
     assert_eq!(r2.dedup_paths.exact_name, 1);
-    assert_eq!(names(&db), vec!["Mira Okafor", "Sol Amour"]);
+    assert_eq!(names(&db), vec!["Dana Whitfield", "Mira Okafor"]);
     assert_eq!(
         stored_edges(&db),
-        vec![("Sol Amour".to_string(), "Mira Okafor".to_string())]
+        vec![("Dana Whitfield".to_string(), "Mira Okafor".to_string())]
     );
 }
 

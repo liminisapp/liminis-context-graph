@@ -465,7 +465,7 @@ fn migrate_adds_entity_aliases_column_on_existing_db() {
     let conn = db.connect().unwrap();
     conn.run_cypher("CREATE NODE TABLE Entity (uuid STRING PRIMARY KEY, name STRING)")
         .unwrap();
-    conn.run_cypher("CREATE (:Entity {uuid:'e1', name:'Sol Amour'})")
+    conn.run_cypher("CREATE (:Entity {uuid:'e1', name:'Dana Whitfield'})")
         .unwrap();
     let probe = "MATCH (n:Entity) RETURN n.aliases LIMIT 0";
     assert!(
@@ -479,8 +479,8 @@ fn migrate_adds_entity_aliases_column_on_existing_db() {
     let rows = conn
         .cypher_query("MATCH (n:Entity {uuid:'e1'}) RETURN n.aliases IS NULL, n.name")
         .unwrap();
-    assert_eq!(rows[0], vec!["True", "Sol Amour"]);
-    conn.run_cypher("MATCH (n:Entity {uuid:'e1'}) SET n.aliases = ['Sol']")
+    assert_eq!(rows[0], vec!["True", "Dana Whitfield"]);
+    conn.run_cypher("MATCH (n:Entity {uuid:'e1'}) SET n.aliases = ['Dana']")
         .expect("the new column is writable");
 
     schema::migrate(&conn, 4);
@@ -488,7 +488,7 @@ fn migrate_adds_entity_aliases_column_on_existing_db() {
         .cypher_query("MATCH (n:Entity {uuid:'e1'}) RETURN n.aliases")
         .unwrap();
     assert_eq!(
-        rows[0][0], "[Sol]",
+        rows[0][0], "[Dana]",
         "a second migrate must not disturb values"
     );
 }

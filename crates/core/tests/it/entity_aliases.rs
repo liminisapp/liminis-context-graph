@@ -208,8 +208,8 @@ fn replayed(source: &std::path::Path) -> (Db, TempDir) {
 
 // ── Recording and resolution ─────────────────────────────────────────────────
 
-/// #972: a short-name merge records no alias. "Sol Amour" and "Sol" in episode 1 give one Person
-/// with no aliases; a later bare "Sol" does not resolve through an alias and inserts its own
+/// #972: a short-name merge records no alias. "Dana Whitfield" and "Dana" in episode 1 give one Person
+/// with no aliases; a later bare "Dana" does not resolve through an alias and inserts its own
 /// entity (document-scoped resolution is #971).
 #[tokio::test]
 async fn short_name_merge_records_no_alias() {
@@ -217,39 +217,43 @@ async fn short_name_merge_records_no_alias() {
         None,
         Some(person_ontology()),
         vec![
-            vec![("Sol Amour", "Person"), ("Sol", "Person")],
-            vec![("Sol", "Person")],
+            vec![("Dana Whitfield", "Person"), ("Dana", "Person")],
+            vec![("Dana", "Person")],
         ],
     );
     let r1 = ingest(&state, "ep-1").await;
     assert_eq!(r1.dedup_paths.short_name, 1);
-    assert_eq!(live(&db), vec!["Sol Amour"]);
-    assert!(aliases_of(&db, "Sol Amour").is_empty());
+    assert_eq!(live(&db), vec!["Dana Whitfield"]);
+    assert!(aliases_of(&db, "Dana Whitfield").is_empty());
 
     let r2 = ingest(&state, "ep-2").await;
     assert_eq!(r2.dedup_paths.alias, 0);
     assert_eq!(r2.dedup_paths.alias_ambiguous, 0);
     assert_eq!(r2.dedup_paths.exact_name, 0);
-    assert_eq!(live(&db), vec!["Sol", "Sol Amour"], "a separate Person");
-    assert!(aliases_of(&db, "Sol Amour").is_empty());
-    assert!(aliases_of(&db, "Sol").is_empty());
+    assert_eq!(
+        live(&db),
+        vec!["Dana", "Dana Whitfield"],
+        "a separate Person"
+    );
+    assert!(aliases_of(&db, "Dana Whitfield").is_empty());
+    assert!(aliases_of(&db, "Dana").is_empty());
 }
 
 /// AC1 / SC-002: a second Person holding the same alias makes episode 2 ambiguous; nothing merges.
 #[tokio::test]
 async fn ambiguous_alias_merges_nothing() {
-    let (state, db, _d) = make_state(None, None, vec![vec![("Sol", "Person")]]);
-    assert_entity(&state, "Sol Amour", json!(["Sol"])).await;
-    assert_entity(&state, "Sol Brandt", json!(["Sol"])).await;
+    let (state, db, _d) = make_state(None, None, vec![vec![("Dana", "Person")]]);
+    assert_entity(&state, "Dana Whitfield", json!(["Dana"])).await;
+    assert_entity(&state, "Dana Brandt", json!(["Dana"])).await;
 
     let r2 = ingest(&state, "ep-2").await;
     assert_eq!(r2.dedup_paths.alias, 0);
     assert_eq!(r2.dedup_paths.alias_ambiguous, 1);
-    assert_eq!(live(&db), vec!["Sol", "Sol Amour", "Sol Brandt"]);
-    // The new "Sol" is a plain insert: it holds no aliases, and nothing else changed.
-    assert_eq!(aliases_of(&db, "Sol Amour"), vec!["Sol"]);
-    assert_eq!(aliases_of(&db, "Sol Brandt"), vec!["Sol"]);
-    assert!(aliases_of(&db, "Sol").is_empty());
+    assert_eq!(live(&db), vec!["Dana", "Dana Brandt", "Dana Whitfield"]);
+    // The new "Dana" is a plain insert: it holds no aliases, and nothing else changed.
+    assert_eq!(aliases_of(&db, "Dana Whitfield"), vec!["Dana"]);
+    assert_eq!(aliases_of(&db, "Dana Brandt"), vec!["Dana"]);
+    assert!(aliases_of(&db, "Dana").is_empty());
 }
 
 /// US1 AC3: case and whitespace do not matter.
@@ -258,14 +262,14 @@ async fn alias_match_is_case_and_whitespace_insensitive() {
     let (state, db, _d) = make_state(
         None,
         None,
-        vec![vec![("SOL", "Person")], vec![("  sol  ", "Person")]],
+        vec![vec![("DANA", "Person")], vec![("  dana  ", "Person")]],
     );
-    assert_entity(&state, "Sol Amour", json!(["Sol"])).await;
+    assert_entity(&state, "Dana Whitfield", json!(["Dana"])).await;
     let r1 = ingest(&state, "ep-1").await;
     let r2 = ingest(&state, "ep-2").await;
     assert_eq!(r1.dedup_paths.alias, 1);
     assert_eq!(r2.dedup_paths.alias, 1);
-    assert_eq!(live(&db), vec!["Sol Amour"]);
+    assert_eq!(live(&db), vec!["Dana Whitfield"]);
 }
 
 /// US2 / AC2 / SC-003: host-asserted aliases resolve later extractions, on any type.
@@ -274,14 +278,17 @@ async fn host_asserted_aliases_resolve_extractions() {
     let (state, db, _d) = make_state(
         None,
         None,
-        vec![vec![("Sol", "Person")], vec![("S. Amour", "Person")]],
+        vec![vec![("Dana", "Person")], vec![("D. Whitfield", "Person")]],
     );
-    assert_entity(&state, "Sol Amour", json!(["Sol", "S. Amour"])).await;
-    assert_eq!(aliases_of(&db, "Sol Amour"), vec!["Sol", "S. Amour"]);
+    assert_entity(&state, "Dana Whitfield", json!(["Dana", "D. Whitfield"])).await;
+    assert_eq!(
+        aliases_of(&db, "Dana Whitfield"),
+        vec!["Dana", "D. Whitfield"]
+    );
     let r1 = ingest(&state, "ep-1").await;
     let r2 = ingest(&state, "ep-2").await;
     assert_eq!(r1.dedup_paths.alias + r2.dedup_paths.alias, 2);
-    assert_eq!(live(&db), vec!["Sol Amour"]);
+    assert_eq!(live(&db), vec!["Dana Whitfield"]);
 }
 
 /// US2 AC2/AC3: no `aliases` leaves behaviour unchanged; a re-assert adds to the set; `null`,
@@ -297,24 +304,30 @@ async fn assert_aliases_are_additive_and_normalised() {
     .await;
     assert!(aliases_of(&db, "Plain").is_empty());
 
-    assert_entity(&state, "Sol Amour", json!(["Sol"])).await;
+    assert_entity(&state, "Dana Whitfield", json!(["Dana"])).await;
     assert_entity(
         &state,
-        "Sol Amour",
-        json!(["S. Amour", "sol", "  ", "SOL AMOUR"]),
+        "Dana Whitfield",
+        json!(["D. Whitfield", "dana", "  ", "DANA WHITFIELD"]),
     )
     .await;
-    assert_eq!(aliases_of(&db, "Sol Amour"), vec!["Sol", "S. Amour"]);
-    assert_entity(&state, "Sol Amour", json!([])).await;
-    assert_entity(&state, "Sol Amour", Value::Null).await;
-    assert_eq!(aliases_of(&db, "Sol Amour"), vec!["Sol", "S. Amour"]);
+    assert_eq!(
+        aliases_of(&db, "Dana Whitfield"),
+        vec!["Dana", "D. Whitfield"]
+    );
+    assert_entity(&state, "Dana Whitfield", json!([])).await;
+    assert_entity(&state, "Dana Whitfield", Value::Null).await;
+    assert_eq!(
+        aliases_of(&db, "Dana Whitfield"),
+        vec!["Dana", "D. Whitfield"]
+    );
 
     // Invalid shapes are rejected, not silently dropped.
     let req = IpcRequest {
         jsonrpc: "2.0".to_string(),
         id: json!(1),
         method: "knowledge_assert_entity".to_string(),
-        params: json!({"name": "Bad", "group_id": G, "aliases": "Sol"}),
+        params: json!({"name": "Bad", "group_id": G, "aliases": "Dana"}),
     };
     let v = serde_json::to_value(handlers::dispatch(req, Arc::clone(&state), None).await).unwrap();
     assert!(v.get("error").is_some(), "{v}");
@@ -323,45 +336,45 @@ async fn assert_aliases_are_additive_and_normalised() {
 /// FR-012: a live entity with the primary name wins over another entity's alias.
 #[tokio::test]
 async fn primary_name_takes_precedence_over_alias() {
-    let (state, db, _d) = make_state(None, None, vec![vec![("Sol", "Person")]]);
-    assert_entity(&state, "Sol", json!([])).await;
-    assert_entity(&state, "Sol Amour", json!(["Sol"])).await;
+    let (state, db, _d) = make_state(None, None, vec![vec![("Dana", "Person")]]);
+    assert_entity(&state, "Dana", json!([])).await;
+    assert_entity(&state, "Dana Whitfield", json!(["Dana"])).await;
     let r = ingest(&state, "ep-1").await;
     assert_eq!(r.dedup_paths.exact_name, 1);
     assert_eq!(r.dedup_paths.alias, 0);
-    assert_eq!(live(&db), vec!["Sol", "Sol Amour"]);
+    assert_eq!(live(&db), vec!["Dana", "Dana Whitfield"]);
 }
 
 /// Aliases are scoped to the group.
 #[tokio::test]
 async fn alias_in_another_group_never_matches() {
-    let (state, db, _d) = make_state(None, None, vec![vec![("Sol", "Person")]]);
+    let (state, db, _d) = make_state(None, None, vec![vec![("Dana", "Person")]]);
     call(
         "knowledge_assert_entity",
-        json!({"name": "Sol Amour", "group_id": "other", "aliases": ["Sol"]}),
+        json!({"name": "Dana Whitfield", "group_id": "other", "aliases": ["Dana"]}),
         &state,
     )
     .await;
     let r = ingest(&state, "ep-1").await;
     assert_eq!(r.dedup_paths.alias, 0);
-    assert_eq!(live(&db), vec!["Sol"]);
+    assert_eq!(live(&db), vec!["Dana"]);
 }
 
 /// Aliases are scoped to the entity kind: an identity-bearing kind never matches the default
 /// kind's alias (and vice versa), like the exact-name step.
 #[tokio::test]
 async fn alias_is_scoped_to_kind() {
-    let (state, db, _d) = make_state(None, None, vec![vec![("Sol", "Person")]]);
+    let (state, db, _d) = make_state(None, None, vec![vec![("Dana", "Person")]]);
     call(
         "knowledge_assert_entity",
-        json!({"name": "Sol Amour", "group_id": G, "kind": "Hero", "aliases": ["Sol"]}),
+        json!({"name": "Dana Whitfield", "group_id": G, "kind": "Hero", "aliases": ["Dana"]}),
         &state,
     )
     .await;
-    // The extracted "Sol" is the default kind; the alias lives on a "Hero".
+    // The extracted "Dana" is the default kind; the alias lives on a "Hero".
     let r = ingest(&state, "ep-1").await;
     assert_eq!(r.dedup_paths.alias, 0);
-    assert_eq!(live(&db), vec!["Sol", "Sol Amour"]);
+    assert_eq!(live(&db), vec!["Dana", "Dana Whitfield"]);
 }
 
 // ── Merged-away names ────────────────────────────────────────────────────────
@@ -374,29 +387,29 @@ async fn merged_away_name_resolves_to_survivor() {
         None,
         None,
         vec![
-            vec![("Sol Amour", "Person"), ("Sol", "Person")],
-            vec![("Sol", "Person")],
-            vec![("Solly", "Person")],
+            vec![("Dana Whitfield", "Person"), ("Dana", "Person")],
+            vec![("Dana", "Person")],
+            vec![("Danny", "Person")],
         ],
     );
     ingest(&state, "ep-1").await;
-    assert_entity(&state, "Sol", json!(["Solly"])).await;
-    assert_eq!(live(&db), vec!["Sol", "Sol Amour"]);
+    assert_entity(&state, "Dana", json!(["Danny"])).await;
+    assert_eq!(live(&db), vec!["Dana", "Dana Whitfield"]);
 
-    let m = merge(&state, "Sol Amour", &["Sol"]).await;
+    let m = merge(&state, "Dana Whitfield", &["Dana"]).await;
     assert_eq!(m["success"], true, "{m}");
-    assert_eq!(live(&db), vec!["Sol Amour"]);
-    assert_eq!(aliases_of(&db, "Sol Amour"), vec!["Sol", "Solly"]);
+    assert_eq!(live(&db), vec!["Dana Whitfield"]);
+    assert_eq!(aliases_of(&db, "Dana Whitfield"), vec!["Dana", "Danny"]);
 
-    // The tombstone keeps its name but is never an alias target: "Sol" resolves to the survivor
-    // (counted `alias`, not `exact_name`), and so does the tombstone's own alias "Solly".
+    // The tombstone keeps its name but is never an alias target: "Dana" resolves to the survivor
+    // (counted `alias`, not `exact_name`), and so does the tombstone's own alias "Danny".
     let r2 = ingest(&state, "ep-2").await;
     assert_eq!(r2.dedup_paths.alias, 1);
     assert_eq!(r2.dedup_paths.exact_name, 0);
     let r3 = ingest(&state, "ep-3").await;
     assert_eq!(r3.dedup_paths.alias, 1);
     assert_eq!(r3.dedup_paths.alias_ambiguous, 0);
-    assert_eq!(live(&db), vec!["Sol Amour"], "no duplicate re-created");
+    assert_eq!(live(&db), vec!["Dana Whitfield"], "no duplicate re-created");
 }
 
 /// US3 AC3: A merged into C later — a name once B's still resolves, now to C.
@@ -407,37 +420,37 @@ async fn merge_chain_stays_resolvable() {
         None,
         vec![
             vec![
-                ("Sol A", "Person"),
-                ("Sol B", "Person"),
-                ("Sol C", "Person"),
+                ("Dana A", "Person"),
+                ("Dana B", "Person"),
+                ("Dana C", "Person"),
             ],
-            vec![("Sol B", "Person")],
+            vec![("Dana B", "Person")],
         ],
     );
     ingest(&state, "ep-1").await;
-    merge(&state, "Sol A", &["Sol B"]).await;
-    merge(&state, "Sol C", &["Sol A"]).await;
-    assert_eq!(live(&db), vec!["Sol C"]);
-    assert_eq!(aliases_of(&db, "Sol C"), vec!["Sol A", "Sol B"]);
+    merge(&state, "Dana A", &["Dana B"]).await;
+    merge(&state, "Dana C", &["Dana A"]).await;
+    assert_eq!(live(&db), vec!["Dana C"]);
+    assert_eq!(aliases_of(&db, "Dana C"), vec!["Dana A", "Dana B"]);
     let r = ingest(&state, "ep-2").await;
     assert_eq!(r.dedup_paths.alias, 1);
-    assert_eq!(live(&db), vec!["Sol C"]);
+    assert_eq!(live(&db), vec!["Dana C"]);
 }
 
 /// A dry-run merge records nothing.
 #[tokio::test]
 async fn dry_run_merge_records_no_alias() {
     let (state, db, _d) = make_state(None, None, vec![]);
-    assert_entity(&state, "Sol Amour", json!([])).await;
-    assert_entity(&state, "Sol", json!([])).await;
+    assert_entity(&state, "Dana Whitfield", json!([])).await;
+    assert_entity(&state, "Dana", json!([])).await;
     let m = call(
         "knowledge_merge_entities",
-        json!({"canonical_name": "Sol Amour", "alias_names": ["Sol"], "group_id": G, "dry_run": true}),
+        json!({"canonical_name": "Dana Whitfield", "alias_names": ["Dana"], "group_id": G, "dry_run": true}),
         &state,
     )
     .await;
     assert_eq!(m["success"], true, "{m}");
-    assert!(aliases_of(&db, "Sol Amour").is_empty());
+    assert!(aliases_of(&db, "Dana Whitfield").is_empty());
 }
 
 // ── Replay, rebuild and dump (FR-003, FR-004, SC-006) ────────────────────────
@@ -452,9 +465,9 @@ async fn aliases_survive_wal_replay_and_dump() {
         Some(wal.path().to_path_buf()),
         Some(person_ontology()),
         vec![
-            vec![("Sol Amour", "Person"), ("Sol", "Person")],
+            vec![("Dana Whitfield", "Person"), ("Dana", "Person")],
             vec![("Mira Okafor", "Person"), ("Mira", "Person")],
-            vec![("Sol", "Person")],
+            vec![("Dana", "Person")],
         ],
     );
     ingest(&state, "ep-1").await; // short-name merge: records no alias
@@ -470,7 +483,7 @@ async fn aliases_survive_wal_replay_and_dump() {
         vec!["Old Name", "Legacy"],
         "{expected:?}"
     );
-    assert!(expected["Sol Amour"].0.is_empty(), "{expected:?}");
+    assert!(expected["Dana Whitfield"].0.is_empty(), "{expected:?}");
     assert_eq!(expected["Host Person"].0, vec!["HP", "H. Person", "Hosty"]);
 
     let (db2, _d2) = replayed(wal.path());
@@ -573,7 +586,7 @@ async fn v0_21_1_database_upgrades_and_stays_readable_by_v0_21_1() {
         conn.run_cypher(V0211_ENTITY_DDL).unwrap();
         conn.create_entity_name_embedding_index().unwrap();
         conn.create_entity_summary_embedding_index().unwrap();
-        conn.run_cypher(&v0211_insert("old-1", "Sol Amour"))
+        conn.run_cypher(&v0211_insert("old-1", "Dana Whitfield"))
             .unwrap();
         assert!(
             conn.run_cypher("MATCH (n:Entity) RETURN n.aliases LIMIT 0")
@@ -592,13 +605,13 @@ async fn v0_21_1_database_upgrades_and_stays_readable_by_v0_21_1() {
                 "MATCH (n:Entity {uuid: 'old-1'}) RETURN n.aliases IS NULL, n.name, n.summary",
             )
             .unwrap();
-        assert_eq!(rows[0], vec!["True", "Sol Amour", "s"]);
+        assert_eq!(rows[0], vec!["True", "Dana Whitfield", "s"]);
         let read = conn.get_entities_by_group_ids(Some(&[G])).unwrap();
         assert_eq!(read.len(), 1);
         assert!(read[0].aliases.is_empty(), "NULL reads as empty");
         // Resolution still finds the old row by name (its lookup_key is untouched).
         assert!(conn
-            .get_entity_by_name_ci("sol amour", G, "Entity")
+            .get_entity_by_name_ci("dana whitfield", G, "Entity")
             .unwrap()
             .is_some());
 
@@ -614,10 +627,10 @@ async fn v0_21_1_database_upgrades_and_stays_readable_by_v0_21_1() {
             ..Default::default()
         })
         .unwrap();
-        conn.update_entity_aliases("old-1", &["Sol".to_string()])
+        conn.update_entity_aliases("old-1", &["Dana".to_string()])
             .unwrap();
         let (_, stored) = conn.get_entity_alias_state("old-1").unwrap().unwrap();
-        assert_eq!(stored, vec!["Sol"]);
+        assert_eq!(stored, vec!["Dana"]);
         let with = conn.entities_with_aliases(G).unwrap();
         assert_eq!(with.len(), 2);
     }
@@ -653,7 +666,7 @@ async fn v0_21_1_database_upgrades_and_stays_readable_by_v0_21_1() {
 #[tokio::test]
 async fn entity_reads_return_aliases() {
     let (state, _db, _d) = make_state(None, None, vec![]);
-    let asserted = assert_entity(&state, "Sol Amour", json!(["Sol"])).await;
+    let asserted = assert_entity(&state, "Dana Whitfield", json!(["Dana"])).await;
     let _ = asserted;
     call(
         "knowledge_assert_entity",
@@ -682,17 +695,17 @@ async fn entity_reads_return_aliases() {
     )
     .await;
     let nodes = nodes.get("nodes").unwrap_or(&nodes).clone();
-    assert_eq!(by_name(&nodes, "Sol Amour"), vec!["Sol"]);
+    assert_eq!(by_name(&nodes, "Dana Whitfield"), vec!["Dana"]);
     assert!(by_name(&nodes, "Plain").is_empty());
 
     let r = call(
         "knowledge_resolve_entity",
-        json!({"group_id": G, "name": "Sol Amour"}),
+        json!({"group_id": G, "name": "Dana Whitfield"}),
         &state,
     )
     .await;
     assert!(
-        r.to_string().contains(r#""aliases":["Sol"]"#),
+        r.to_string().contains(r#""aliases":["Dana"]"#),
         "resolve_entity lacks aliases: {r}"
     );
 
@@ -703,11 +716,11 @@ async fn entity_reads_return_aliases() {
     )
     .await;
     let items = listed.get("nodes").unwrap_or(&listed).clone();
-    assert_eq!(by_name(&items, "Sol Amour"), vec!["Sol"]);
+    assert_eq!(by_name(&items, "Dana Whitfield"), vec!["Dana"]);
 
     let found = call(
         "knowledge_find_entities",
-        json!({"query": "Sol Amour", "group_ids": [G], "num_results": 5}),
+        json!({"query": "Dana Whitfield", "group_ids": [G], "num_results": 5}),
         &state,
     )
     .await;
