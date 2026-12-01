@@ -92,6 +92,18 @@ pub fn next_retry_max_tokens(current: u32, ceiling: u32) -> Option<u32> {
     Some(current.saturating_mul(2).min(ceiling))
 }
 
+/// Next `max_tokens` for a non-tool call whose reply held no text block because adaptive thinking
+/// spent the whole budget (issue #975, Haiku 5.5): 4x `current`, clamped to `ceiling`. Larger than
+/// the doubling retry because the small fixed caps on these calls (512) are routinely exhausted
+/// by thinking alone. `None` when `current` is already at or above `ceiling` — a retry would be
+/// identical or smaller.
+pub fn thinking_retry_max_tokens(current: u32, ceiling: u32) -> Option<u32> {
+    if current >= ceiling {
+        return None;
+    }
+    Some(current.saturating_mul(4).min(ceiling))
+}
+
 /// Per-item output-token allowance for a classification call (issue #936).
 const CLASSIFY_TOKENS_PER_ITEM: u32 = 16;
 /// Fixed overhead (array brackets, preamble slack) for a classification call.
@@ -180,6 +192,22 @@ mod tests {
     fn next_retry_max_tokens_returns_none_once_already_at_ceiling() {
         assert_eq!(next_retry_max_tokens(32_768, 32_768), None);
         assert_eq!(next_retry_max_tokens(40_000, 32_768), None);
+    }
+
+    #[test]
+    fn thinking_retry_max_tokens_quadruples_and_clamps() {
+        assert_eq!(thinking_retry_max_tokens(512, 32_768), Some(2_048));
+        assert_eq!(thinking_retry_max_tokens(20_000, 32_768), Some(32_768));
+        assert_eq!(
+            thinking_retry_max_tokens(u32::MAX - 1, u32::MAX),
+            Some(u32::MAX)
+        );
+    }
+
+    #[test]
+    fn thinking_retry_max_tokens_none_at_or_above_ceiling() {
+        assert_eq!(thinking_retry_max_tokens(32_768, 32_768), None);
+        assert_eq!(thinking_retry_max_tokens(40_000, 32_768), None);
     }
 
     #[test]

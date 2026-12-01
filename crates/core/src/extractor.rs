@@ -17,7 +17,7 @@ use crate::{
     telemetry::{cost_for_usage, now_ms, TelemetryEvent, TelemetrySink},
     token_budget::{
         classify_max_tokens, compute_initial_max_tokens, next_retry_max_tokens,
-        resolve_max_tokens_ceiling, ExtractionCallType,
+        resolve_max_tokens_ceiling, thinking_retry_max_tokens, ExtractionCallType,
     },
     types::{
         ExtractedEdge, ExtractedEntity, ExtractionOutcome, ExtractionResult, RequiredFieldsPresent,
@@ -768,6 +768,8 @@ impl AnthropicExtractor {
         });
         self.shape_body(&mut body);
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut cap_retried = false;
         let mut attempt = 0u32;
         loop {
             let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
@@ -784,13 +786,15 @@ impl AnthropicExtractor {
                 .await
                 .map_err(scrub_err)?;
             self.emit_token_usage(&resp);
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("consolidate_summary response missing content text".to_string())
-                })?;
+            let content = match anthropic_answer_text(&resp) {
+                Ok(text) => text,
+                Err(miss) => {
+                    if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
+                        continue;
+                    }
+                    return Err(miss.into_error("consolidate_summary"));
+                }
+            };
             return parse_consolidation_reply(content);
         }
     }
@@ -883,20 +887,21 @@ impl AnthropicExtractor {
                         continue;
                     }
                     None => {
+                        // No text block at all: adaptive thinking spent the budget (issue #975).
+                        // Name the stop reason and block types rather than reporting a batch
+                        // truncation; a truncated *answer* (text present) stays ClassifyTruncated.
+                        if let Err(miss) = anthropic_answer_text(&resp) {
+                            return Err(miss.into_error("classify_entities"));
+                        }
                         return Err(Error::ClassifyTruncated {
                             max_tokens: current,
-                        })
+                        });
                     }
                 }
             }
 
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("classify_entities response missing content text".to_string())
-                })?;
+            let content =
+                anthropic_answer_text(&resp).map_err(|m| m.into_error("classify_entities"))?;
 
             let json_str = extract_json_block(content);
             let types: Vec<String> = serde_json::from_str(json_str)?;
@@ -934,6 +939,8 @@ impl AnthropicExtractor {
         });
         self.shape_body(&mut body);
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut cap_retried = false;
         let mut attempt = 0u32;
         loop {
             let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
@@ -950,13 +957,15 @@ impl AnthropicExtractor {
                 .await
                 .map_err(scrub_err)?;
             self.emit_token_usage_for("dedup", &resp);
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("judge_duplicates response missing content text".to_string())
-                })?;
+            let content = match anthropic_answer_text(&resp) {
+                Ok(text) => text,
+                Err(miss) => {
+                    if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
+                        continue;
+                    }
+                    return Err(miss.into_error("judge_duplicates"));
+                }
+            };
             return Ok(dedup_judge::parse_verdicts(content, pairs.len()));
         }
     }
@@ -1050,20 +1059,20 @@ impl AnthropicExtractor {
                         continue;
                     }
                     None => {
+                        // No text block at all: adaptive thinking spent the budget (issue #975).
+                        // See `do_classify_entities`.
+                        if let Err(miss) = anthropic_answer_text(&resp) {
+                            return Err(miss.into_error("classify_relations"));
+                        }
                         return Err(Error::ClassifyTruncated {
                             max_tokens: current,
-                        })
+                        });
                     }
                 }
             }
 
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("classify_relations response missing content text".to_string())
-                })?;
+            let content =
+                anthropic_answer_text(&resp).map_err(|m| m.into_error("classify_relations"))?;
 
             let json_str = extract_json_block(content);
             let types: Vec<String> = serde_json::from_str(json_str)?;
@@ -2481,6 +2490,110 @@ fn classify_retry_limit(current: u32, ceiling: u32, already_retried: bool) -> Op
         return None;
     }
     next_retry_max_tokens(current, ceiling)
+}
+
+/// Why an Anthropic Messages reply held no `text` block (issue #975). Carries only the
+/// `stop_reason` and the ordered block `type` names — never block contents, which may hold user
+/// content or model reasoning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NoTextBlock {
+    stop_reason: String,
+    block_types: Vec<String>,
+}
+
+impl NoTextBlock {
+    fn is_max_tokens(&self) -> bool {
+        self.stop_reason == "max_tokens"
+    }
+
+    /// The `Error::Ipc` for this miss. Keeps the historical "response missing content text"
+    /// wording and appends `stop_reason=… blocks=[…]`.
+    fn into_error(&self, call: &str) -> Error {
+        Error::Ipc(format!("{call} response missing content text ({self})"))
+    }
+}
+
+impl std::fmt::Display for NoTextBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "stop_reason={} blocks=[{}]",
+            self.stop_reason,
+            self.block_types.join(",")
+        )
+    }
+}
+
+/// Renders a provider-supplied identifier for diagnostics only when it is short and made of
+/// `[A-Za-z0-9_]`; anything else (missing, odd, or long) becomes `?` so arbitrary text can never
+/// leak through a `type` or `stop_reason` field.
+fn diagnostic_token(raw: Option<&str>, absent: &str) -> String {
+    match raw {
+        None => absent.to_string(),
+        Some(s)
+            if !s.is_empty()
+                && s.len() <= 32
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            s.to_string()
+        }
+        Some(_) => "?".to_string(),
+    }
+}
+
+/// The answer text of an Anthropic Messages reply: the first block with `type == "text"` and a
+/// string `text`, regardless of position. `thinking`, `redacted_thinking` and `tool_use` blocks
+/// are skipped (issue #975: Haiku 5.5 runs adaptive thinking when `thinking` is unset, so a reply
+/// can start with thinking blocks).
+fn anthropic_answer_text(resp: &Value) -> Result<&str, NoTextBlock> {
+    if let Some(text) = resp["content"].as_array().and_then(|blocks| {
+        blocks
+            .iter()
+            .filter(|b| b["type"].as_str() == Some("text"))
+            .find_map(|b| b["text"].as_str())
+    }) {
+        return Ok(text);
+    }
+    Err(NoTextBlock {
+        stop_reason: diagnostic_token(resp["stop_reason"].as_str(), "none"),
+        block_types: resp["content"]
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .map(|b| diagnostic_token(b["type"].as_str(), "?"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+/// One-shot cap retry for a non-tool call whose reply had no text block because thinking spent the
+/// `max_tokens` budget (issue #975). When `miss` is a `max_tokens` stop, the retry is unspent and a
+/// larger cap fits under `ceiling`, rewrites `body["max_tokens"]` (the only change to the request)
+/// and returns `true`; the caller then re-sends. Otherwise returns `false` and the caller reports
+/// the miss.
+fn bump_max_tokens_after_thinking(
+    body: &mut Value,
+    miss: &NoTextBlock,
+    retried: &mut bool,
+    ceiling: u32,
+) -> bool {
+    if *retried || !miss.is_max_tokens() {
+        return false;
+    }
+    let Some(current) = body["max_tokens"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+    else {
+        return false;
+    };
+    let Some(next) = thinking_retry_max_tokens(current, ceiling) else {
+        return false;
+    };
+    *retried = true;
+    body["max_tokens"] = json!(next);
+    true
 }
 
 fn oai_finish_reason(resp: &Value) -> Option<&str> {
@@ -4377,5 +4490,349 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::ClassifyTruncated { .. }), "{err:?}");
         assert_eq!(reqs.lock().unwrap().len(), 2);
+    }
+    // ── Haiku 5.5: read the answer by block type (issue #975) ─────────────────
+
+    const THINKING_SENTINEL: &str = "SENTINEL-THINKING-CONTENT-DO-NOT-LEAK";
+
+    fn thinking_block() -> Value {
+        json!({"type": "thinking", "thinking": THINKING_SENTINEL, "signature": "sig"})
+    }
+
+    fn text_block(text: &str) -> Value {
+        json!({"type": "text", "text": text})
+    }
+
+    fn anthropic_body_blocks(blocks: Vec<Value>, stop: &str) -> String {
+        json!({
+            "content": blocks,
+            "stop_reason": stop,
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        })
+        .to_string()
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Site {
+        Consolidate,
+        Judge,
+        ClassifyEntities,
+        ClassifyRelations,
+    }
+
+    const ALL_SITES: [Site; 4] = [
+        Site::Consolidate,
+        Site::Judge,
+        Site::ClassifyEntities,
+        Site::ClassifyRelations,
+    ];
+
+    impl Site {
+        /// The answer text each site parses into `expected_ok`.
+        fn answer(self) -> &'static str {
+            match self {
+                Site::Consolidate => r#"{"summary": "Merged."}"#,
+                Site::Judge => r#"{"verdicts":[{"id":0,"duplicate":true}]}"#,
+                Site::ClassifyEntities => r#"["Person"]"#,
+                Site::ClassifyRelations => r#"["WORKS_AT"]"#,
+            }
+        }
+
+        fn expected_ok(self) -> &'static str {
+            match self {
+                Site::Consolidate => "Merged.",
+                Site::Judge => "Duplicate",
+                Site::ClassifyEntities => "Person",
+                Site::ClassifyRelations => "WORKS_AT",
+            }
+        }
+
+        fn initial_max_tokens(self) -> u64 {
+            match self {
+                Site::Consolidate => 512,
+                Site::Judge => u64::from(dedup_judge::JUDGE_MAX_TOKENS),
+                Site::ClassifyEntities => u64::from(classify_max_tokens(1, 512)),
+                Site::ClassifyRelations => u64::from(classify_max_tokens(1, 1024)),
+            }
+        }
+
+        /// The cap the (single) retry should ask for, from `first`.
+        fn expected_retry_max_tokens(self, first: u64) -> u64 {
+            let ceiling = u64::from(resolve_max_tokens_ceiling());
+            match self {
+                Site::Consolidate | Site::Judge => (first * 4).min(ceiling),
+                Site::ClassifyEntities | Site::ClassifyRelations => (first * 2).min(ceiling),
+            }
+        }
+
+        fn label(self) -> &'static str {
+            match self {
+                Site::Consolidate => "consolidate_summary",
+                Site::Judge => "judge_duplicates",
+                Site::ClassifyEntities => "classify_entities",
+                Site::ClassifyRelations => "classify_relations",
+            }
+        }
+    }
+
+    /// Runs one non-tool call against queued canned replies; returns the outcome rendered to a
+    /// comparable string and every captured request body.
+    async fn run_site(site: Site, bodies: Vec<String>) -> (Result<String, Error>, Vec<Value>) {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(bodies).await;
+        let extractor = AnthropicExtractor::with_url(
+            "test-model".to_string(),
+            "key".to_string(),
+            url,
+            Arc::new(NoopSink) as _,
+        );
+        let out = match site {
+            Site::Consolidate => {
+                extractor
+                    .do_consolidate_summary("Alice", "old summary", "new fact")
+                    .await
+            }
+            Site::Judge => extractor
+                .do_judge_duplicates(&judge_pairs(1))
+                .await
+                .map(|v| format!("{:?}", v[0])),
+            Site::ClassifyEntities => extractor
+                .do_classify_entities(&[("A", "a")], None)
+                .await
+                .map(|v| v.join(",")),
+            Site::ClassifyRelations => extractor
+                .do_classify_relations(
+                    &[("Alice works at Acme", "")],
+                    &[("WORKS_AT".to_string(), None)],
+                )
+                .await
+                .map(|v| v.join(",")),
+        };
+        let captured = reqs.lock().unwrap().clone();
+        (out, captured)
+    }
+
+    #[test]
+    fn answer_text_selects_first_text_block_by_type() {
+        let resp = json!({"content": [
+            thinking_block(),
+            {"type": "redacted_thinking", "data": "xx"},
+            text_block("first"),
+            text_block("second"),
+        ]});
+        assert_eq!(anthropic_answer_text(&resp).unwrap(), "first");
+        let resp = json!({"content": [text_block("only")]});
+        assert_eq!(anthropic_answer_text(&resp).unwrap(), "only");
+    }
+
+    #[test]
+    fn answer_text_miss_names_stop_reason_and_block_types_without_contents() {
+        let resp = json!({
+            "stop_reason": "max_tokens",
+            "content": [thinking_block(), {"type": "redacted_thinking", "data": "SECRET"}]
+        });
+        let miss = anthropic_answer_text(&resp).unwrap_err();
+        assert_eq!(
+            miss.to_string(),
+            "stop_reason=max_tokens blocks=[thinking,redacted_thinking]"
+        );
+        let msg = miss.into_error("x").to_string();
+        assert!(
+            !msg.contains(THINKING_SENTINEL) && !msg.contains("SECRET"),
+            "{msg}"
+        );
+        assert!(msg.contains("missing content text"), "{msg}");
+    }
+
+    #[test]
+    fn answer_text_miss_handles_absent_empty_and_odd_shapes() {
+        for resp in [json!({}), json!({"content": []}), json!({"content": "str"})] {
+            assert_eq!(
+                anthropic_answer_text(&resp).unwrap_err().to_string(),
+                "stop_reason=none blocks=[]"
+            );
+        }
+        // A text-typed block without a string `text` is not an answer; odd types are masked.
+        let resp = json!({
+            "stop_reason": "has spaces & secrets",
+            "content": [{"type": "text"}, {"type": "weird type!"}, {"x": 1}]
+        });
+        assert_eq!(
+            anthropic_answer_text(&resp).unwrap_err().to_string(),
+            "stop_reason=? blocks=[text,?,?]"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_read_text_after_thinking_blocks() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![anthropic_body_blocks(
+                    vec![thinking_block(), text_block(site.answer())],
+                    "end_turn",
+                )],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_text_only_reply_is_unchanged_and_first_request_shape_is_kept() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![anthropic_body_blocks(
+                    vec![text_block(site.answer())],
+                    "end_turn",
+                )],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 1, "{site:?}");
+            let first = reqs[0].as_object().unwrap();
+            let mut keys: Vec<&str> = first.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["max_tokens", "messages", "model", "system"],
+                "{site:?}"
+            );
+            assert_eq!(
+                request_max_tokens(&reqs[0]),
+                site.initial_max_tokens(),
+                "{site:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_retry_once_with_larger_cap_when_thinking_ate_the_budget() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                    anthropic_body_blocks(
+                        vec![thinking_block(), text_block(site.answer())],
+                        "end_turn",
+                    ),
+                ],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 2, "{site:?}");
+            let (first, second) = (request_max_tokens(&reqs[0]), request_max_tokens(&reqs[1]));
+            assert_eq!(first, site.initial_max_tokens(), "{site:?}");
+            assert!(second > first, "{site:?}");
+            assert!(
+                second <= u64::from(resolve_max_tokens_ceiling()),
+                "{site:?}"
+            );
+            assert_eq!(second, site.expected_retry_max_tokens(first), "{site:?}");
+            // Only `max_tokens` differs between the two bodies.
+            let (mut a, mut b) = (reqs[0].clone(), reqs[1].clone());
+            a["max_tokens"] = json!(0);
+            b["max_tokens"] = json!(0);
+            assert_eq!(a, b, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_error_names_stop_reason_and_blocks_after_one_retry() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                    anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                    // A third reply must never be requested.
+                    anthropic_body_blocks(vec![text_block(site.answer())], "end_turn"),
+                ],
+            )
+            .await;
+            let err = out.unwrap_err();
+            assert!(matches!(err, Error::Ipc(_)), "{site:?}: {err:?}");
+            let msg = err.to_string();
+            assert!(msg.contains(site.label()), "{site:?}: {msg}");
+            assert!(
+                msg.contains("stop_reason=max_tokens blocks=[thinking]"),
+                "{site:?}: {msg}"
+            );
+            assert!(!msg.contains(THINKING_SENTINEL), "{site:?}: {msg}");
+            assert_eq!(reqs.len(), 2, "{site:?}: exactly one retry");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_do_not_retry_when_missing_text_is_not_a_max_tokens_stop() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![thinking_block()], "end_turn"),
+                    anthropic_body_blocks(vec![text_block(site.answer())], "end_turn"),
+                ],
+            )
+            .await;
+            let msg = out.unwrap_err().to_string();
+            assert!(
+                msg.contains("stop_reason=end_turn blocks=[thinking]"),
+                "{site:?}: {msg}"
+            );
+            assert_eq!(reqs.len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn consolidate_and_judge_truncated_answer_with_text_is_not_retried() {
+        // A `max_tokens` reply that *has* a text block keeps today's behaviour: no new retry.
+        for site in [Site::Consolidate, Site::Judge] {
+            let (_out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![text_block("{\"summary\": \"cut")], "max_tokens"),
+                    anthropic_body_blocks(vec![text_block(site.answer())], "end_turn"),
+                ],
+            )
+            .await;
+            assert_eq!(reqs.len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn classify_truncated_answer_with_text_stays_classify_truncated() {
+        let (out, reqs) = run_site(
+            Site::ClassifyEntities,
+            vec![
+                anthropic_body_blocks(vec![text_block(r#"["Per"#)], "max_tokens"),
+                anthropic_body_blocks(vec![text_block(r#"["Person", "Pl"#)], "max_tokens"),
+            ],
+        )
+        .await;
+        assert!(matches!(out.unwrap_err(), Error::ClassifyTruncated { .. }));
+        assert_eq!(reqs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn consolidation_failure_error_is_what_the_caller_falls_back_on() {
+        // `merged_summary_for` degrades any non-`Config` consolidation error to `fallback_merge`
+        // and logs `{e}`; assert the error is that kind and carries the diagnostic suffix.
+        let (out, _reqs) = run_site(
+            Site::Consolidate,
+            vec![
+                anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+            ],
+        )
+        .await;
+        let err = out.unwrap_err();
+        assert!(!matches!(err, Error::Config(_)));
+        assert!(err
+            .to_string()
+            .contains("stop_reason=max_tokens blocks=[thinking]"));
+        let merged = crate::summary_merge::fallback_merge("old summary", "new fact");
+        assert!(!merged.is_empty());
     }
 }
