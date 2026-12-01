@@ -1,7 +1,7 @@
 //! Short-name resolution planning (#958, ADR-0958).
 //!
 //! Within one episode, a person named in full once and by first name afterwards is extracted as
-//! two entities ("Sol Amour" and "Sol"). Nothing downstream ties them together — the names embed
+//! two entities ("Dana Whitfield" and "Dana"). Nothing downstream ties them together — the names embed
 //! too far apart to become dedup candidates. This module holds the **pure** matching rule: given
 //! the entities extracted from one episode it decides which short names resolve to which longer
 //! name, and which are left alone because the choice is ambiguous.
@@ -10,8 +10,8 @@
 //! status quo:
 //!
 //! * names compare case-insensitively after trimming and collapsing whitespace;
-//! * whole tokens only (`"Sol"` matches `"Sol A."`; `"So"` does not; `"Sol A."` does not match
-//!   `"Sol Alvarez"`), and the short name must have strictly fewer tokens;
+//! * whole tokens only (`"Dana"` matches `"Dana W."`; `"Da"` does not; `"Dana W."` does not match
+//!   `"Dana Walsh"`), and the short name must have strictly fewer tokens;
 //! * the pair must share the same type, and the short name's type must have opted in;
 //! * exactly one *distinct* longer name qualifies, otherwise the short name is ambiguous;
 //! * every pair is evaluated against the original list, so the result never depends on the
@@ -124,58 +124,61 @@ mod tests {
 
     #[test]
     fn tokens_normalize_case_and_whitespace() {
-        assert_eq!(name_tokens("  sol   AMOUR "), vec!["sol", "amour"]);
-        assert_eq!(normalize_mention("  Sol \t Amour\n"), "sol amour");
+        assert_eq!(
+            name_tokens("  dana   WHITFIELD "),
+            vec!["dana", "whitfield"]
+        );
+        assert_eq!(normalize_mention("  Dana \t Whitfield\n"), "dana whitfield");
         assert!(name_tokens("   ").is_empty());
         // Punctuation stays attached to its token.
-        assert_ne!(name_tokens("Sol A."), name_tokens("Sol A"));
+        assert_ne!(name_tokens("Dana W."), name_tokens("Dana A"));
     }
 
     #[test]
     fn first_name_matches_longer_names() {
-        let p = plan(&[("Person", "Sol Amour"), ("Person", "Sol")]);
+        let p = plan(&[("Person", "Dana Whitfield"), ("Person", "Dana")]);
         assert_eq!(p.merges, vec![(1, 0)]);
         assert!(p.ambiguous.is_empty());
-        let p = plan(&[("Person", "Sol A."), ("Person", "Sol")]);
+        let p = plan(&[("Person", "Dana W."), ("Person", "Dana")]);
         assert_eq!(p.merges, vec![(1, 0)]);
     }
 
     #[test]
     fn partial_token_prefix_does_not_match() {
         assert_eq!(
-            plan(&[("Person", "Sol A."), ("Person", "So")]),
+            plan(&[("Person", "Dana W."), ("Person", "Da")]),
             ShortNamePlan::default()
         );
         assert_eq!(
-            plan(&[("Person", "Sol Amour"), ("Person", "So")]),
+            plan(&[("Person", "Dana Whitfield"), ("Person", "Da")]),
             ShortNamePlan::default()
         );
     }
 
     #[test]
     fn multi_token_short_name_matches_only_whole_token_prefix() {
-        let p = plan(&[("Person", "Sol A. Smith"), ("Person", "Sol A.")]);
+        let p = plan(&[("Person", "Dana W. Smith"), ("Person", "Dana W.")]);
         assert_eq!(p.merges, vec![(1, 0)]);
         assert_eq!(
-            plan(&[("Person", "Sol Alvarez"), ("Person", "Sol A.")]),
+            plan(&[("Person", "Dana Walsh"), ("Person", "Dana W.")]),
             ShortNamePlan::default()
         );
     }
 
     #[test]
     fn case_and_whitespace_are_ignored() {
-        let p = plan(&[("Person", "  sol   amour "), ("Person", "SOL")]);
+        let p = plan(&[("Person", "  dana   whitfield "), ("Person", "DANA")]);
         assert_eq!(p.merges, vec![(1, 0)]);
     }
 
     #[test]
     fn equal_token_counts_and_identical_names_never_match() {
         assert_eq!(
-            plan(&[("Person", "Sol Amour"), ("Person", "Sol Brandt")]),
+            plan(&[("Person", "Dana Whitfield"), ("Person", "Dana Brandt")]),
             ShortNamePlan::default()
         );
         assert_eq!(
-            plan(&[("Person", "Sol"), ("Person", "  sol ")]),
+            plan(&[("Person", "Dana"), ("Person", "  dana ")]),
             ShortNamePlan::default()
         );
     }
@@ -183,7 +186,7 @@ mod tests {
     #[test]
     fn different_types_never_match() {
         assert_eq!(
-            plan(&[("Organization", "Sol Industries"), ("Person", "Sol")]),
+            plan(&[("Organization", "Dana Industries"), ("Person", "Dana")]),
             ShortNamePlan::default()
         );
     }
@@ -204,9 +207,9 @@ mod tests {
     #[test]
     fn two_candidates_are_ambiguous_and_nothing_merges() {
         let p = plan(&[
-            ("Person", "Sol Amour"),
-            ("Person", "Sol Brandt"),
-            ("Person", "Sol"),
+            ("Person", "Dana Whitfield"),
+            ("Person", "Dana Brandt"),
+            ("Person", "Dana"),
         ]);
         assert!(p.merges.is_empty());
         assert_eq!(p.ambiguous, vec![2]);
@@ -215,9 +218,9 @@ mod tests {
     #[test]
     fn prefix_chain_makes_the_shortest_ambiguous_and_the_middle_merge() {
         let p = plan(&[
-            ("Person", "Sol"),
-            ("Person", "Sol A."),
-            ("Person", "Sol A. Smith"),
+            ("Person", "Dana"),
+            ("Person", "Dana W."),
+            ("Person", "Dana W. Smith"),
         ]);
         assert_eq!(p.ambiguous, vec![0]);
         assert_eq!(p.merges, vec![(1, 2)]);
@@ -226,9 +229,9 @@ mod tests {
     #[test]
     fn duplicate_full_names_count_as_one_candidate() {
         let p = plan(&[
-            ("Person", "Sol Amour"),
-            ("Person", "sol  amour"),
-            ("Person", "Sol"),
+            ("Person", "Dana Whitfield"),
+            ("Person", "dana  whitfield"),
+            ("Person", "Dana"),
         ]);
         assert!(p.ambiguous.is_empty());
         assert_eq!(p.merges, vec![(2, 0)]);
@@ -237,9 +240,9 @@ mod tests {
     #[test]
     fn name_shared_with_another_type_is_ambiguous() {
         let p = plan(&[
-            ("Person", "Sol Amour"),
-            ("Person", "Sol"),
-            ("Organization", "Sol"),
+            ("Person", "Dana Whitfield"),
+            ("Person", "Dana"),
+            ("Organization", "Dana"),
         ]);
         assert!(p.merges.is_empty());
         assert_eq!(p.ambiguous, vec![1]);
@@ -248,9 +251,9 @@ mod tests {
     #[test]
     fn result_is_independent_of_input_order() {
         let a = [
-            ("Person", "Sol"),
-            ("Person", "Sol A."),
-            ("Person", "Sol A. Smith"),
+            ("Person", "Dana"),
+            ("Person", "Dana W."),
+            ("Person", "Dana W. Smith"),
             ("Person", "Mira"),
             ("Person", "Mira Okafor"),
         ];
@@ -271,14 +274,14 @@ mod tests {
         };
         assert_eq!(describe(&a), describe(&b));
         let (m, amb) = describe(&a);
-        assert_eq!(amb, vec!["Sol".to_string()]);
+        assert_eq!(amb, vec!["Dana".to_string()]);
         assert_eq!(m.len(), 2);
     }
 
     #[test]
     fn blank_names_are_ignored() {
         assert_eq!(
-            plan(&[("Person", "Sol Amour"), ("Person", "  ")]),
+            plan(&[("Person", "Dana Whitfield"), ("Person", "  ")]),
             ShortNamePlan::default()
         );
     }

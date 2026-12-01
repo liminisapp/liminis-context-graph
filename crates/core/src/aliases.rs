@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn key_trims_collapses_and_lowercases() {
-        assert_eq!(alias_key("  SoL \t Amour "), "sol amour");
+        assert_eq!(alias_key("  DaNa \t Whitfield "), "dana whitfield");
         assert_eq!(alias_key("   "), "");
         assert_eq!(alias_key("ÉLISE"), "élise");
     }
@@ -58,17 +58,21 @@ mod tests {
     fn union_drops_blank_and_own_name() {
         let out = union_aliases(
             &[],
-            &["", "  ", "sol amour", " SOL  AMOUR ", "Sol"],
-            "Sol Amour",
+            &["", "  ", "dana whitfield", " DANA  WHITFIELD ", "Dana"],
+            "Dana Whitfield",
         );
-        assert_eq!(out, vec!["Sol".to_string()]);
+        assert_eq!(out, vec!["Dana".to_string()]);
     }
 
     #[test]
     fn union_dedups_keeping_first_seen_spelling() {
-        let existing = vec!["Sol".to_string()];
-        let out = union_aliases(&existing, &["SOL", "S.  Amour", "s. amour"], "Sol Amour");
-        assert_eq!(out, vec!["Sol".to_string(), "S. Amour".to_string()]);
+        let existing = vec!["Dana".to_string()];
+        let out = union_aliases(
+            &existing,
+            &["DANA", "D.  Whitfield", "d. whitfield"],
+            "Dana Whitfield",
+        );
+        assert_eq!(out, vec!["Dana".to_string(), "D. Whitfield".to_string()]);
     }
 
     #[test]
@@ -81,8 +85,8 @@ mod tests {
 
     #[test]
     fn union_dedups_within_existing() {
-        let existing = vec!["Sol".to_string(), "sol".to_string()];
+        let existing = vec!["Dana".to_string(), "dana".to_string()];
         let out = union_aliases::<&str>(&existing, &[], "Other");
-        assert_eq!(out, vec!["Sol".to_string()]);
+        assert_eq!(out, vec!["Dana".to_string()]);
     }
 }

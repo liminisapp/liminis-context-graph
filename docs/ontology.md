@@ -217,7 +217,7 @@ mode: strict
 entity_types:
   - name: Person           # normalized to PascalCase
     description: A human individual, not a role or title.
-    short_name_resolution: true   # optional: merge "Sol" into "Sol Amour" within one episode
+    short_name_resolution: true   # optional: merge "Dana" into "Dana Whitfield" within one episode
   - name: Organization
   - name: Document
   - name: Rfc
@@ -487,7 +487,7 @@ The optional `parent: <TypeName>` field on an entity type declares a single-pare
 ### Short-name resolution (`short_name_resolution`)
 
 An episode often names a person in full once and by first name afterwards. The extractor returns
-two entities ("Sol Amour" and "Sol"), and nothing downstream joins them: the two names embed too
+two entities ("Dana Whitfield" and "Dana"), and nothing downstream joins them: the two names embed too
 far apart to become dedup candidates, so the graph ends up with a duplicate Person per first-name
 mention. Mark a type `short_name_resolution: true` to opt it in to a deterministic rule that runs
 **within one episode**, before any graph lookup:
@@ -506,31 +506,31 @@ match, embedding candidates with the identifier veto, the LLM check) exactly as 
 only ever extracted the full name.
 
 - **Matching.** Names compare case-insensitively after trimming and collapsing whitespace. Tokens
-  are whitespace-separated and punctuation stays attached, so `Sol` matches `Sol A.` and
-  `Sol Amour`; `So` matches neither; `Sol A.` matches `Sol A. Smith` but not `Sol Alvarez`. The
-  short name must have strictly fewer tokens than the longer one, so `Sol Amour` and `Sol Brandt`
+  are whitespace-separated and punctuation stays attached, so `Dana` matches `Dana W.` and
+  `Dana Whitfield`; `Da` matches neither; `Dana W.` matches `Dana W. Smith` but not `Dana Walsh`. The
+  short name must have strictly fewer tokens than the longer one, so `Dana Whitfield` and `Dana Brandt`
   never match each other. Names equal after normalisation are not a short/long pair.
-- **Ambiguity.** If two or more *distinct* longer names qualify (`Sol Amour`, `Sol Brandt`, and a
-  bare `Sol`), nothing merges and the case is counted in `short_name_ambiguous`. With `Sol`,
-  `Sol A.` and `Sol A. Smith`, `Sol` is ambiguous (two candidates) while `Sol A.` merges into
-  `Sol A. Smith`. Every name is evaluated against the extracted list, so the result does not depend
+- **Ambiguity.** If two or more *distinct* longer names qualify (`Dana Whitfield`, `Dana Brandt`, and a
+  bare `Dana`), nothing merges and the case is counted in `short_name_ambiguous`. With `Dana`,
+  `Dana W.` and `Dana W. Smith`, `Dana` is ambiguous (two candidates) while `Dana W.` merges into
+  `Dana W. Smith`. Every name is evaluated against the extracted list, so the result does not depend
   on the order the model emitted entities in. The same applies when the short name is also the name
   of an entity of another type in the episode: edges name endpoints by name only, so they could not
   be attributed and nothing is guessed.
-- **Same type only.** A Person `Sol` never matches an Organization `Sol Industries`. Parent and
+- **Same type only.** A Person `Dana` never matches an Organization `Dana Industries`. Parent and
   child types do not match each other (Person against Employee). The flag is read from the short
   name's own type and is **not inherited** through `parent`: an `Employee` under a flagged `Person`
   is unaffected unless it sets the flag itself.
 - **Edges.** Edges that named the short mention are rewritten to the full name. An edge between the
-  two mentions (`Sol` → `Sol Amour`) relates one entity to itself and is dropped.
+  two mentions (`Dana` → `Dana Whitfield`) relates one entity to itself and is dropped.
 - **Scope.** The rule above compares only entities extracted from the same episode; initials,
   surname-only mentions and nicknames are not handled. Existing graphs are not repaired. For
   documents, see [Document scope](#document-scope) below.
 - **No aliases (#972).** A short-name merge does **not** record the short form as an
   [alias](ipc-mcp-reference.md#entity-aliases-issue-959) of the surviving entity. Aliases match
-  group-wide and persist, so one merge of `Sol` into `Sol Amour` would make every later bare `Sol`,
-  in any document, resolve to `Sol Amour`, and the alias would outlive the episode that justified
-  it. A first name is too weak an identifier for that. A later episode that says only `Sol` is
+  group-wide and persist, so one merge of `Dana` into `Dana Whitfield` would make every later bare `Dana`,
+  in any document, resolve to `Dana Whitfield`, and the alias would outlive the episode that justified
+  it. A first name is too weak an identifier for that. A later episode that says only `Dana` is
   therefore a new entity. Aliases come only from deliberate sources: `knowledge_merge_entities` and
   `same_as` corrections, and the host's `aliases` on `knowledge_assert_entity`. See
   [ADR-0959](adr/0959-entity-aliases.md).

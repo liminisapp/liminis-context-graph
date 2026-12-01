@@ -39,8 +39,8 @@ const NAMES: [&str; 8] = [
     "Tomas Kowalski",
     "Lena Moreau",
     "Marlin Core",
-    "Sol Amour",
-    "Sol",
+    "Dana Whitfield",
+    "Dana",
     "Mira Okafor",
 ];
 const GROUP: [&str; 4] = ["Alice", "Bob", "Tomas Kowalski", "Lena Moreau"];
@@ -201,21 +201,21 @@ fn canned() -> Vec<ExtractionResult> {
         ),
         extraction(&names, clique),
         extraction(
-            &["Sol Amour", "Mira Okafor", "Sol"],
+            &["Dana Whitfield", "Mira Okafor", "Dana"],
             vec![
                 edge(
-                    "Sol Amour",
+                    "Dana Whitfield",
                     "Mira Okafor",
                     "KNOWS",
-                    "Sol Amour met Mira Okafor",
+                    "Dana Whitfield met Mira Okafor",
                 ),
-                edge("Sol", "Mira Okafor", "KNOWS", "Sol waved at Mira Okafor"),
+                edge("Dana", "Mira Okafor", "KNOWS", "Dana waved at Mira Okafor"),
             ],
         ),
     ]
 }
 
-const DOC: &str = "## Kickoff\n\nMarlin Core has a stakeholder.\n\n## Budget\n\nThe group discussed the budget.\n\n## People\n\nSol met Mira.\n";
+const DOC: &str = "## Kickoff\n\nMarlin Core has a stakeholder.\n\n## Budget\n\nThe group discussed the budget.\n\n## People\n\nDana met Mira.\n";
 
 async fn process_document(state: &Arc<AppState>, content: &str) -> Value {
     let req = IpcRequest {
@@ -316,21 +316,21 @@ async fn partially_changed_document_counts_only_extracted_units() {
     let mut queue = canned();
     // The re-extraction of the edited "People" section.
     queue.push(extraction(
-        &["Sol Amour", "Mira Okafor", "Sol"],
+        &["Dana Whitfield", "Mira Okafor", "Dana"],
         vec![
             edge(
-                "Sol Amour",
+                "Dana Whitfield",
                 "Mira Okafor",
                 "KNOWS",
-                "Sol Amour met Mira Okafor",
+                "Dana Whitfield met Mira Okafor",
             ),
-            edge("Sol", "Mira Okafor", "KNOWS", "Sol waved at Mira Okafor"),
+            edge("Dana", "Mira Okafor", "KNOWS", "Dana waved at Mira Okafor"),
         ],
     ));
     let state = make_state(Arc::clone(&db), queue);
     process_document(&state, DOC).await;
 
-    let edited = DOC.replace("Sol met Mira.", "Sol met Mira again.");
+    let edited = DOC.replace("Dana met Mira.", "Dana met Mira again.");
     let r = process_document(&state, &edited).await;
     assert_eq!(r["extraction_calls"], 1, "{r}");
     assert_eq!(r["edges_literal_repointed"], 0, "{r}");

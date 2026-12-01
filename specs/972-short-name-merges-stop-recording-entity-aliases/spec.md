@@ -27,8 +27,8 @@ Short-name merges stop recording aliases. Aliases come only from deliberate sour
 ## Acceptance criteria
 
 1. In `crates/core/tests/it/entity_aliases.rs`, replace `short_name_merge_records_alias_and_later_episode_resolves` with a test that:
-   - runs a within-episode short-name merge (\"Sol Amour\" then \"Sol\"), giving one entity with `dedup_paths.short_name` 1 and `aliases == []`;
-   - then ingests a later episode naming only \"Sol\", which does **not** resolve through an alias (`dedup_paths.alias` 0).
+   - runs a within-episode short-name merge (\"Dana Whitfield\" then \"Dana\"), giving one entity with `dedup_paths.short_name` 1 and `aliases == []`;
+   - then ingests a later episode naming only \"Dana\", which does **not** resolve through an alias (`dedup_paths.alias` 0).
 2. The other `entity_aliases` tests (host assert, merge, ambiguity, scope, replay and dump) and the short-name tests pass unchanged, apart from assertions on aliases recorded by short-name merges.
 3. Docs say aliases are recorded by merges, corrections and host asserts, and **not** by short-name merges, with the reason (group-wide and persistent; first names are weak identifiers):
    - `docs/adr/0959-entity-aliases.md`: amend the Decision item \"Short-name merge\" and the Consequences;
@@ -59,16 +59,16 @@ Aliases should come only from deliberate sources: entity merges and `same_as` co
 
 ### User Story 1 - A short-name merge does not create a lasting alias (Priority: P1)
 
-An integrator ingests an episode in which "Sol Amour" and "Sol" appear. The two are merged into one entity within that episode, as today. The short form "Sol" is not stored as an alias of the surviving entity.
+An integrator ingests an episode in which "Dana Whitfield" and "Dana" appear. The two are merged into one entity within that episode, as today. The short form "Dana" is not stored as an alias of the surviving entity.
 
 **Why this priority**: This is the behavioral fix. It stops the weak, group-wide, persistent resolution from entering users' graphs and WALs.
 
-**Independent Test**: Ingest one episode with "Sol Amour" then "Sol". Verify one entity remains, the short-name dedup path counter is 1, and the entity's alias list is empty.
+**Independent Test**: Ingest one episode with "Dana Whitfield" then "Dana". Verify one entity remains, the short-name dedup path counter is 1, and the entity's alias list is empty.
 
 **Acceptance Scenarios**:
 
-1. **Given** an episode naming "Sol Amour" and then "Sol", **When** it is ingested, **Then** one entity results, `dedup_paths.short_name` is 1, and its `aliases` is empty.
-2. **Given** that merge has happened, **When** a later episode names only "Sol", **Then** it does not resolve through an alias (`dedup_paths.alias` is 0).
+1. **Given** an episode naming "Dana Whitfield" and then "Dana", **When** it is ingested, **Then** one entity results, `dedup_paths.short_name` is 1, and its `aliases` is empty.
+2. **Given** that merge has happened, **When** a later episode names only "Dana", **Then** it does not resolve through an alias (`dedup_paths.alias` is 0).
 
 ---
 
@@ -119,7 +119,7 @@ Readers of the ADR, reference, ontology guide, integrator guide and the unreleas
 - **FR-004**: Aliases MUST continue to be recorded by `knowledge_merge_entities`, by `same_as` corrections (the merged-away name), and by host-supplied `aliases` on `knowledge_assert_entity`.
 - **FR-005**: Alias storage, the storage migration, alias matching (`dedup_paths.alias` and `alias_ambiguous`), the merged-away-name-resolves-to-survivor rule, and the `entity_aliases` feature string MUST be unchanged.
 - **FR-006**: Alias-recording plumbing that exists only to carry short-name merges to alias recording MUST be removed where nothing else uses it.
-- **FR-007**: The test `short_name_merge_records_alias_and_later_episode_resolves` MUST be replaced by a test that runs a within-episode "Sol Amour" then "Sol" merge, asserts one entity with `dedup_paths.short_name` 1 and `aliases == []`, then ingests a later episode naming only "Sol" and asserts `dedup_paths.alias` is 0.
+- **FR-007**: The test `short_name_merge_records_alias_and_later_episode_resolves` MUST be replaced by a test that runs a within-episode "Dana Whitfield" then "Dana" merge, asserts one entity with `dedup_paths.short_name` 1 and `aliases == []`, then ingests a later episode naming only "Dana" and asserts `dedup_paths.alias` is 0.
 - **FR-008**: The other `entity_aliases` tests (host assert, merge, ambiguity, scope, replay, dump) and the short-name tests MUST pass unchanged, except for assertions about aliases recorded by short-name merges.
 - **FR-009**: The ADR for entity aliases MUST be amended in its Decision item "Short-name merge" and its Consequences to state that short-name merges do not record aliases, and why.
 - **FR-010**: The IPC/MCP reference MUST be updated in the alias recording table (the short-name row) and the `entity_aliases` feature row.
@@ -131,7 +131,7 @@ Readers of the ADR, reference, ontology guide, integrator guide and the unreleas
 ### Key Entities
 
 - **Alias**: An alternative name stored on an entity and matched group-wide by exact match; persists independent of the episode that introduced it.
-- **Short-name merge**: A within-episode fold of a short form (e.g. "Sol") into a fuller name (e.g. "Sol Amour"); unchanged except that it no longer yields an alias.
+- **Short-name merge**: A within-episode fold of a short form (e.g. "Dana") into a fuller name (e.g. "Dana Whitfield"); unchanged except that it no longer yields an alias.
 
 ## Success Criteria *(mandatory)*
 

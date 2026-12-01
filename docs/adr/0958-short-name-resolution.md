@@ -7,12 +7,12 @@
 ## Context
 
 An episode that names a person in full once and by first name afterwards produces two Person
-entities ("Sol A." and "Sol"). After about 100 episodes of a real rebuild, 18 of 100 Person entities
+entities ("Dana W." and "Dana"). After about 100 episodes of a real rebuild, 18 of 100 Person entities
 were first-name duplicates of a full-name Person. Phase B resolution tries an exact case-insensitive
 name match, then embedding candidates with the identifier veto
 ([ADR-0650](0650-identifier-mismatch-veto-for-extraction-dedup.md)), then the LLM check
 ([ADR-0652](0652-llm-verified-extraction-dedup-via-extractor.md)). Nothing ties a bare first name to
-a longer name of the same type, and "Sol" and "Sol A." embed too far apart to become candidates.
+a longer name of the same type, and "Dana" and "Dana W." embed too far apart to become candidates.
 Phase B also resolves each extracted entity independently against the *persisted* graph; entities
 of one batch are never related to each other.
 
@@ -30,8 +30,8 @@ candidates: merge nothing and count `short_name_ambiguous`.
 
 The planner is a pure function in `crates/core/src/short_name.rs` (`plan_short_name_merges`) that
 evaluates all pairs against the original list, so output order cannot change the result. A merged-away
-name still counts as a candidate for a shorter name (`Sol`, `Sol A.`, `Sol A. Smith`: `Sol` is
-ambiguous, `Sol A.` merges). A unique target is never itself a merge source, so no transitive
+name still counts as a candidate for a shorter name (`Dana`, `Dana W.`, `Dana W. Smith`: `Dana` is
+ambiguous, `Dana W.` merges). A unique target is never itself a merge source, so no transitive
 resolution is needed. The matching helpers are public so part B can reuse them.
 
 ### Where it runs: a rewrite before anything index-aligned exists
@@ -50,14 +50,14 @@ statements (replay is unaffected, no migration), and index alignment holds by co
 ### Edges carry names only: the shared-name guard
 
 Phase C maps a *name* to a UUID per kind, and a name used by two kinds is `Ambiguous`. Rewriting
-every edge naming "Sol" is therefore wrong when an entity of another type is also named "Sol": its
+every edge naming "Dana" is therefore wrong when an entity of another type is also named "Dana": its
 edges are indistinguishable from the Person's. In that case the short name is **not merged and is
 counted as ambiguous** — no new counter, and a wrong re-point never happens. (The guard looks at any
 other-type entity of that name, merged or not, since a merged one would claim the same edges.)
 
 ### Merge-induced self-edges are dropped
 
-An edge between the two mentions ("Sol" → "Sol Amour") becomes a same-name edge. Under an ontology a
+An edge between the two mentions ("Dana" → "Dana Whitfield") becomes a same-name edge. Under an ontology a
 same-name edge is normally the sanctioned literal-object self-loop
 ([ADR-0823](0823-literal-object-edges-as-self-loops.md), [ADR-0950](0950-literal-object-repoint-and-flag.md)),
 but this one is a relation between two mentions of one entity, so it is dropped silently in every

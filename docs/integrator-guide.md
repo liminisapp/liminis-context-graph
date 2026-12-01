@@ -241,8 +241,8 @@ the `request_size_limits` feature. See
 
 **Aliases and duplicate entities (#959).** If your app already knows alternative names for an
 entity (a person page's `aliases:` frontmatter, say), pass them when you assert it:
-`knowledge_assert_entity` with `{"name": "Sol Amour", "aliases": ["Sol", "S. Amour"]}`. A later
-extraction of `Sol` in the same group and kind resolves to that entity instead of creating a
+`knowledge_assert_entity` with `{"name": "Dana Whitfield", "aliases": ["Dana", "D. Whitfield"]}`. A later
+extraction of `Dana` in the same group and kind resolves to that entity instead of creating a
 duplicate. Aliases are added to the entity's existing set on every call, never replaced, and
 entities read back with `aliases`. To clean up duplicates that already exist, merge them with
 `knowledge_merge_entities`: the merged-away name and its aliases become aliases of the survivor, so

@@ -7,14 +7,14 @@
 
 ## Problem
 
-Within a single episode, a person named in full once and by first name afterwards becomes two Person entities (\"Sol A.\" and \"Sol\"). After ~100 episodes of a real rebuild, 18 of 100 Person entities were first-name duplicates of a full-name Person.
+Within a single episode, a person named in full once and by first name afterwards becomes two Person entities (\"Dana W.\" and \"Dana\"). After ~100 episodes of a real rebuild, 18 of 100 Person entities were first-name duplicates of a full-name Person.
 
 Phase B resolution in `crates/core/src/episode.rs` (see `DedupPathCounts`) works in this order:
 1. an exact case-insensitive name match;
 2. embedding candidates with the identifier veto (ADR-0650);
 3. the LLM check (ADR-0652).
 
-Nothing ties a bare first name to a longer name of the same type, and \"Sol\" and \"Sol A.\" embed too far apart to become candidates.
+Nothing ties a bare first name to a longer name of the same type, and \"Dana\" and \"Dana W.\" embed too far apart to become candidates.
 
 ## Change
 
@@ -28,7 +28,7 @@ Before the usual resolution steps, look at each extracted entity whose type has 
 
 Matching rules:
 - compare case-insensitively, after trimming and collapsing whitespace;
-- whole tokens only, so \"Sol\" matches \"Sol A.\" and \"Sol Amour\", \"So\" matches neither, and \"Sol A.\" matches \"Sol A. Smith\";
+- whole tokens only, so \"Dana\" matches \"Dana W.\" and \"Dana Whitfield\", \"Da\" matches neither, and \"Dana W.\" matches \"Dana W. Smith\";
 - the shorter name must have fewer tokens than the longer one.
 
 Outcomes:
@@ -41,8 +41,8 @@ Add `short_name` and `short_name_ambiguous` to `DedupPathCounts`, and to everywh
 
 ## Acceptance criteria
 
-1. With `short_name_resolution: true` on Person, a canned-output fixture that names \"Sol Amour\" once and \"Sol\" afterwards in one episode yields a single Person entity, and every edge points at it.
-2. \"Sol Amour\" and \"Sol Brandt\" in the same episode, plus a bare \"Sol\": no merge, and `short_name_ambiguous` is 1.
+1. With `short_name_resolution: true` on Person, a canned-output fixture that names \"Dana Whitfield\" once and \"Dana\" afterwards in one episode yields a single Person entity, and every edge points at it.
+2. \"Dana Whitfield\" and \"Dana Brandt\" in the same episode, plus a bare \"Dana\": no merge, and `short_name_ambiguous` is 1.
 3. Without the flag, or on a type without it, behaviour is unchanged (existing dedup tests pass unmodified).
 4. The ontology hash is unchanged for ontologies that don't set the field (regression test).
 5. Docs (`docs/ontology.md`, `docs/ipc-mcp-reference.md`) and a changelog fragment. It ships as a patch, with no storage migration.
@@ -55,7 +55,7 @@ Add `short_name` and `short_name_ambiguous` to `DedupPathCounts`, and to everywh
 
 ## Background
 
-Community report #952 found that when an episode names a person in full once and by first name afterwards, ingestion produces two separate Person entities (e.g. "Sol A." and "Sol"). In a real rebuild, after about 100 episodes, 18 of 100 Person entities were first-name duplicates of a full-name Person. This fragments the graph: facts about one person are split across entities, and counts and searches are skewed.
+Community report #952 found that when an episode names a person in full once and by first name afterwards, ingestion produces two separate Person entities (e.g. "Dana W." and "Dana"). In a real rebuild, after about 100 episodes, 18 of 100 Person entities were first-name duplicates of a full-name Person. This fragments the graph: facts about one person are split across entities, and counts and searches are skewed.
 
 Entity resolution today tries, in order: an exact case-insensitive name match; embedding-similarity candidates with the identifier veto (ADR-0650); then the LLM check (ADR-0652). Nothing links a bare first name to a longer name of the same type, and the two names embed too far apart to become candidates, so none of the existing steps catches it.
 
@@ -65,16 +65,16 @@ This issue is part A of #952: a deterministic, opt-in, within-episode rule. Part
 
 ### User Story 1 - First-name mention merges into the full-name entity (Priority: P1)
 
-An ontology author turns on short-name resolution for the Person type. When an episode names "Sol Amour" in full and later refers to "Sol", ingestion produces one Person entity, and every fact the model attached to "Sol" belongs to "Sol Amour".
+An ontology author turns on short-name resolution for the Person type. When an episode names "Dana Whitfield" in full and later refers to "Dana", ingestion produces one Person entity, and every fact the model attached to "Dana" belongs to "Dana Whitfield".
 
 **Why this priority**: This is the reported defect and the core value of the change.
 
-**Independent Test**: Ingest a canned-output episode that extracts "Sol Amour" and "Sol" as Person entities, with edges attached to each. Use an ontology with the flag set on Person. Assert there is one Person entity and that every edge points at it.
+**Independent Test**: Ingest a canned-output episode that extracts "Dana Whitfield" and "Dana" as Person entities, with edges attached to each. Use an ontology with the flag set on Person. Assert there is one Person entity and that every edge points at it.
 
 **Acceptance Scenarios**:
 
-1. **Given** Person has `short_name_resolution: true` and an episode extracts "Sol Amour" and "Sol", **When** the episode is processed, **Then** one Person entity results and all edges that referenced either name point at it.
-2. **Given** the same setup and an episode extracting "Sol A." and "Sol", **When** processed, **Then** they merge (whole-token prefix, trailing punctuation belongs to the token).
+1. **Given** Person has `short_name_resolution: true` and an episode extracts "Dana Whitfield" and "Dana", **When** the episode is processed, **Then** one Person entity results and all edges that referenced either name point at it.
+2. **Given** the same setup and an episode extracting "Dana W." and "Dana", **When** processed, **Then** they merge (whole-token prefix, trailing punctuation belongs to the token).
 3. **Given** the merged full-name entity, **When** resolution continues, **Then** it resolves against the existing graph by the normal steps (exact match, embedding candidates with identifier veto, LLM check), exactly as if the model had only ever extracted the full name.
 
 ---
@@ -85,12 +85,12 @@ When a bare name could belong to more than one full-name entity in the same epis
 
 **Why this priority**: A wrong merge corrupts the graph and is hard to undo. A missed merge is just the status quo.
 
-**Independent Test**: Ingest an episode extracting "Sol Amour", "Sol Brandt" and "Sol". Assert that no merge happens, all three entities remain, and `short_name_ambiguous` is 1.
+**Independent Test**: Ingest an episode extracting "Dana Whitfield", "Dana Brandt" and "Dana". Assert that no merge happens, all three entities remain, and `short_name_ambiguous` is 1.
 
 **Acceptance Scenarios**:
 
-1. **Given** the flag is set on Person and an episode extracts "Sol Amour", "Sol Brandt" and "Sol", **When** processed, **Then** nothing is merged and `short_name_ambiguous` is 1.
-2. **Given** an episode extracting "Sol", "Sol A." and "Sol A. Smith", **When** processed, **Then** "Sol" has two candidates and is counted as ambiguous, while "Sol A." has exactly one candidate and resolves to "Sol A. Smith".
+1. **Given** the flag is set on Person and an episode extracts "Dana Whitfield", "Dana Brandt" and "Dana", **When** processed, **Then** nothing is merged and `short_name_ambiguous` is 1.
+2. **Given** an episode extracting "Dana", "Dana W." and "Dana W. Smith", **When** processed, **Then** "Dana" has two candidates and is counted as ambiguous, while "Dana W." has exactly one candidate and resolves to "Dana W. Smith".
 
 ---
 
@@ -128,16 +128,16 @@ Operators can see how often short-name merges and ambiguities occur, and clients
 
 ### Edge Cases
 
-- **Case and whitespace**: "  sol   amour " and "Sol" compare equal after trimming, collapsing whitespace and ignoring case.
-- **Partial-token prefix**: "So" is not a match for "Sol A." or "Sol Amour"; matching is whole-token only.
-- **Equal token counts**: "Sol Amour" and "Sol Brandt" never match each other, because the shorter name must have strictly fewer tokens.
+- **Case and whitespace**: "  dana   whitfield " and "Dana" compare equal after trimming, collapsing whitespace and ignoring case.
+- **Partial-token prefix**: "Da" is not a match for "Dana W." or "Dana Whitfield"; matching is whole-token only.
+- **Equal token counts**: "Dana Whitfield" and "Dana Brandt" never match each other, because the shorter name must have strictly fewer tokens.
 - **Identical names**: names that are equal after normalisation are not a short/long pair. The existing exact-match step handles them.
-- **Different types**: a Person "Sol" and an Organization "Sol Industries" in the same episode never match, because the types differ.
+- **Different types**: a Person "Dana" and an Organization "Dana Industries" in the same episode never match, because the types differ.
 - **Flag on the short name's type only**: the rule is driven by the type of the short name. Because candidates must be the same type, it applies to the pair only when that type has the flag.
 - **Type inheritance**: the flag is not inherited through `parent`. A subtype of Person without the flag is unaffected, and a subtype with the flag set on its own is eligible.
 - **Name in another episode**: if the full name only appears in a different episode, nothing merges (part B).
 - **Facts on the short name**: attributes, summaries and edges the model attached to the short-name mention go to the full-name entity and are not lost.
-- **Chain of prefixes**: with "Sol", "Sol A." and "Sol A. Smith", each name is evaluated against all other same-type names in the episode, as described in User Story 2.
+- **Chain of prefixes**: with "Dana", "Dana W." and "Dana W. Smith", each name is evaluated against all other same-type names in the episode, as described in User Story 2.
 
 ## Requirements *(mandatory)*
 
@@ -170,8 +170,8 @@ Operators can see how often short-name merges and ambiguities occur, and clients
 
 ### Measurable Outcomes
 
-- **SC-001**: With the flag on Person, an episode naming "Sol Amour" and later "Sol" produces exactly one Person entity, and every edge points to it.
-- **SC-002**: An episode with "Sol Amour", "Sol Brandt" and a bare "Sol" produces no merge, and `short_name_ambiguous` is 1.
+- **SC-001**: With the flag on Person, an episode naming "Dana Whitfield" and later "Dana" produces exactly one Person entity, and every edge points to it.
+- **SC-002**: An episode with "Dana Whitfield", "Dana Brandt" and a bare "Dana" produces no merge, and `short_name_ambiguous` is 1.
 - **SC-003**: With the flag unset or on a different type, the existing dedup tests pass unmodified.
 - **SC-004**: A regression test shows the ontology hash is unchanged for ontologies that don't set the field.
 - **SC-005**: The new counters are present in the process result, schemas and telemetry, and `knowledge_get_ontology` returns the flag.
@@ -180,7 +180,7 @@ Operators can see how often short-name merges and ambiguities occur, and clients
 ## Assumptions
 
 - The rule runs on the entities extracted from a single episode, before any graph lookup.
-- Tokens are whitespace-separated after normalisation. Punctuation stays attached to its token, so "A." is a different token from "A". This is why "Sol A." matches "Sol A. Smith" but is not a plain prefix of "Sol Alvarez".
+- Tokens are whitespace-separated after normalisation. Punctuation stays attached to its token, so "A." is a different token from "A". This is why "Dana W." matches "Dana W. Smith" but is not a plain prefix of "Dana Walsh".
 - Normalisation is case-insensitive and trims and collapses whitespace only. It does not remove diacritics or punctuation.
 - If an episode extracts several entities with the same normalised full name, they are the same entity for this rule. This case is reached through the existing exact-match handling, and the rule does not treat them as separate candidates that cause ambiguity.
 - "Resolve to that entity" means the short-name entity is merged into the full-name one, so a single entity remains.

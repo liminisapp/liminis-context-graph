@@ -8,7 +8,7 @@
 ## Context
 
 Part A merges a first-name mention into the full-name entity within **one** episode. A later
-document that says only "Sol" still creates a new Person: entities have no alias storage, and a
+document that says only "Dana" still creates a new Person: entities have no alias storage, and a
 merged-away entity stays as a `Merged` tombstone that later extraction never uses to redirect the old
 name to the survivor. Hosts also hold per-person aliases (a person page's `aliases:` frontmatter)
 and had no way to hand them to the service.
