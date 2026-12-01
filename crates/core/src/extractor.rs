@@ -792,7 +792,7 @@ impl AnthropicExtractor {
                     if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
                         continue;
                     }
-                    return Err(miss.into_error("consolidate_summary"));
+                    return Err(miss.to_error("consolidate_summary"));
                 }
             };
             return parse_consolidation_reply(content);
@@ -891,7 +891,7 @@ impl AnthropicExtractor {
                         // Name the stop reason and block types rather than reporting a batch
                         // truncation; a truncated *answer* (text present) stays ClassifyTruncated.
                         if let Err(miss) = anthropic_answer_text(&resp) {
-                            return Err(miss.into_error("classify_entities"));
+                            return Err(miss.to_error("classify_entities"));
                         }
                         return Err(Error::ClassifyTruncated {
                             max_tokens: current,
@@ -901,7 +901,7 @@ impl AnthropicExtractor {
             }
 
             let content =
-                anthropic_answer_text(&resp).map_err(|m| m.into_error("classify_entities"))?;
+                anthropic_answer_text(&resp).map_err(|m| m.to_error("classify_entities"))?;
 
             let json_str = extract_json_block(content);
             let types: Vec<String> = serde_json::from_str(json_str)?;
@@ -963,7 +963,7 @@ impl AnthropicExtractor {
                     if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
                         continue;
                     }
-                    return Err(miss.into_error("judge_duplicates"));
+                    return Err(miss.to_error("judge_duplicates"));
                 }
             };
             return Ok(dedup_judge::parse_verdicts(content, pairs.len()));
@@ -1062,7 +1062,7 @@ impl AnthropicExtractor {
                         // No text block at all: adaptive thinking spent the budget (issue #975).
                         // See `do_classify_entities`.
                         if let Err(miss) = anthropic_answer_text(&resp) {
-                            return Err(miss.into_error("classify_relations"));
+                            return Err(miss.to_error("classify_relations"));
                         }
                         return Err(Error::ClassifyTruncated {
                             max_tokens: current,
@@ -1072,7 +1072,7 @@ impl AnthropicExtractor {
             }
 
             let content =
-                anthropic_answer_text(&resp).map_err(|m| m.into_error("classify_relations"))?;
+                anthropic_answer_text(&resp).map_err(|m| m.to_error("classify_relations"))?;
 
             let json_str = extract_json_block(content);
             let types: Vec<String> = serde_json::from_str(json_str)?;
@@ -2508,7 +2508,7 @@ impl NoTextBlock {
 
     /// The `Error::Ipc` for this miss. Keeps the historical "response missing content text"
     /// wording and appends `stop_reason=… blocks=[…]`.
-    fn into_error(&self, call: &str) -> Error {
+    fn to_error(&self, call: &str) -> Error {
         Error::Ipc(format!("{call} response missing content text ({self})"))
     }
 }
@@ -4635,7 +4635,7 @@ mod tests {
             miss.to_string(),
             "stop_reason=max_tokens blocks=[thinking,redacted_thinking]"
         );
-        let msg = miss.into_error("x").to_string();
+        let msg = miss.to_error("x").to_string();
         assert!(
             !msg.contains(THINKING_SENTINEL) && !msg.contains("SECRET"),
             "{msg}"
