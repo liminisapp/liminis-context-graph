@@ -21,6 +21,78 @@
         }
       ]
     },
+    "DedupPaths": {
+      "description": "Entity-resolution outcomes by path for this chunk.",
+      "properties": {
+        "adapter_rejected": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "alias": {
+          "description": "Names resolved through exactly one entity's alias, or through a merged-away name's\nsurvivor (#959).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "alias_ambiguous": {
+          "description": "Names matching the alias of more than one entity; nothing merged (#959).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "embedding_merge": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exact_name": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "llm_confirmed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "llm_rejected": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "llm_unavailable": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "salvage_vetoed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "short_name": {
+          "description": "First-name mentions merged into a same-episode full-name entity (#958).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "short_name_ambiguous": {
+          "description": "First-name mentions left alone because the target was ambiguous (#958).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vetoed": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "exact_name",
+        "embedding_merge",
+        "vetoed",
+        "adapter_rejected",
+        "llm_confirmed",
+        "llm_rejected",
+        "llm_unavailable",
+        "salvage_vetoed",
+        "short_name",
+        "short_name_ambiguous",
+        "alias",
+        "alias_ambiguous"
+      ],
+      "type": "object"
+    },
     "DocumentChunk": {
       "description": "One chunk of the submitted document.",
       "properties": {
@@ -183,6 +255,14 @@
       "description": "`true` only when the request's `deadline_ms` elapsed after the commit step began, so the\nwrite completed anyway. Omitted otherwise.",
       "type": "boolean"
     },
+    "dedup_paths": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/DedupPaths"
+        }
+      ],
+      "description": "Entity-resolution outcomes by path, each key summed across the units this call\nextracted; same keys as on `knowledge_process_chunk`. Every key is `0` when nothing was\nextracted."
+    },
     "doc_id": {
       "description": "The document's `doc_id`, as submitted.",
       "type": "string"
@@ -191,8 +271,69 @@
       "description": "Wall-clock duration of the call, in seconds.",
       "type": "number"
     },
+    "edges_dropped_malformed": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_dropped_self_loop": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_dropped_unresolvable": {
+      "description": "Summed across the units this call extracted; same name and meaning as on\n`knowledge_process_chunk`. `0` when nothing was extracted.",
+      "minimum": 0,
+      "type": "integer"
+    },
     "edges_extracted": {
       "description": "Relationships extracted across all calls of this ingest.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_group_collapsed": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_group_flagged": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_literal_misattached": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_literal_object": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_literal_repointed": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_reclassified_unclassified": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_signature_mismatch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_suspected_misattachment": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_swapped": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "entities_dropped_malformed": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "entities_dropped_source_id": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "entities_reclassified_unclassified": {
       "minimum": 0,
       "type": "integer"
     },
@@ -293,6 +434,22 @@
     "mode_transition_superseded_episode_uuids",
     "nodes_extracted",
     "edges_extracted",
+    "edges_dropped_unresolvable",
+    "edges_dropped_self_loop",
+    "edges_reclassified_unclassified",
+    "edges_swapped",
+    "edges_signature_mismatch",
+    "edges_literal_object",
+    "edges_literal_repointed",
+    "edges_literal_misattached",
+    "edges_group_collapsed",
+    "edges_group_flagged",
+    "edges_suspected_misattachment",
+    "entities_reclassified_unclassified",
+    "entities_dropped_malformed",
+    "entities_dropped_source_id",
+    "edges_dropped_malformed",
+    "dedup_paths",
     "duration_seconds"
   ],
   "title": "knowledge_process_document result",

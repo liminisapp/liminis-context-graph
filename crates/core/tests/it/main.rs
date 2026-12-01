@@ -37,6 +37,7 @@ mod db_dedup;
 mod dedup_integration;
 mod default_group_warning;
 mod degraded_startup;
+mod document_counters;
 mod document_mode;
 mod document_supersession;
 mod edge_direction;

@@ -1469,6 +1469,23 @@ async fn test_knowledge_process_document_ok() {
         "mode_transition_superseded_episode_uuids",
         "nodes_extracted",
         "edges_extracted",
+        // #976: summed extraction counters, same names as `knowledge_process_chunk`.
+        "edges_dropped_unresolvable",
+        "edges_dropped_self_loop",
+        "edges_reclassified_unclassified",
+        "edges_swapped",
+        "edges_signature_mismatch",
+        "edges_literal_object",
+        "edges_literal_repointed",
+        "edges_literal_misattached",
+        "edges_group_collapsed",
+        "edges_group_flagged",
+        "edges_suspected_misattachment",
+        "entities_reclassified_unclassified",
+        "entities_dropped_malformed",
+        "entities_dropped_source_id",
+        "edges_dropped_malformed",
+        "dedup_paths",
         "duration_seconds",
     ] {
         assert!(r.get(k).is_some(), "expected key {k}: {v}");

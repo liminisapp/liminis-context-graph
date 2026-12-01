@@ -27,7 +27,9 @@ use super::context::{render, ContextInput};
 use super::diff::{diff, Baseline, Classification};
 use super::DocRevisionRecord;
 use crate::app_state::{load_db, AppState};
-use crate::episode::{self, DocumentEpisode, EpisodeOpts, SupersedePolicy, WritePath};
+use crate::episode::{
+    self, DocumentEpisode, EpisodeOpts, ExtractionCounters, SupersedePolicy, WritePath,
+};
 use crate::error::Error;
 use crate::origin::Origin;
 use crate::types::SourceType;
@@ -310,7 +312,7 @@ pub async fn process_document(
                 chunk_json(c, &m.name, m.classification, &eps, &[])
             })
             .collect();
-        return Ok(json!({
+        let mut body = json!({
             "success": true,
             "status": "unchanged",
             "doc_id": req.doc_id,
@@ -328,7 +330,9 @@ pub async fn process_document(
             "nodes_extracted": 0,
             "edges_extracted": 0,
             "duration_seconds": started.elapsed().as_secs_f64(),
-        }));
+        });
+        merge_counters(&mut body, &ExtractionCounters::default());
+        return Ok(body);
     }
 
     // ── Pending writes: one episode per unit of every added/changed chunk ────
@@ -346,6 +350,9 @@ pub async fn process_document(
     let mut extraction_calls = 0usize;
     let mut nodes_extracted = 0usize;
     let mut edges_extracted = 0usize;
+    // #976: the other per-extraction counters `knowledge_process_chunk` reports, summed over
+    // the units this call extracted. Failed units abort the call, so only completed ones count.
+    let mut counters = ExtractionCounters::default();
     let mut new_episode_uuids: Vec<String> = Vec::new();
     let mut extracted_so_far = 0usize;
     for (i, (m, chunk)) in d.matches.iter().zip(&chunked.chunks).enumerate() {
@@ -441,6 +448,7 @@ pub async fn process_document(
             })?;
             nodes_extracted += result.nodes_extracted;
             edges_extracted += result.edges_extracted;
+            counters += ExtractionCounters::from_result(&result);
             unit_uuids.push(result.episode_uuid);
             extracted_so_far += 1;
             progress(
@@ -651,7 +659,7 @@ pub async fn process_document(
         .filter(|o| o.classification == Classification::Changed)
         .flat_map(|o| o.previous_episode_uuids.iter().cloned())
         .collect();
-    Ok(json!({
+    let mut body = json!({
         "success": true,
         "status": "committed",
         "doc_id": req.doc_id,
@@ -670,7 +678,22 @@ pub async fn process_document(
         "nodes_extracted": nodes_extracted,
         "edges_extracted": edges_extracted,
         "duration_seconds": started.elapsed().as_secs_f64(),
-    }))
+    });
+    merge_counters(&mut body, &counters);
+    Ok(body)
+}
+
+/// Adds the summed extraction counters (#976) to a result body, under the names and shapes
+/// `knowledge_process_chunk` uses. The set of keys comes from [`ExtractionCounters`]'s own
+/// serialization, so a counter added there appears here with no edit to this function. The
+/// published `ProcessDocumentResult` schema and the docs are maintained by hand; the
+/// `document_counters` drift test fails until a new key is added there too.
+fn merge_counters(body: &mut Value, counters: &ExtractionCounters) {
+    if let (Some(obj), Ok(Value::Object(c))) =
+        (body.as_object_mut(), serde_json::to_value(counters))
+    {
+        obj.extend(c);
+    }
 }
 
 /// Whether `req` carries the same document metadata as revision `prev`: `title`, `source_path`,

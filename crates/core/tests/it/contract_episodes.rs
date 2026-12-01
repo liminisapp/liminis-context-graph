@@ -112,6 +112,15 @@ async fn process_document_commit_change_unchanged() {
     breaks(m, &first, "/chunks/0", "classification");
     breaks(m, &first, "/chunks/0", "episode_uuids");
     breaks(m, &first, "/chunks/0", "content_hash");
+    // #976: the summed extraction counters, same names and shapes as `knowledge_process_chunk`.
+    breaks(m, &first, "", "edges_literal_repointed");
+    breaks(m, &first, "", "edges_group_collapsed");
+    breaks(m, &first, "", "edges_dropped_malformed");
+    breaks(m, &first, "", "dedup_paths");
+    breaks(m, &first, "/dedup_paths", "short_name");
+    breaks(m, &first, "/dedup_paths", "alias_ambiguous");
+    retyped(m, &first, "/edges_group_flagged", json!("0"));
+    retyped(m, &first, "/dedup_paths/exact_name", json!(1.5));
     retyped(m, &first, "/status", json!("pending"));
     retyped(m, &first, "/chunks/0/classification", json!("removed"));
     retyped(m, &first, "/extraction_calls", json!("3"));
@@ -173,6 +182,15 @@ async fn process_document_commit_change_unchanged() {
     assert_eq!(third["status"], "unchanged");
     assert_eq!(third["extraction_calls"], 0);
     assert!(third.get("committed_at").is_none());
+    // #976: every counter is present and 0 when nothing was extracted.
+    assert_eq!(third["edges_literal_repointed"], 0);
+    assert!(third["dedup_paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v == 0));
+    breaks(m, &third, "", "edges_swapped");
+    breaks(m, &third, "/dedup_paths", "short_name");
     breaks(m, &third, "", "chunks");
     retyped(m, &third, "/revision_id", Value::Null);
 
