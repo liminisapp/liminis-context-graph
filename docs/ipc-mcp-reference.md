@@ -2277,8 +2277,8 @@ Two deliberate sources record an alias:
 
 A [short-name merge](ontology.md#short-name-resolution-short_name_resolution) (#958) records **no**
 alias (#972). Aliases match group-wide and persist after the episode that justified them, and a
-first name is a weak identifier: one merge of `Sol` into `Sol Amour` would otherwise make every later
-bare `Sol`, in any document, resolve to `Sol Amour`. A later episode naming only `Sol` is a new
+first name is a weak identifier: one merge of `Dana` into `Dana Whitfield` would otherwise make every later
+bare `Dana`, in any document, resolve to `Dana Whitfield`. A later episode naming only `Dana` is a new
 entity; pass `aliases` to `knowledge_assert_entity` to resolve it deliberately.
 
 **Resolution.** The exact-match step of entity resolution (in `knowledge_process_chunk`,

@@ -7,7 +7,7 @@
 
 ## Problem
 
-Part A merges a first-name mention into the full-name entity only within one episode. A later document that only says \"Sol\" still creates a new entity.
+Part A merges a first-name mention into the full-name entity only within one episode. A later document that only says \"Dana\" still creates a new entity.
 
 Entities have no alias storage. A merged-away entity stays as a `Merged` tombstone, but later extraction doesn't use it to redirect to the survivor. Hosts also keep per-person aliases (a person page's `aliases:` frontmatter) and have no way to hand them to lcg.
 
@@ -30,8 +30,8 @@ Entities have no alias storage. A merged-away entity stays as a `Merged` tombsto
 ## Acceptance criteria
 
 1. **Alias from a short-name merge:**
-   - Episode 1 names \"Sol Amour\" and then \"Sol\". Episode 2 says only \"Sol\". The graph ends with one Person entity, with alias \"Sol\".
-   - A second \"Sol Brandt\" holding the same alias makes episode 2 ambiguous, and nothing merges.
+   - Episode 1 names \"Dana Whitfield\" and then \"Dana\". Episode 2 says only \"Dana\". The graph ends with one Person entity, with alias \"Dana\".
+   - A second \"Dana Brandt\" holding the same alias makes episode 2 ambiguous, and nothing merges.
 2. **Host-asserted aliases** resolve later extractions to that entity.
 3. **Merged-away names:** after `knowledge_merge_entities`, a later extraction of the merged-away name resolves to the survivor.
 4. **Migration:**
@@ -46,7 +46,7 @@ Fuzzy or nickname matching, and repairing existing graphs. The host can merge ex
 
 ## Background
 
-Community report #952 found that a person named in full once and by first name afterwards becomes two Person entities; in a real rebuild, 18 of 100 Person entities were first-name duplicates of a full-name Person. Part A (#958, closed) fixes this within a single episode via the `short_name_resolution` ontology flag. It does not help across episodes: a later document that says only "Sol" still creates a new entity, because entities have no alias storage.
+Community report #952 found that a person named in full once and by first name afterwards becomes two Person entities; in a real rebuild, 18 of 100 Person entities were first-name duplicates of a full-name Person. Part A (#958, closed) fixes this within a single episode via the `short_name_resolution` ontology flag. It does not help across episodes: a later document that says only "Dana" still creates a new entity, because entities have no alias storage.
 
 Two related gaps compound this. First, when entities are merged, the merged-away entity remains as a `Merged` tombstone, but later extraction never uses it to redirect the old name to the survivor, so the duplicate re-appears the next time that name is extracted. Second, hosts typically already hold per-person aliases (for example a person page's `aliases:` frontmatter) and have no way to give them to lcg.
 
@@ -60,13 +60,13 @@ An operator ingests documents where a person is introduced in full in one docume
 
 **Why this priority**: This is the core of report #952 that part A leaves unsolved, and it covers the case that produced most of the duplicates.
 
-**Independent Test**: With `short_name_resolution` on Person, ingest an episode naming "Sol Amour" and then "Sol", then a second episode that says only "Sol". The graph ends with one Person entity carrying alias "Sol".
+**Independent Test**: With `short_name_resolution` on Person, ingest an episode naming "Dana Whitfield" and then "Dana", then a second episode that says only "Dana". The graph ends with one Person entity carrying alias "Dana".
 
 **Acceptance Scenarios**:
 
-1. **Given** episode 1 names "Sol Amour" then "Sol" and the short-name merge recorded alias "Sol" on the survivor, **When** episode 2 mentions only "Sol", **Then** it resolves to the existing entity and the graph holds one Person.
-2. **Given** a second Person "Sol Brandt" also holds alias "Sol" in the same group, **When** episode 2 mentions only "Sol", **Then** no merge happens and `alias_ambiguous` is incremented.
-3. **Given** a "Sol" alias exists on a Person, **When** an episode mentions "SOL" or " sol  ", **Then** it still resolves (case-insensitive, whitespace-normalised).
+1. **Given** episode 1 names "Dana Whitfield" then "Dana" and the short-name merge recorded alias "Dana" on the survivor, **When** episode 2 mentions only "Dana", **Then** it resolves to the existing entity and the graph holds one Person.
+2. **Given** a second Person "Dana Brandt" also holds alias "Dana" in the same group, **When** episode 2 mentions only "Dana", **Then** no merge happens and `alias_ambiguous` is incremented.
+3. **Given** a "Dana" alias exists on a Person, **When** an episode mentions "DANA" or " dana  ", **Then** it still resolves (case-insensitive, whitespace-normalised).
 
 ---
 
@@ -76,11 +76,11 @@ A host application (for example a note app with person pages) knows each person'
 
 **Why this priority**: It lets existing curated knowledge prevent duplicates before they are created, and needs no extraction heuristics.
 
-**Independent Test**: Call `knowledge_assert_entity` for a Person with `aliases: ["Sol", "S. Amour"]`, then ingest an episode extracting "Sol". It resolves to the asserted entity.
+**Independent Test**: Call `knowledge_assert_entity` for a Person with `aliases: ["Dana", "D. Whitfield"]`, then ingest an episode extracting "Dana". It resolves to the asserted entity.
 
 **Acceptance Scenarios**:
 
-1. **Given** an entity asserted with `aliases: ["Sol"]`, **When** a later extraction names "Sol" for the same type and group, **Then** it resolves to that entity.
+1. **Given** an entity asserted with `aliases: ["Dana"]`, **When** a later extraction names "Dana" for the same type and group, **Then** it resolves to that entity.
 2. **Given** `knowledge_assert_entity` is called without `aliases`, **When** it completes, **Then** behaviour is identical to today and the entity's `aliases` is empty.
 3. **Given** an entity already exists with some aliases, **When** it is asserted again with a different `aliases` array, **Then** the new aliases are added to the existing set rather than silently dropping the earlier ones.
 
@@ -92,7 +92,7 @@ An operator or host merges two duplicate entities with `knowledge_merge_entities
 
 **Why this priority**: Without it, every merge is undone by the next extraction of the old name, and the documented clean-up path for existing duplicates would not stick.
 
-**Independent Test**: Merge entity "Sol" into "Sol Amour", then ingest an episode extracting "Sol". It resolves to "Sol Amour" and no new entity appears.
+**Independent Test**: Merge entity "Dana" into "Dana Whitfield", then ingest an episode extracting "Dana". It resolves to "Dana Whitfield" and no new entity appears.
 
 **Acceptance Scenarios**:
 
@@ -180,7 +180,7 @@ Integrators and operators need to see aliases on entities and see how often alia
 
 ### Measurable Outcomes
 
-- **SC-001**: In the acceptance fixture (episode 1 "Sol Amour" and "Sol"; episode 2 "Sol" only), the graph ends with exactly one Person entity and it holds alias "Sol".
+- **SC-001**: In the acceptance fixture (episode 1 "Dana Whitfield" and "Dana"; episode 2 "Dana" only), the graph ends with exactly one Person entity and it holds alias "Dana".
 - **SC-002**: With a second Person holding the same alias, the second episode creates no merge, and `alias_ambiguous` is 1.
 - **SC-003**: After a host asserts a Person with aliases, 100% of later extractions of those aliases (same group and type) resolve to that entity instead of creating a new one.
 - **SC-004**: After `knowledge_merge_entities`, a later extraction of the merged-away name creates no new entity and resolves to the survivor.
