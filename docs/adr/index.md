@@ -204,6 +204,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0936](0936-classify-truncation-recovery.md) | Classification Truncation Recovery and Per-Batch Failure Isolation | 2026-11-29 |
 | [0937](0937-publish-params-and-result-schemas-for-every-method.md) | Params, Result and Progress-Frame Schemas for Every Method; Unknown-Param Reporting; Method-Not-Found Before the Degraded Guard | 2026-11-30 |
 | [0945](0945-consolidated-integration-test-binaries.md) | Consolidated Integration-Test Binaries (one `it` binary per crate) | 2026-11-30 |
+| [0950](0950-literal-object-repoint-and-flag.md) | Re-point or Flag Literal-Object Self-Loops That Name Another Entity | 2026-11-30 |
 
 ## Historical numbering
 

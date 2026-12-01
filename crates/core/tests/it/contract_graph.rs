@@ -946,6 +946,8 @@ fn sample_ontology() -> Arc<Ontology> {
                 symmetric: true,
                 keywords: vec!["report".into()],
                 extract: true,
+                literal_object: false,
+                literal_target: false,
             },
             RelationTypeDef {
                 name: "ASSERTED_REL".into(),
@@ -957,6 +959,8 @@ fn sample_ontology() -> Arc<Ontology> {
                 symmetric: false,
                 keywords: vec![],
                 extract: false,
+                literal_object: true,
+                literal_target: false,
             },
         ],
         ancestor_map: HashMap::new(),

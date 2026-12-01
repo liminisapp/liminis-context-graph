@@ -271,9 +271,38 @@ pub fn score(inp: ScoreInput<'_>) -> Report {
         by_attribute: by_attr,
         unmapped_attributes: unmapped_attrs.into_iter().collect(),
     };
+    // Self-loops whose fact names another node (#950). A node whose name is contained in the
+    // subject's own name is not "another" entity ("Marlin Core" inside "Marlin Core Platform").
+    let node_names: Vec<(String, &str)> = inp
+        .nodes
+        .iter()
+        .map(|n| (normalize(&n.name), n.uuid.as_str()))
+        .filter(|(n, _)| !n.is_empty())
+        .collect();
+    let node_name_of: HashMap<&str, &str> =
+        node_names.iter().map(|(n, u)| (*u, n.as_str())).collect();
+    let mut self_loops = 0;
+    let mut self_loops_naming = 0;
+    for (ei, e) in inp.edges.iter().enumerate() {
+        if e.source_node_uuid != e.target_node_uuid {
+            continue;
+        }
+        self_loops += 1;
+        let subject = node_name_of
+            .get(e.source_node_uuid.as_str())
+            .copied()
+            .unwrap_or("");
+        let names_other = node_names.iter().any(|(name, uuid)| {
+            *uuid != e.source_node_uuid
+                && !contains_bounded(subject, name)
+                && contains_bounded(&edge_facts[ei], name)
+        });
+        self_loops_naming += usize::from(names_other);
+    }
     let value_facts = ValueFacts {
         stated: Ratio::new(stated, value_total),
         misattached: Ratio::new(misattached, value_total),
+        self_loop_naming_entity: Ratio::new(self_loops_naming, self_loops),
     };
     let unstated_breakdown = inp.unstated_breakdown.then(|| {
         classify_unstated(
@@ -963,6 +992,51 @@ mod tests {
         let r = run(&s, &m, &n, &e, None);
         assert_eq!(r.value_facts.stated, Ratio::new(1, 1));
         assert_eq!(r.value_facts.misattached, Ratio::new(0, 1));
+    }
+
+    // #950: a self-loop whose fact names another graph entity is counted; a genuine value
+    // self-loop, and one that names only a node contained in the subject's own name, are not.
+    #[test]
+    fn self_loop_naming_another_entity_is_counted() {
+        let s = skeleton(&fact("Marlin Core", "Budget", "$4,200"));
+        let m = mapping();
+        let n = vec![
+            node("marlin", "Marlin Core", "Project"),
+            node("tomas", "Tomas Kowalski", "Person"),
+            node("platform", "Marlin Core Platform", "Project"),
+        ];
+        let e = vec![
+            edge(
+                "1",
+                "HAS_MEASURE",
+                "marlin",
+                "marlin",
+                "Marlin Core has a monthly budget of $4,200",
+            ),
+            edge(
+                "2",
+                "RELATED_TO",
+                "marlin",
+                "marlin",
+                "Marlin Core has Tomas Kowalski as a key stakeholder",
+            ),
+            edge(
+                "3",
+                "HAS_MEASURE",
+                "platform",
+                "platform",
+                "Marlin Core Platform costs $9",
+            ),
+            edge(
+                "4",
+                "RELATED_TO",
+                "marlin",
+                "tomas",
+                "Tomas Kowalski sponsors Marlin Core",
+            ),
+        ];
+        let r = run(&s, &m, &n, &e, None);
+        assert_eq!(r.value_facts.self_loop_naming_entity, Ratio::new(1, 3));
     }
 
     #[test]

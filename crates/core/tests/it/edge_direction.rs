@@ -61,6 +61,8 @@ fn rtype(
         aliases: vec![],
         keywords: vec![],
         extract: true,
+        literal_object: !symmetric,
+        literal_target: false,
     }
 }
 

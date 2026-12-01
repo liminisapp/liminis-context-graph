@@ -94,6 +94,15 @@ pub struct AddEpisodeResult {
     /// title facts carry none), so this is an upper bound on genuine literal-valued facts.
     /// Always 0 with no ontology, where such a self-reference is still dropped.
     pub edges_literal_object: usize,
+    /// Literal-object self-loops re-pointed at the one other entity their fact names (#950,
+    /// ADR-0950). Stored as ordinary two-entity edges with `attributes.repointed_from_literal =
+    /// true` and no `literal_object` marker, so not counted in `edges_literal_object`.
+    pub edges_literal_repointed: usize,
+    /// Literal-object self-loops kept but flagged `attributes.suspected_misattachment = true`
+    /// (#950): their fact names several other entities, or their relation has
+    /// `literal_object: false` and no `literal_target` to divert to. A subset of
+    /// `edges_literal_object`; not counted in `edges_suspected_misattachment`.
+    pub edges_literal_misattached: usize,
     /// Edges between two different entities stored unchanged but marked
     /// `attributes.suspected_misattachment = true` because their fact states a literal value
     /// (a digit or currency symbol) yet does not name both endpoints (#823 FR-007, ADR-0823).
@@ -306,7 +315,8 @@ fn emit_phase(tx: &Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>
 /// Phase C's result: `(edges_inserted, edges_dropped_unresolvable,
 /// edges_reclassified_unclassified, dropped_edges, edges_dropped_self_loop,
 /// superseded_episode_uuids, left_alone_episode_uuids, edges_swapped,
-/// edges_signature_mismatch, edges_literal_object, edges_suspected_misattachment)`.
+/// edges_signature_mismatch, edges_literal_object, edges_suspected_misattachment,
+/// edges_literal_repointed, edges_literal_misattached)`.
 type PhaseCOutcome = (
     usize,
     usize,
@@ -315,6 +325,8 @@ type PhaseCOutcome = (
     usize,
     Vec<String>,
     Vec<String>,
+    usize,
+    usize,
     usize,
     usize,
     usize,
@@ -1659,6 +1671,16 @@ pub async fn add_episode_with_opts(
     // owned ontology, and only when some relation declares a signature or inverse alias.
     let direction_onto: Option<crate::ontology::Ontology> =
         ontology_ref.filter(|o| o.has_direction_info()).cloned();
+    // The literal-object checks (#950) consult per-relation `literal_object` / `literal_target`;
+    // hand Phase C the ontology only when some relation deviates from the default.
+    let literal_onto: Option<crate::ontology::Ontology> = ontology_ref
+        .filter(|o| {
+            literal_object_mode
+                && o.relation_types
+                    .iter()
+                    .any(|r| !r.literal_object || r.literal_target)
+        })
+        .cloned();
 
     // ── Phase C: commit under write lock ─────────────────────────────────────
     let episode_uuid = uuid::Uuid::new_v4().to_string();
@@ -1748,6 +1770,8 @@ pub async fn add_episode_with_opts(
         edges_signature_mismatch,
         edges_literal_object,
         edges_suspected_misattachment,
+        edges_literal_repointed,
+        edges_literal_misattached,
     ) = tokio::task::spawn_blocking(
             move || -> Result<PhaseCOutcome, Error> {
         let conn = db_c.connect()?;
@@ -1780,6 +1804,8 @@ pub async fn add_episode_with_opts(
         // text does not name both endpoints (marked, never dropped).
         let mut edges_literal_object = 0usize;
         let mut edges_suspected_misattachment = 0usize;
+        let mut edges_literal_repointed = 0usize;
+        let mut edges_literal_misattached = 0usize;
         let mut label_cache: std::collections::HashMap<String, Option<Vec<String>>> =
             std::collections::HashMap::new();
 
@@ -1836,6 +1862,16 @@ pub async fn add_episode_with_opts(
                 None => slot.push((entity_kinds[i].clone(), entity_uuids[i].clone())),
             }
         }
+
+        // Every entity of this episode as (extracted name, resolved uuid): the candidate pool
+        // for re-pointing a literal-object self-loop (#950). Two names that dedup-merged share
+        // a uuid and read as one entity's name and alias.
+        let episode_entities: Vec<(&str, &str)> = extraction
+            .entities
+            .iter()
+            .zip(entity_uuids.iter())
+            .map(|(e, u)| (e.name.as_str(), u.as_str()))
+            .collect();
 
         let mut scan_cache: std::collections::HashMap<String, EndpointResolution> =
             std::collections::HashMap::new();
@@ -1935,11 +1971,63 @@ pub async fn add_episode_with_opts(
             let (mut src_uuid, mut dst_uuid) = (src_uuid, dst_uuid);
             let (mut src_name, mut dst_name) = (&edge.source_name, &edge.target_name);
             let mut signature_mismatch = false;
+            // Literal-object storage check (#950, ADR-0950): a self-loop whose fact names
+            // another entity of the episode is re-pointed at it (then oriented like any
+            // two-entity edge below); one that names several, or sits on a relation that
+            // refuses literal objects with nowhere to go, is kept but flagged.
+            let mut literal_object = literal_object;
+            let mut rel_type: Option<String> = edge.relation_type.clone();
+            let mut original_rel: Option<String> = edge.original_relation_type.clone();
+            let mut repointed_from_literal = false;
+            let mut literal_flagged = false;
+            let repoint_name: String;
+            if literal_object {
+                let cands = crate::literal::literal_candidates(
+                    &edge.fact,
+                    &edge.source_name,
+                    &src_uuid,
+                    &episode_entities,
+                );
+                match cands.len() {
+                    1 => {
+                        eprintln!(
+                            "liminis-context-graph: literal-object self-loop on '{}' re-pointed to '{}': fact names another entity",
+                            edge.source_name, cands[0].name
+                        );
+                        dst_uuid = cands[0].uuid.clone();
+                        repoint_name = cands[0].name.clone();
+                        dst_name = &repoint_name;
+                        literal_object = false;
+                        repointed_from_literal = true;
+                        edges_literal_repointed += 1;
+                    }
+                    0 => {
+                        let refused = literal_onto.as_ref().filter(|o| {
+                            rel_type
+                                .as_deref()
+                                .is_some_and(|l| !o.relation_allows_literal_object(l))
+                        });
+                        if let Some(onto) = refused {
+                            match onto.literal_target_relation() {
+                                Some(target) => {
+                                    if original_rel.is_none() {
+                                        original_rel = rel_type.clone();
+                                    }
+                                    rel_type = Some(target.name.clone());
+                                }
+                                None => literal_flagged = true,
+                            }
+                        }
+                    }
+                    _ => {
+                        literal_flagged = true;
+                    }
+                }
+            }
             // A self-loop has no direction to check: swapping is meaningless, and marking it
             // would trade a misattachment for a spurious `signature_mismatch` (#823).
             if let Some(onto) = direction_onto.as_ref().filter(|_| !literal_object) {
-                let rt_def = edge
-                    .relation_type
+                let rt_def = rel_type
                     .as_deref()
                     .map(normalize_relation_type)
                     // Assert-only (`extract: false`) types are never reoriented (#637).
@@ -1982,12 +2070,21 @@ pub async fn add_episode_with_opts(
             }
             // Ingest-time misattachment diagnostic (#823 FR-007): a literal-valued fact on an edge
             // between two entities whose text does not name both of them. Marked, never dropped.
-            let suspected_misattachment = !literal_object
+            let heuristic_misattachment = !literal_object
                 && crate::literal::is_suspected_misattachment(&edge.fact, src_name, dst_name);
+            let suspected_misattachment = heuristic_misattachment || literal_flagged;
             if literal_object {
                 edges_literal_object += 1;
             }
-            if suspected_misattachment {
+            if literal_flagged {
+                eprintln!(
+                    "liminis-context-graph: literal-object self-loop on '{}' flagged as suspected misattachment ({})",
+                    src_name,
+                    rel_type.as_deref().unwrap_or("?")
+                );
+                edges_literal_misattached += 1;
+            }
+            if heuristic_misattachment {
                 eprintln!(
                     "liminis-context-graph: suspected misattachment: '{}' → '{}': fact states a value but does not name both endpoints",
                     src_name, dst_name
@@ -2016,8 +2113,11 @@ pub async fn add_episode_with_opts(
                 invalid_at: validate_llm_timestamp(edge.invalid_at.clone()),
                 attributes: {
                     let mut attrs = serde_json::Map::new();
-                    if let Some(orig) = &edge.original_relation_type {
+                    if let Some(orig) = &original_rel {
                         attrs.insert("original_relation_type".to_string(), orig.clone().into());
+                    }
+                    if repointed_from_literal {
+                        attrs.insert("repointed_from_literal".to_string(), true.into());
                     }
                     if signature_mismatch {
                         attrs.insert("signature_mismatch".to_string(), true.into());
@@ -2030,7 +2130,7 @@ pub async fn add_episode_with_opts(
                     }
                     serde_json::Value::Object(attrs).to_string()
                 },
-                relation_type: edge.relation_type.clone(),
+                relation_type: rel_type.clone(),
                 episode_uuids: vec![],
                 source_descriptions: vec![],
                 // FR-005: the producing episode (exactly one — edges are not deduplicated).
@@ -2041,8 +2141,7 @@ pub async fn add_episode_with_opts(
             edges_inserted += 1;
             // Open mode only reclassifies `extract: false` labels (#637), which always set
             // `original_relation_type`; a literal "UNCLASSIFIED" from the extractor never does.
-            if (is_strict_mode || edge.original_relation_type.is_some())
-                && edge.relation_type.as_deref() == Some(UNCLASSIFIED)
+            if (is_strict_mode || original_rel.is_some()) && rel_type.as_deref() == Some(UNCLASSIFIED)
             {
                 edges_reclassified_unclassified += 1;
             }
@@ -2173,6 +2272,8 @@ pub async fn add_episode_with_opts(
             edges_signature_mismatch,
             edges_literal_object,
             edges_suspected_misattachment,
+            edges_literal_repointed,
+            edges_literal_misattached,
         ))
             },
         )
@@ -2263,6 +2364,8 @@ pub async fn add_episode_with_opts(
         edges_swapped,
         edges_signature_mismatch,
         edges_literal_object,
+        edges_literal_repointed,
+        edges_literal_misattached,
         edges_suspected_misattachment,
         entities_reclassified_unclassified,
         entities_dropped_malformed,

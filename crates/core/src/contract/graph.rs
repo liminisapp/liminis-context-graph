@@ -549,6 +549,12 @@ pub struct OntologyRelationType {
     /// `false` for an assert-only relation (#637), omitted from the listing unless
     /// `include_asserted` is set.
     pub extract: bool,
+    /// Effective `literal_object` (#950): whether a literal-object self-loop may be stored on
+    /// this relation. Defaults to `true`, `false` for a `symmetric` relation.
+    pub literal_object: bool,
+    /// `true` for the one relation that receives value self-loops from relations with
+    /// `literal_object: false` (#950).
+    pub literal_target: bool,
 }
 
 /// Result of `knowledge_get_ontology`: the effective ontology of a group (group file, then

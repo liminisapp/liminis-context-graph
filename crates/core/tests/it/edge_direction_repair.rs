@@ -55,6 +55,8 @@ fn rtype(
         aliases: aliases.iter().map(|s| s.to_string()).collect(),
         keywords: vec![],
         extract: true,
+        literal_object: true,
+        literal_target: false,
     }
 }
 

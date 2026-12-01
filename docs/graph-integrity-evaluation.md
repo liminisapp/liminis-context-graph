@@ -173,6 +173,14 @@ A self-loop on the entity (the representation of a literal-valued fact under an 
 #823, see [ontology.md](ontology.md#literal-valued-facts)) that states the value counts as stated
 and is never misattached, since its other end is the entity itself.
 
+**Self-loop naming another entity (`value_facts.self_loop_naming_entity`, #950).** Of all self-loop
+edges in the graph (source node = target node), the share whose `fact` text names a *different* node
+by name, using the same bounded match as "stated". A node whose name is contained in the
+self-loop's own subject name ("Marlin Core" inside "Marlin Core Platform") is not counted as
+another entity. These are literal-object self-loops that should have been an edge to the named
+entity (ADR-0950); lower is better. It is independent of the skeleton, so it can also surface
+misattachments the skeleton has no value fact for. Reports written before #950 read it as `0/0`.
+
 **Why a fact is not stated (`--unstated-breakdown`, #823).** "Stated" reads only edge `fact` text,
 so a value can be in the graph and still count as not stated. With the flag, each not-stated value
 fact is put in the first of these that holds:
@@ -218,7 +226,7 @@ junk. This is measured here and fixed elsewhere.
 
 `--compare <report.json>` prints, for every metric, the earlier value, this run's value, the signed
 delta (`this − earlier`) and whether it is an improvement (higher is better for found, typed, links
-and stated; lower is better for split, misattached, junk, marks, reversed and neither). `run_meta`
+and stated; lower is better for split, misattached, self-loop naming another entity, junk, marks, reversed and neither). `run_meta`
 (workspace path, version, timestamp) is ignored. For ratio metrics the verdict is judged by the
 rate (`num/den`), not the numerator, because the denominator can differ between graphs (for example
 direction-correct is `35/35` on a free-form graph and `56/71` under an ontology: the delta is `+21`
@@ -338,13 +346,14 @@ moved into a compound fact that names the other entity passes the metric while s
 |---|---|---|---|
 | Value facts stated | _pending_ | _pending_ | ≥ before |
 | Value facts misattached | _pending_ | _pending_ | ≤ 3 |
+| Self-loops naming another entity | _pending_ | _pending_ | lower |
 | Entities found | _pending_ | _pending_ | ±1 |
 | Typed as expected | _pending_ | _pending_ | ±1 |
 | True links present | _pending_ | _pending_ | ±1 |
 | Expected relation type | _pending_ | _pending_ | ±1 |
 | Direction correct | _pending_ | _pending_ | ±1 (rate) |
 | Junk nodes | _pending_ | _pending_ | not higher |
-| `edges_literal_object` / `edges_suspected_misattachment` (ingest totals) | — | _pending_ | reported |
+| `edges_literal_object` / `edges_literal_repointed` / `edges_literal_misattached` / `edges_suspected_misattachment` (ingest totals) | — | _pending_ | reported |
 
 **Free-form**
 

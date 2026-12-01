@@ -59,6 +59,8 @@ fn rtype(name: &str, src: &[&str], tgt: &[&str]) -> RelationTypeDef {
         aliases: vec![],
         keywords: vec![],
         extract: true,
+        literal_object: true,
+        literal_target: false,
     }
 }
 
@@ -486,4 +488,391 @@ async fn several_value_facts_each_stay_on_their_entity() {
         .iter()
         .all(|e| e.0 == "Marlin Core" && e.2 == "Marlin Core"));
     assert_eq!(r.edges_literal_object, 2);
+}
+
+// ── #950 / ADR-0950: re-point or flag a literal self-loop whose fact names another entity ──────
+
+fn rtype_with(
+    name: &str,
+    src: &[&str],
+    tgt: &[&str],
+    symmetric: bool,
+    literal_object: bool,
+    literal_target: bool,
+) -> RelationTypeDef {
+    RelationTypeDef {
+        symmetric,
+        literal_object,
+        literal_target,
+        ..rtype(name, src, tgt)
+    }
+}
+
+/// Strict ontology with a symmetric relation (`COLLABORATES_WITH`, literal objects off by
+/// default), an explicit `literal_object: false` relation (`RELATED_TO`), and — when
+/// `with_target` — a `HAS_ATTRIBUTE` `literal_target`.
+fn strict_ontology(with_target: bool) -> Ontology {
+    let entity_types = vec![etype("Project"), etype("Person")];
+    let ancestor_map = compute_ancestor_map(&entity_types);
+    let mut relation_types = vec![
+        rtype("HAS_MEASURE", &[], &[]),
+        rtype("SETS_BUDGET", &["Person"], &["Project"]),
+        rtype_with(
+            "COLLABORATES_WITH",
+            &["Person"],
+            &["Person"],
+            true,
+            false,
+            false,
+        ),
+        rtype_with("RELATED_TO", &[], &[], false, false, false),
+    ];
+    if with_target {
+        relation_types.push(rtype_with("HAS_ATTRIBUTE", &[], &[], false, true, true));
+    }
+    Ontology {
+        mode: OntologyMode::Strict,
+        entity_types,
+        relation_types,
+        ancestor_map,
+    }
+}
+
+fn people_vectors() -> HashMap<String, Vec<f32>> {
+    let mut m = base_vectors();
+    m.insert("Lena Moreau".to_string(), vec![0.0, 0.0, 0.0, 1.0]);
+    m
+}
+
+fn cast() -> Vec<ExtractedEntity> {
+    vec![
+        ent("Marlin Core", "Project"),
+        ent("Tomas Kowalski", "Person"),
+        ent("Lena Moreau", "Person"),
+        ent("Basalt Supply", "Project"),
+    ]
+}
+
+async fn run_with(
+    onto: Ontology,
+    entities: Vec<ExtractedEntity>,
+    edges: Vec<ExtractedEdge>,
+    vectors: HashMap<String, Vec<f32>>,
+) -> (AddEpisodeResult, Vec<Stored>) {
+    let (db, _d) = make_db();
+    let state = make_state(
+        Arc::clone(&db),
+        Some(onto),
+        vec![ExtractionResult { entities, edges }],
+        vectors,
+    );
+    let r = ingest(&state, "ep-1").await;
+    (r, stored_edges(&db))
+}
+
+#[tokio::test]
+async fn self_loop_naming_one_other_entity_is_repointed() {
+    let (r, edges) = run_with(
+        strict_ontology(true),
+        cast(),
+        vec![edge(
+            "Marlin Core",
+            "Marlin Core",
+            "RELATED_TO",
+            "Marlin Core has Tomas Kowalski as a key stakeholder",
+        )],
+        people_vectors(),
+    )
+    .await;
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let (src, rt, dst, _, attrs) = &edges[0];
+    assert_eq!(
+        (src.as_str(), dst.as_str()),
+        ("Marlin Core", "Tomas Kowalski")
+    );
+    // Re-pointing takes priority over diverting to the literal_target relation.
+    assert_eq!(rt, "RELATED_TO");
+    assert!(flag(attrs, "repointed_from_literal"), "{attrs}");
+    assert!(!flag(attrs, "literal_object"), "{attrs}");
+    assert!(!flag(attrs, "suspected_misattachment"), "{attrs}");
+    assert_eq!(
+        (
+            r.edges_literal_repointed,
+            r.edges_literal_object,
+            r.edges_literal_misattached
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(r.edges_extracted, 1);
+}
+
+#[tokio::test]
+async fn possessive_mention_is_repointed() {
+    let (r, edges) = run_with(
+        strict_ontology(false),
+        cast(),
+        vec![edge(
+            "Marlin Core",
+            "Marlin Core",
+            "HAS_MEASURE",
+            "Tomas Kowalski's role on Marlin Core is lead",
+        )],
+        people_vectors(),
+    )
+    .await;
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!(edges[0].2, "Tomas Kowalski");
+    assert!(flag(&edges[0].4, "repointed_from_literal"));
+    assert_eq!(r.edges_literal_repointed, 1);
+}
+
+#[tokio::test]
+async fn symmetric_self_loop_naming_a_peer_is_repointed() {
+    let (r, edges) = run_with(
+        strict_ontology(true),
+        cast(),
+        vec![edge(
+            "Tomas Kowalski",
+            "Tomas Kowalski",
+            "COLLABORATES_WITH",
+            "Tomas Kowalski is Lena Moreau's counterpart on the launch",
+        )],
+        people_vectors(),
+    )
+    .await;
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let (src, rt, dst, _, attrs) = &edges[0];
+    assert_eq!(
+        (src.as_str(), rt.as_str(), dst.as_str()),
+        ("Tomas Kowalski", "COLLABORATES_WITH", "Lena Moreau")
+    );
+    assert!(flag(attrs, "repointed_from_literal"));
+    assert_eq!(r.edges_literal_repointed, 1);
+}
+
+// The re-pointed edge goes through the direction/signature check like any two-entity edge.
+#[tokio::test]
+async fn repointed_edge_is_oriented_like_a_two_entity_edge() {
+    // SETS_BUDGET is Person → Project; the model put the loop on the Project, the fact names
+    // the Person, so the re-pointed edge Marlin Core → Tomas Kowalski must be swapped.
+    let (r, edges) = run_with(
+        strict_ontology(true),
+        cast(),
+        vec![edge(
+            "Marlin Core",
+            "Marlin Core",
+            "SETS_BUDGET",
+            "Tomas Kowalski sets Marlin Core's quarterly budget",
+        )],
+        people_vectors(),
+    )
+    .await;
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let (src, _, dst, _, attrs) = &edges[0];
+    assert_eq!(
+        (src.as_str(), dst.as_str()),
+        ("Tomas Kowalski", "Marlin Core")
+    );
+    assert!(flag(attrs, "repointed_from_literal"));
+    assert_eq!((r.edges_swapped, r.edges_signature_mismatch), (1, 0));
+
+    // Project → Project fits neither direction: stored re-pointed, marked as a mismatch.
+    let (r, edges) = run_with(
+        strict_ontology(true),
+        cast(),
+        vec![edge(
+            "Marlin Core",
+            "Marlin Core",
+            "SETS_BUDGET",
+            "Basalt Supply sets Marlin Core's quarterly budget",
+        )],
+        people_vectors(),
+    )
+    .await;
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!(edges[0].2, "Basalt Supply");
+    assert!(flag(&edges[0].4, "repointed_from_literal"));
+    assert!(flag(&edges[0].4, "signature_mismatch"));
+    assert_eq!(r.edges_signature_mismatch, 1);
+}
+
+#[tokio::test]
+async fn self_loop_naming_several_entities_is_kept_and_flagged() {
+    // Even on a `literal_object: false` relation with a literal_target available, the
+    // candidates are real entities: flag in place, never divert.
+    for rt in ["HAS_MEASURE", "RELATED_TO"] {
+        let (r, edges) = run_with(
+            strict_ontology(true),
+            cast(),
+            vec![edge(
+                "Basalt Supply",
+                "Basalt Supply",
+                rt,
+                "Basalt Supply is co-owned by Tomas Kowalski and Lena Moreau",
+            )],
+            people_vectors(),
+        )
+        .await;
+        assert_eq!(edges.len(), 1, "{rt}: {edges:?}");
+        let (src, got_rt, dst, _, attrs) = &edges[0];
+        assert_eq!(
+            (src.as_str(), dst.as_str()),
+            ("Basalt Supply", "Basalt Supply")
+        );
+        assert_eq!(got_rt, rt);
+        assert!(flag(attrs, "literal_object"), "{rt}: {attrs}");
+        assert!(flag(attrs, "suspected_misattachment"), "{rt}: {attrs}");
+        assert_eq!(
+            (
+                r.edges_literal_object,
+                r.edges_literal_misattached,
+                r.edges_literal_repointed,
+                r.edges_suspected_misattachment
+            ),
+            (1, 1, 0, 0),
+            "{rt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn subject_name_containing_another_entity_name_is_not_a_candidate() {
+    let mut v = HashMap::new();
+    v.insert("Marlin Core Platform".to_string(), vec![1.0, 0.0, 0.0, 0.0]);
+    v.insert("Marlin Core".to_string(), vec![0.0, 0.0, 0.0, 1.0]);
+    v.insert("Tomas Kowalski".to_string(), vec![0.0, 1.0, 0.0, 0.0]);
+    let (r, edges) = run_with(
+        strict_ontology(true),
+        vec![
+            ent("Marlin Core Platform", "Project"),
+            ent("Marlin Core", "Project"),
+            ent("Tomas Kowalski", "Person"),
+        ],
+        vec![edge(
+            "Marlin Core Platform",
+            "Marlin Core Platform",
+            "HAS_MEASURE",
+            "Marlin Core Platform has a monthly budget of $4,200",
+        )],
+        v,
+    )
+    .await;
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!(edges[0].0, "Marlin Core Platform");
+    assert_eq!(edges[0].2, "Marlin Core Platform");
+    assert!(flag(&edges[0].4, "literal_object"));
+    assert!(!flag(&edges[0].4, "suspected_misattachment"));
+    assert_eq!(
+        (
+            r.edges_literal_object,
+            r.edges_literal_repointed,
+            r.edges_literal_misattached
+        ),
+        (1, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn genuine_values_still_stored_as_literal_object_self_loops() {
+    let (r, edges) = run_with(
+        strict_ontology(true),
+        cast(),
+        vec![
+            edge(
+                "Tomas Kowalski",
+                "Tomas Kowalski",
+                "HAS_MEASURE",
+                "Tomas Kowalski joined as CEO in 2017",
+            ),
+            edge("Marlin Core", "Marlin Core", "HAS_MEASURE", BUDGET),
+        ],
+        people_vectors(),
+    )
+    .await;
+    assert_eq!(edges.len(), 2, "{edges:?}");
+    for e in &edges {
+        assert_eq!(e.0, e.2);
+        assert!(flag(&e.4, "literal_object"));
+        assert!(!flag(&e.4, "suspected_misattachment"));
+        assert!(!flag(&e.4, "repointed_from_literal"));
+    }
+    assert_eq!(
+        (
+            r.edges_literal_object,
+            r.edges_literal_repointed,
+            r.edges_literal_misattached
+        ),
+        (2, 0, 0)
+    );
+}
+
+// A value stated on a relation that refuses literal objects (symmetric default, or explicit
+// `literal_object: false`) goes to the `literal_target` relation, keeping the model's choice.
+#[tokio::test]
+async fn value_on_a_refusing_relation_is_diverted_to_the_literal_target() {
+    for rt in ["COLLABORATES_WITH", "RELATED_TO"] {
+        let (r, edges) = run_with(
+            strict_ontology(true),
+            cast(),
+            vec![edge(
+                "Tomas Kowalski",
+                "Tomas Kowalski",
+                rt,
+                "Tomas Kowalski joined as CEO in 2017",
+            )],
+            people_vectors(),
+        )
+        .await;
+        assert_eq!(edges.len(), 1, "{rt}: {edges:?}");
+        let (src, got_rt, dst, _, attrs) = &edges[0];
+        assert_eq!(
+            (src.as_str(), dst.as_str()),
+            ("Tomas Kowalski", "Tomas Kowalski")
+        );
+        assert_eq!(got_rt, "HAS_ATTRIBUTE", "{rt}");
+        assert_eq!(
+            attrs["original_relation_type"].as_str(),
+            Some(rt),
+            "{rt}: {attrs}"
+        );
+        assert!(flag(attrs, "literal_object"), "{rt}: {attrs}");
+        assert!(!flag(attrs, "suspected_misattachment"), "{rt}: {attrs}");
+        assert_eq!(
+            (
+                r.edges_literal_object,
+                r.edges_literal_misattached,
+                r.edges_literal_repointed
+            ),
+            (1, 0, 0),
+            "{rt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn value_on_a_refusing_relation_without_a_literal_target_is_flagged() {
+    for rt in ["COLLABORATES_WITH", "RELATED_TO"] {
+        let (r, edges) = run_with(
+            strict_ontology(false),
+            cast(),
+            vec![edge(
+                "Tomas Kowalski",
+                "Tomas Kowalski",
+                rt,
+                "Tomas Kowalski joined as CEO in 2017",
+            )],
+            people_vectors(),
+        )
+        .await;
+        assert_eq!(edges.len(), 1, "{rt}: {edges:?}");
+        let (_, got_rt, _, _, attrs) = &edges[0];
+        assert_eq!(got_rt, rt);
+        assert!(flag(attrs, "suspected_misattachment"), "{rt}: {attrs}");
+        assert!(flag(attrs, "literal_object"), "{rt}: {attrs}");
+        assert_eq!(
+            (r.edges_literal_object, r.edges_literal_misattached),
+            (1, 1),
+            "{rt}"
+        );
+    }
 }

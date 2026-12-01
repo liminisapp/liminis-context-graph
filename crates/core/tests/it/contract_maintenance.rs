@@ -110,6 +110,8 @@ fn relation_type(
         aliases: aliases.iter().map(|s| s.to_string()).collect(),
         keywords: keywords.iter().map(|s| s.to_string()).collect(),
         extract,
+        literal_object: true,
+        literal_target: false,
     }
 }
 

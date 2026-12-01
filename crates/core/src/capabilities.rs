@@ -58,6 +58,7 @@ pub const FEATURES: &[&str] = &[
     "implicit_default_group_warning",
     "lint",
     "literal_object_edges",
+    "literal_object_repoint",
     "move_document",
     "ontology_edge_direction",
     "ontology_hash",

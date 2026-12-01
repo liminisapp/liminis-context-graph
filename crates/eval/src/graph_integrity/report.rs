@@ -74,6 +74,15 @@ pub struct Links {
 pub struct ValueFacts {
     pub stated: Ratio,
     pub misattached: Ratio,
+    /// Self-loop edges (source = target) whose fact names another graph entity (#950): the
+    /// literal-object self-loops that should have been an edge to that entity. Denominator is the
+    /// number of self-loop edges. Absent from reports written before #950 (reads as 0/0).
+    #[serde(default = "zero_ratio")]
+    pub self_loop_naming_entity: Ratio,
+}
+
+fn zero_ratio() -> Ratio {
+    Ratio::new(0, 0)
 }
 
 /// Opt-in (`--unstated-breakdown`, #823): every not-stated value fact classified by where its value
@@ -216,6 +225,11 @@ impl Report {
             self.value_facts.misattached,
             Lower,
         ));
+        m.push(ratio(
+            "value_facts.self_loop_naming_entity",
+            self.value_facts.self_loop_naming_entity,
+            Lower,
+        ));
         m.push(count("junk.nodes", self.junk.nodes, Lower));
         m.push(count(
             "signature.marked_total",
@@ -333,6 +347,11 @@ impl Report {
             s,
             "| Misattached to another skeleton entity | {} |",
             v.misattached
+        );
+        let _ = writeln!(
+            s,
+            "| Self-loop whose fact names another entity | {} |",
+            v.self_loop_naming_entity
         );
         let _ = writeln!(
             s,

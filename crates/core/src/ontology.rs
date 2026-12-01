@@ -67,6 +67,14 @@ struct RelationTypeRaw {
     /// `extract: false` (#637): assert-only relation type. Defaults to `true`.
     #[serde(default = "default_true")]
     extract: bool,
+    /// Whether a literal-object self-loop may be stored on this relation (#950). Unset means
+    /// `true`, except for `symmetric: true` relations, where it means `false`.
+    #[serde(default)]
+    literal_object: Option<bool>,
+    /// Receives genuine value self-loops from relations with `literal_object: false` (#950).
+    /// At most one extractable relation per ontology may set it.
+    #[serde(default)]
+    literal_target: bool,
 }
 
 fn default_true() -> bool {
@@ -143,6 +151,12 @@ pub struct RelationTypeDef {
     pub keywords: Vec<String>,
     /// Extractable (#637): `false` makes the relation type assert-only. Defaults to `true`.
     pub extract: bool,
+    /// Effective `literal_object` (#950): whether a literal-object self-loop may be stored on
+    /// this relation. Resolved at load time: an explicit value wins, otherwise `!symmetric`.
+    pub literal_object: bool,
+    /// `literal_target` (#950): genuine value self-loops from relations with
+    /// `literal_object: false` are stored on this relation. Defaults to `false`.
+    pub literal_target: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +226,23 @@ impl Ontology {
     /// Relation types offered to the LLM extractor (#637).
     pub fn extractable_relation_types(&self) -> impl Iterator<Item = &RelationTypeDef> {
         self.relation_types.iter().filter(|r| r.extract)
+    }
+
+    /// The extractable relation flagged `literal_target: true` (#950), if any. Load-time
+    /// validation guarantees at most one.
+    pub fn literal_target_relation(&self) -> Option<&RelationTypeDef> {
+        self.extractable_relation_types().find(|r| r.literal_target)
+    }
+
+    /// Effective `literal_object` of the relation `label` (normalized first) (#950). An
+    /// undeclared label (open mode, `UNCLASSIFIED`) defaults to `true`, as before.
+    pub fn relation_allows_literal_object(&self, label: &str) -> bool {
+        let normalized = normalize_relation_type(label);
+        self.relation_types
+            .iter()
+            .find(|r| r.name == normalized)
+            .map(|r| r.literal_object)
+            .unwrap_or(true)
     }
 
     pub fn extractable_entity_type_names(&self) -> HashSet<String> {
@@ -420,7 +451,16 @@ pub fn load_ontology(workspace_root: Option<&Path>) -> Option<Ontology> {
         }
     };
 
-    let ontology = build_ontology(file, None)?;
+    let ontology = match build_ontology(file, None) {
+        Ok(o) => o?,
+        Err(e) => {
+            eprintln!(
+                "liminis-context-graph: ontology: invalid ontology {:?}: {} — falling back to free-form extraction",
+                path, e
+            );
+            return None;
+        }
+    };
     eprintln!(
         "liminis-context-graph: ontology: loaded {} entity type(s), {} relation type(s), mode={} from {:?}",
         ontology.entity_types.len(),
@@ -489,7 +529,16 @@ pub fn load_group_ontology(workspace_root: &Path, group_id: &str) -> Option<Onto
         }
     };
 
-    let ontology = build_ontology(file, None)?;
+    let ontology = match build_ontology(file, None) {
+        Ok(o) => o?,
+        Err(e) => {
+            eprintln!(
+                "liminis-context-graph: ontology: invalid per-group ontology {:?} for group {:?}: {} — falling back to workspace ontology",
+                path, group_id, e
+            );
+            return None;
+        }
+    };
     eprintln!(
         "liminis-context-graph: ontology: loaded {} entity type(s), {} relation type(s), mode={} for group {:?} from {:?}",
         ontology.entity_types.len(),
@@ -521,21 +570,27 @@ pub fn load_ontology_from_path(path: &Path, mode: OntologyMode) -> Result<Ontolo
     let file: OntologyFile = serde_yaml::from_str(&text)
         .map_err(|e| format!("YAML parse error in ontology file {:?}: {}", path, e))?;
 
-    build_ontology(file, Some(mode)).ok_or_else(|| {
-        format!(
-            "ontology file {:?} declares no entity types and no relation types",
-            path
-        )
-    })
+    build_ontology(file, Some(mode))
+        .map_err(|e| format!("invalid ontology file {:?}: {}", path, e))?
+        .ok_or_else(|| {
+            format!(
+                "ontology file {:?} declares no entity types and no relation types",
+                path
+            )
+        })
 }
 
 /// Builds an [`Ontology`] from a parsed [`OntologyFile`]: resolves mode, normalizes and
 /// validates entity/relation type names, cleans up parent references, and computes the
-/// ancestor map. Returns `None` if the resulting ontology has no entity types and no relation
-/// types (an empty ontology is treated as "no ontology" by both loading entry points).
+/// ancestor map. Returns `Ok(None)` if the resulting ontology has no entity types and no
+/// relation types (an empty ontology is treated as "no ontology" by both loading entry points),
+/// and `Err` when more than one extractable relation declares `literal_target: true` (#950).
 ///
 /// `mode_override`, when given, always wins over the file's own declared `mode:` key.
-fn build_ontology(file: OntologyFile, mode_override: Option<OntologyMode>) -> Option<Ontology> {
+fn build_ontology(
+    file: OntologyFile,
+    mode_override: Option<OntologyMode>,
+) -> Result<Option<Ontology>, String> {
     let mode = match mode_override {
         Some(m) => m,
         None => match file.mode {
@@ -647,23 +702,49 @@ fn build_ontology(file: OntologyFile, mode_override: Option<OntologyMode>) -> Op
                 symmetric: raw.symmetric,
                 keywords,
                 extract: raw.extract,
+                literal_object: raw.literal_object.unwrap_or(!raw.symmetric),
+                literal_target: raw.literal_target,
             })
         })
         .collect();
 
+    // At most one extractable relation may be the `literal_target` (#950).
+    let targets: Vec<&str> = relation_types
+        .iter()
+        .filter(|r| r.extract && r.literal_target)
+        .map(|r| r.name.as_str())
+        .collect();
+    if targets.len() > 1 {
+        return Err(format!(
+            "more than one relation declares `literal_target: true` ({}); at most one extractable relation may",
+            targets.join(", ")
+        ));
+    }
+    let mut relation_types = relation_types;
+    for r in relation_types
+        .iter_mut()
+        .filter(|r| !r.extract && r.literal_target)
+    {
+        eprintln!(
+            "liminis-context-graph: ontology: relation type '{}' is `extract: false` and cannot be the `literal_target` — ignoring",
+            r.name
+        );
+        r.literal_target = false;
+    }
+
     // Coerce to None if both axes are empty — prevents injecting empty prompt sections
     if entity_types.is_empty() && relation_types.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     warn_direction_declarations(&entity_types, &relation_types);
 
-    Some(Ontology {
+    Ok(Some(Ontology {
         mode,
         entity_types,
         relation_types,
         ancestor_map,
-    })
+    }))
 }
 
 /// Load-time warnings for the direction fields (#816): signature types the ontology does not
@@ -959,6 +1040,49 @@ pub fn content_hash(ontology: Option<&Ontology>) -> String {
     }
     if !symmetric_entries.is_empty() {
         canonical.push_str(&format!("\nsymmetric:{}", symmetric_entries.join("\0\0")));
+    }
+
+    // `literal_object` / `literal_target` (#950) follow the same rule. `literal_object` is
+    // hashed only where the effective value deviates from its default (`!symmetric`), so an
+    // existing `symmetric: true` ontology keeps its hash.
+    let mut literal_object_off: Vec<&str> = o
+        .relation_types
+        .iter()
+        .filter(|r| !r.literal_object && !r.symmetric)
+        .map(|r| r.name.as_str())
+        .collect();
+    literal_object_off.sort_unstable();
+    let mut literal_object_on: Vec<&str> = o
+        .relation_types
+        .iter()
+        .filter(|r| r.literal_object && r.symmetric)
+        .map(|r| r.name.as_str())
+        .collect();
+    literal_object_on.sort_unstable();
+    let mut literal_targets: Vec<&str> = o
+        .relation_types
+        .iter()
+        .filter(|r| r.literal_target)
+        .map(|r| r.name.as_str())
+        .collect();
+    literal_targets.sort_unstable();
+    if !literal_object_off.is_empty() {
+        canonical.push_str(&format!(
+            "\nliteral_object_off:{}",
+            literal_object_off.join("\0\0")
+        ));
+    }
+    if !literal_object_on.is_empty() {
+        canonical.push_str(&format!(
+            "\nliteral_object_on:{}",
+            literal_object_on.join("\0\0")
+        ));
+    }
+    if !literal_targets.is_empty() {
+        canonical.push_str(&format!(
+            "\nliteral_target:{}",
+            literal_targets.join("\0\0")
+        ));
     }
 
     crate::sha256_hex::sha256_hex(canonical.as_bytes())
@@ -1329,6 +1453,8 @@ relation_types:
                     aliases: vec![],
                     keywords: vec![],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 })
                 .collect(),
         }
@@ -1865,6 +1991,112 @@ relation_types:
         );
         let multi = load_ontology(Some(dir.path())).unwrap();
         assert_ne!(content_hash(Some(&multi)), content_hash(Some(&o)));
+    }
+
+    // ── #950: literal_object / literal_target ────────────────────────────────
+
+    const LITERAL_BASE: &str = "entity_types:\n  - name: Person\n  - name: Doc\nrelation_types:\n  - name: WROTE\n    source_type: Person\n";
+
+    fn load_str(yaml: &str) -> Ontology {
+        let dir = TempDir::new().unwrap();
+        write_ontology(&dir, yaml);
+        load_ontology(Some(dir.path())).unwrap()
+    }
+
+    fn rel_named<'a>(o: &'a Ontology, name: &str) -> &'a RelationTypeDef {
+        o.relation_types.iter().find(|r| r.name == name).unwrap()
+    }
+
+    #[test]
+    fn literal_object_defaults_follow_symmetric_and_explicit_wins() {
+        let o = load_str(
+            "entity_types:\n  - name: Person\nrelation_types:\n  - name: WORKS_WITH\n  - name: COLLABORATES_WITH\n    symmetric: true\n  - name: PEER_OF\n    symmetric: true\n    literal_object: true\n  - name: OWNS\n    literal_object: false\n",
+        );
+        assert!(rel_named(&o, "WORKS_WITH").literal_object);
+        assert!(!rel_named(&o, "COLLABORATES_WITH").literal_object);
+        assert!(rel_named(&o, "PEER_OF").literal_object);
+        assert!(!rel_named(&o, "OWNS").literal_object);
+        assert!(!o.relation_allows_literal_object("collaborates_with"));
+        assert!(o.relation_allows_literal_object("NOT_DECLARED"));
+        assert!(o.literal_target_relation().is_none());
+    }
+
+    #[test]
+    fn two_literal_targets_fail_to_load_naming_both() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("o.yaml");
+        std::fs::write(
+            &path,
+            "entity_types:\n  - name: Person\nrelation_types:\n  - name: HAS_ATTRIBUTE\n    literal_target: true\n  - name: HAS_VALUE\n    literal_target: true\n",
+        )
+        .unwrap();
+        let err = load_ontology_from_path(&path, OntologyMode::Open).unwrap_err();
+        assert!(
+            err.contains("HAS_ATTRIBUTE") && err.contains("HAS_VALUE"),
+            "{err}"
+        );
+        // Runtime loader falls back to free-form.
+        write_ontology(
+            &dir,
+            "entity_types:\n  - name: Person\nrelation_types:\n  - name: A\n    literal_target: true\n  - name: B\n    literal_target: true\n",
+        );
+        assert!(load_ontology(Some(dir.path())).is_none());
+    }
+
+    #[test]
+    fn extract_false_relation_is_not_counted_as_literal_target() {
+        let o = load_str(
+            "entity_types:\n  - name: Person\nrelation_types:\n  - name: HAS_ATTRIBUTE\n    literal_target: true\n  - name: ASSERTED\n    extract: false\n    literal_target: true\n",
+        );
+        assert_eq!(o.literal_target_relation().unwrap().name, "HAS_ATTRIBUTE");
+        assert!(!rel_named(&o, "ASSERTED").literal_target);
+    }
+
+    #[test]
+    fn hash_unchanged_for_ontologies_using_neither_literal_field() {
+        let plain = load_str(LITERAL_BASE);
+        let canonical =
+            "mode:open\nentity_types:Doc\0\0\0Person\0\nrelation_types:WROTE\0Person\0\0\0\0";
+        assert_eq!(
+            content_hash(Some(&plain)),
+            crate::sha256_hex::sha256_hex(canonical.as_bytes())
+        );
+        // A `symmetric: true` relation has an implied `literal_object: false`; that implied
+        // value must not enter the hash (ADR-0032).
+        let sym = load_str(&format!("{LITERAL_BASE}    symmetric: true\n"));
+        let canonical_sym = format!("{canonical}\nsymmetric:WROTE");
+        assert_eq!(
+            content_hash(Some(&sym)),
+            crate::sha256_hex::sha256_hex(canonical_sym.as_bytes())
+        );
+    }
+
+    #[test]
+    fn hash_changes_when_literal_fields_deviate_or_are_set() {
+        let plain = content_hash(Some(&load_str(LITERAL_BASE)));
+        let off = content_hash(Some(&load_str(&format!(
+            "{LITERAL_BASE}    literal_object: false\n"
+        ))));
+        let target = content_hash(Some(&load_str(&format!(
+            "{LITERAL_BASE}    literal_target: true\n"
+        ))));
+        let sym = content_hash(Some(&load_str(&format!(
+            "{LITERAL_BASE}    symmetric: true\n"
+        ))));
+        let sym_on = content_hash(Some(&load_str(&format!(
+            "{LITERAL_BASE}    symmetric: true\n    literal_object: true\n"
+        ))));
+        let all = [plain.clone(), off, target, sym.clone(), sym_on.clone()];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        // Explicit values equal to the default leave the hash alone.
+        let explicit_default = content_hash(Some(&load_str(&format!(
+            "{LITERAL_BASE}    literal_object: true\n"
+        ))));
+        assert_eq!(explicit_default, plain);
     }
 
     #[test]

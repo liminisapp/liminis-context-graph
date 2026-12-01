@@ -1677,6 +1677,8 @@ async fn handle_knowledge_process_chunk(
             "edges_swapped": result.edges_swapped,
             "edges_signature_mismatch": result.edges_signature_mismatch,
             "edges_literal_object": result.edges_literal_object,
+            "edges_literal_repointed": result.edges_literal_repointed,
+            "edges_literal_misattached": result.edges_literal_misattached,
             "edges_suspected_misattachment": result.edges_suspected_misattachment,
             "entities_reclassified_unclassified": result.entities_reclassified_unclassified,
             "entities_dropped_malformed": result.entities_dropped_malformed,
@@ -3233,6 +3235,8 @@ fn ontology_view(onto: Option<&crate::ontology::Ontology>, include_asserted: boo
                 "aliases": r.aliases,
                 "keywords": r.keywords,
                 "extract": r.extract,
+                "literal_object": r.literal_object,
+                "literal_target": r.literal_target,
             })
         })
         .collect();
