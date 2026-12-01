@@ -31,6 +31,9 @@ pub struct DedupPaths {
     pub short_name: u64,
     /// First-name mentions left alone because the target was ambiguous (#958).
     pub short_name_ambiguous: u64,
+    /// First-name mentions merged into the one same-type full-name entity of the same document's
+    /// live episodes (#973).
+    pub short_name_document: u64,
     /// Names resolved through exactly one entity's alias, or through a merged-away name's
     /// survivor (#959).
     pub alias: u64,

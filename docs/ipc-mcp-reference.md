@@ -250,7 +250,8 @@ during a rebuild and under any `--writable-groups` policy.
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
-              "short_name_resolution", "status_episode_breakdown", "strict_params", "test_providers", "unchanged_noop",
+              "short_name_resolution", "short_name_resolution_document", "status_episode_breakdown", "strict_params",
+              "test_providers", "unchanged_noop",
               "unknown_method_degraded", "unknown_params_warnings", "walk", "walk_provenance",
               "writable_groups", "zero_vector_record"],
  "methods": ["health_check", "knowledge_add_episode", "…"]}
@@ -311,6 +312,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `retire_document` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_retire_document` supersedes every live episode of a document with reason `document_removed`, deleting nothing. |
 | `search_min_score_env` | #812 ([ADR-0812](adr/0812-search-min-score-env-default.md)) | The default passage-search `min_score` floor can be set by the operator with `LCG_SEARCH_MIN_SCORE`. The configured value is not exposed. |
 | `short_name_resolution` | #958 ([ADR-0958](adr/0958-short-name-resolution.md)) | An ontology entity type can set `short_name_resolution: true`: within one episode a first-name mention merges into the one same-type entity whose name it is a whole-token prefix of. `knowledge_process_chunk` reports `dedup_paths.short_name` and `dedup_paths.short_name_ambiguous`; `knowledge_get_ontology` entity types carry `short_name_resolution`. |
+| `short_name_resolution_document` | #973 ([ADR-0973](adr/0973-document-scoped-short-name-resolution.md)) | The short-name rule also applies across the episodes of one document: with a `doc_id`, a first-name mention resolves to the one same-type entity, mentioned by a live episode of the same document, whose name it is a strict whole-token prefix of (forward references only; no alias is recorded). `knowledge_process_chunk` and `knowledge_process_document` report `dedup_paths.short_name_document`; two or more qualifying full names count in `dedup_paths.short_name_ambiguous` instead. No storage migration. |
 | `status_episode_breakdown` | #884 ([ADR-0884](adr/0884-status-episode-breakdown-opt-in.md)) | `knowledge_status` can report a per-group live/superseded episode breakdown. |
 | `strict_params` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A request carrying `"_strict": true` is rejected with `-32602` (`data.reason: "unknown_params"`) when it has a top-level param the method does not read, before any side effect. `_strict` must be a JSON boolean; any other value is `-32602` with `data.reason: "invalid_strict"`. |
 | `test_providers` | #851 ([ADR-0851](adr/0851-test-providers-mode.md)) | This build supports the built-in deterministic `--embedder test` / `--extractor test` mode. It does not mean the mode is active; the active providers are visible in `providers`. |
@@ -1602,7 +1604,7 @@ document are serialized.
 | `mode_transition_superseded_episode_uuids`, `stale_superseded_episode_uuids` | Chunk-mode episodes of the document replaced on transition; overlap left by an interrupted earlier commit, repaired now. |
 | `nodes_extracted`, `edges_extracted`, `duration_seconds` | Totals. |
 | `edges_dropped_unresolvable`, `edges_dropped_self_loop`, `edges_reclassified_unclassified`, `edges_swapped`, `edges_signature_mismatch`, `edges_literal_object`, `edges_literal_repointed`, `edges_literal_misattached`, `edges_group_collapsed`, `edges_group_flagged`, `edges_suspected_misattachment`, `entities_reclassified_unclassified`, `entities_dropped_malformed`, `entities_dropped_source_id`, `edges_dropped_malformed` | The per-extraction counters `knowledge_process_chunk` reports, with the same names and meanings, each **summed over the units this call extracted** (#976). Always present: `0` when nothing was extracted, including a `status: unchanged` resubmission. Unchanged chunks are not extracted and contribute nothing. |
-| `dedup_paths` | Object with the same keys as `knowledge_process_chunk`'s `dedup_paths` (`exact_name`, `embedding_merge`, `short_name`, `alias`, …), each summed over the extracted units. Every key is always present. |
+| `dedup_paths` | Object with the same keys as `knowledge_process_chunk`'s `dedup_paths` (`exact_name`, `embedding_merge`, `short_name`, `short_name_document`, `alias`, …), each summed over the extracted units. Every key is always present. |
 
 The non-counter fields of the chunk result (`dropped_edges`, `warning`, `joined`,
 `left_alone_episode_uuids`) are not surfaced on the document result, and `chunks[]` carries no
@@ -2990,6 +2992,7 @@ result fields exist for that, both introduced in 0.13.2.
       "salvage_vetoed": 0,
       "short_name": 0,
       "short_name_ambiguous": 0,
+      "short_name_document": 0,
       "alias": 0,
       "alias_ambiguous": 0
     }
@@ -3013,7 +3016,13 @@ result fields exist for that, both introduced in 0.13.2.
   ([ADR-0958](adr/0958-short-name-resolution.md), types with `short_name_resolution: true` only; a
   merged mention increments only this counter, not one of the paths above); `short_name_ambiguous`
   counts short names skipped because two or more distinct longer names qualified, or the name is
-  shared with an entity of another type. Both are `0` for an ontology that does not opt in.
+  shared with an entity of another type, and also a short name whose document-scope lookup found
+  two or more qualifying full names. `short_name_document` counts first-name mentions resolved,
+  in a Phase B step before the exact-name and alias steps, to the one same-type entity mentioned
+  by a live episode of the same `doc_id` whose name they are a strict whole-token prefix of
+  ([ADR-0973](adr/0973-document-scoped-short-name-resolution.md), feature
+  `short_name_resolution_document`); it skips the veto, embedding and LLM steps, records no alias,
+  and is `0` for an episode with no `doc_id`. All three are `0` for an ontology that does not opt in.
   `alias` counts names resolved through exactly one entity's alias, or through a merged-away name's
   live survivor ([ADR-0959](adr/0959-entity-aliases.md), `entity_aliases`); the embedding, veto and
   LLM steps are skipped for these. `alias_ambiguous` counts names that matched the alias of more than

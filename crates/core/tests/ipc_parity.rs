@@ -1644,6 +1644,7 @@ async fn test_knowledge_process_chunk_ok() {
         "salvage_vetoed",
         "short_name",
         "short_name_ambiguous",
+        "short_name_document",
         "alias",
         "alias_ambiguous",
     ] {

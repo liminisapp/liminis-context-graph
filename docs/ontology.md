@@ -523,8 +523,9 @@ only ever extracted the full name.
   is unaffected unless it sets the flag itself.
 - **Edges.** Edges that named the short mention are rewritten to the full name. An edge between the
   two mentions (`Sol` → `Sol Amour`) relates one entity to itself and is dropped.
-- **Scope.** Only entities extracted from the same episode are compared; initials, surname-only
-  mentions and nicknames are not handled. Existing graphs are not repaired.
+- **Scope.** The rule above compares only entities extracted from the same episode; initials,
+  surname-only mentions and nicknames are not handled. Existing graphs are not repaired. For
+  documents, see [Document scope](#document-scope) below.
 - **No aliases (#972).** A short-name merge does **not** record the short form as an
   [alias](ipc-mcp-reference.md#entity-aliases-issue-959) of the surviving entity. Aliases match
   group-wide and persist, so one merge of `Sol` into `Sol Amour` would make every later bare `Sol`,
@@ -534,10 +535,54 @@ only ever extracted the full name.
   `same_as` corrections, and the host's `aliases` on `knowledge_assert_entity`. See
   [ADR-0959](adr/0959-entity-aliases.md).
 
+#### Document scope
+
+A document is ingested one section per episode, so a person named in full in one section and by
+first name in later ones never shares an episode with their full name, and the within-episode rule
+has nothing to merge. When the episode has a `doc_id` (`knowledge_process_document`, or
+`knowledge_process_chunk` / `knowledge_add_episode` with a `doc_id`), an extracted entity of a
+flagged type that the within-episode rule did not merge is also checked against the entities of the
+**same document**:
+
+- **Candidates** are entities of the same group, kind and type mentioned by the document's *live*
+  episodes: the current revision's already-written sections count, and sections the revision is
+  replacing or removing, superseded episodes and `Merged` tombstones do not. A candidate matches
+  when the extracted name is a strict whole-token prefix of its name, by the same matching rules as
+  above. An entity with exactly the same name is not a candidate; the exact-name step handles it.
+- **One candidate:** the entity resolves to it, like an exact-name match. The identifier veto,
+  embedding and LLM steps are skipped, and the origin guard still applies. Counted in
+  `dedup_paths.short_name_document`.
+- **Two or more** (`Dana Whitfield` and `Dana Brandt` both appear): nothing merges, the case is
+  counted in `short_name_ambiguous`, and the entity continues through the normal steps.
+- **None:** the normal steps, unchanged.
+
+This check runs before the exact-name and alias steps, because the document is more specific
+evidence than a group-wide name. It is one query per episode, and only for an episode with a
+`doc_id` whose ontology has a flagged type; an episode with no `doc_id` issues no extra query.
+
+Limits and risks:
+
+- **Forward references only.** A first name used *before* the full name appears in the document is
+  not resolved; that would need merging entities at the document commit.
+- **The same first name for two people.** If a document names two different people `Dana` but
+  spells only one of them out in full, every bare `Dana` merges into that one. This is an accepted
+  risk; the ambiguity rule protects only the case where both full names appear.
+- **No aliases.** A document-scope merge records no alias. The lookup is recomputed from the
+  document's live episodes every time, so it follows the document's current content: re-ingesting a
+  revision that changes only a first-name section still resolves it through the unchanged
+  sections.
+- **An aborted revision** leaves its already-written sections pending, and they still count as
+  live candidates for a retry.
+- **Scope.** Nothing resolves across documents or for episodes without a `doc_id`. Existing graphs
+  are not repaired; re-ingest fixes them. There is no storage migration.
+
 The flag enters the [ontology hash](#drift-detection) only when set, so an ontology that never
 mentions it keeps its hash. `knowledge_get_ontology` returns it on
-each entity type, and `knowledge_process_chunk` reports `dedup_paths.short_name` (merges) and
-`dedup_paths.short_name_ambiguous`. See [ADR-0958](adr/0958-short-name-resolution.md).
+each entity type, and `knowledge_process_chunk` reports `dedup_paths.short_name` (merges),
+`dedup_paths.short_name_document` (document-scope merges) and `dedup_paths.short_name_ambiguous`.
+See [ADR-0958](adr/0958-short-name-resolution.md) and
+[ADR-0973](adr/0973-document-scoped-short-name-resolution.md); detect support with the
+`short_name_resolution_document` feature.
 
 ### Identity-bearing types
 

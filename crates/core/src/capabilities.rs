@@ -78,6 +78,7 @@ pub const FEATURES: &[&str] = &[
     "retire_document",
     "search_min_score_env",
     "short_name_resolution",
+    "short_name_resolution_document",
     "status_episode_breakdown",
     "strict_params",
     "test_providers",
