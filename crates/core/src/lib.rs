@@ -67,6 +67,7 @@ pub mod search_config;
 pub mod search_stages;
 pub mod sha256_hex;
 pub mod sidecar_client;
+pub mod short_name;
 pub mod size_parse;
 pub mod source_id;
 pub mod source_identity;
