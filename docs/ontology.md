@@ -258,7 +258,9 @@ unchanged and keeps its hash):
 |-------|---------|
 | `source_type` / `target_type` | The entity type(s) allowed at that end: a single name (`source_type: Person`) or a list (`source_type: [Person, Team]`). A type matches if it, **or one of its declared ancestors** (`parent`), is listed. An unset side accepts any type. |
 | `inverse_aliases` | Names that read the relation the other way, e.g. `APPROVED_BY` for `APPROVES`. They resolve to the canonical type **with source and target swapped**. |
-| `symmetric: true` | Endpoint order carries no meaning (e.g. `COLLABORATES_WITH`). It is never checked or swapped. |
+| `symmetric: true` | Endpoint order carries no meaning (e.g. `COLLABORATES_WITH`). It is never checked or swapped. It also turns `literal_object` off by default (see [Literal-valued facts](#literal-valued-facts)). |
+| `literal_object` | Whether a literal-object self-loop may be stored on this relation. Default `true`, except `false` for a `symmetric: true` relation; an explicit value always wins. |
+| `literal_target: true` | This relation receives genuine value facts from relations with `literal_object: false`. At most one extractable relation per ontology (more is a load error naming both). Default `false`. |
 
 ```yaml
 relation_types:
@@ -335,7 +337,11 @@ extractable relation type), the edge prompt's endpoint rules say:
   $4,200"), extract the edge between the two as usual;
 - a role or title held *in* another listed entity is a relation, not a literal ("Lena Moreau is the
   project lead of Marlin Core" links the two). Only a role with no other listed entity ("Lena Moreau
-  is a senior engineer") becomes a self-loop.
+  is a senior engineer") becomes a self-loop;
+- since #950 the same-entity form is **only** for a literal value: a number, amount, date,
+  duration, status, role or title. It is never used when the object is another listed entity or the
+  fact names one (emit the edge to that entity), and a description that contains no value is not a
+  fact and is not extracted. The prompt carries BAD/GOOD examples of each.
 
 With no ontology, or one whose relation types are all `extract: false`, the edge prompt is unchanged.
 
@@ -372,10 +378,62 @@ whose fact states a literal value (it contains a digit or one of `$ € £ ¥`) 
 endpoints (case-insensitive, whole-word) is stored unchanged with `"suspected_misattachment": true`
 and counted in `edges_suspected_misattachment`. It is never dropped: the check is a text heuristic,
 so a fact that refers to an endpoint by a nickname is a false positive. Use the mark to find
-residual pins. A literal-object self-loop is never checked, so the inverse error goes unmarked: a
-self-loop whose fact names a second entity that does take part ("Tomas Kowalski set Marlin Core's
-budget at $4,200" stored as `Marlin Core → Marlin Core`) loses the link to Tomas silently. See
-[ADR-0823](adr/0823-literal-object-edges-as-self-loops.md) for why this is not marked.
+residual pins. A literal-object self-loop is not subject to this check; the inverse error (a self-loop whose
+fact names a second entity that does take part, "Tomas Kowalski set Marlin Core's budget at $4,200"
+stored as `Marlin Core → Marlin Core`) is handled by the re-point-or-flag step below (#950).
+
+**A self-loop that names another entity is re-pointed or flagged (#950).** The model does not
+always follow the prompt, and in practice most mis-stored self-loops name a second entity of the
+same chunk ("Program X has Person A as a key stakeholder" stored as `Program X → Program X`). When
+an edge would be stored as `literal_object`, ingest matches its fact against the *other* entities of
+the same chunk, by whole word, case-insensitively, allowing a possessive (`Person B's`), on the
+entity's name or an alias (another extracted name that resolved to the same entity). The subject's
+own name and aliases, and any name contained in the subject's name ("Marlin Core" inside "Marlin
+Core Platform"), are not candidates. Then:
+
+| Entities named | Result |
+|---|---|
+| exactly one | **Re-pointed**: stored as an ordinary edge to that entity, with `"repointed_from_literal": true` and no `literal_object`. It goes through the direction/signature check like any two-entity edge (swap or `signature_mismatch`). Counted in `edges_literal_repointed`. |
+| several | Kept as a self-loop, marked `literal_object` **and** `"suspected_misattachment": true`. Counted in `edges_literal_object` and `edges_literal_misattached`. |
+| none | A genuine value: stored as before (subject to `literal_object`, below). |
+
+A fact that names no entity and states no value (a page description) is not detected at ingest; only
+the prompt discourages it.
+
+**Per-relation control: `literal_object` and `literal_target`.** Some relations can never sensibly
+hold a value about one entity. A symmetric `COLLABORATES_WITH` pointing an entity at itself is
+always an error, so `symmetric: true` relations default to `literal_object: false`; every other
+relation defaults to `true`. Set either explicitly to override. On a relation with
+`literal_object: false` a self-loop is first re-pointed as above. If no entity is named, it is a
+genuine value on a relation that refuses it:
+
+- if the ontology declares a `literal_target` relation, the self-loop is **stored there** instead:
+  `relation_type` becomes that relation, the model's choice is kept in
+  `attributes.original_relation_type`, and `literal_object` stays `true`;
+- otherwise it stays on the model's relation, marked `suspected_misattachment`, and is counted in
+  `edges_literal_misattached`.
+
+lcg declares no relation type of its own. Declare the attribute relation in your base ontology:
+
+```yaml
+relation_types:
+  - name: HAS_ATTRIBUTE          # receives values from relations that refuse them
+    literal_target: true
+  - name: COLLABORATES_WITH
+    symmetric: true              # literal_object defaults to false here
+  - name: RELATED_TO
+    literal_object: false        # structural relation: never a value
+```
+
+At most one extractable relation may set `literal_target`; two (or more) make the ontology fail to
+load, naming them (the runtime falls back to free-form extraction, as for any invalid ontology;
+`lcg-eval` reports the error). A `literal_target` on an `extract: false` relation is ignored with a
+warning. Both fields join the ontology hash only when they differ from their defaults, so an ontology
+that does not use them keeps its hash. **Upgrade note:** an existing `symmetric: true` relation that
+relied on storing literal self-loops now re-points, diverts or flags them; set `literal_object: true`
+on it to keep the old behaviour. `knowledge_get_ontology` returns both fields per relation, and
+`knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached`
+([ADR-0950](adr/0950-literal-object-repoint-and-flag.md)).
 
 **Graphs extracted before this change are not repaired.** Re-process a group to get the new
 representation.
