@@ -75,6 +75,14 @@
           },
           "type": "array"
         },
+        "literal_object": {
+          "description": "Effective `literal_object` (#950): whether a literal-object self-loop may be stored on\nthis relation. Defaults to `true`, `false` for a `symmetric` relation.",
+          "type": "boolean"
+        },
+        "literal_target": {
+          "description": "`true` for the one relation that receives value self-loops from relations with\n`literal_object: false` (#950).",
+          "type": "boolean"
+        },
         "name": {
           "description": "Type name (SCREAMING_SNAKE_CASE).",
           "type": "string"
@@ -107,7 +115,9 @@
         "symmetric",
         "aliases",
         "keywords",
-        "extract"
+        "extract",
+        "literal_object",
+        "literal_target"
       ],
       "type": "object"
     }

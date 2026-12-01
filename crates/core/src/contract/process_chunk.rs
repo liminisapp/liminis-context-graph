@@ -86,6 +86,8 @@ pub struct IngestedChunkResult {
     pub edges_swapped: u64,
     pub edges_signature_mismatch: u64,
     pub edges_literal_object: u64,
+    pub edges_literal_repointed: u64,
+    pub edges_literal_misattached: u64,
     pub edges_suspected_misattachment: u64,
     pub entities_reclassified_unclassified: u64,
     pub entities_dropped_malformed: u64,

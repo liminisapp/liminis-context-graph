@@ -979,7 +979,14 @@ pub fn registry() -> Vec<ToolSpec> {
                            self-loops); these are not in `dropped_edges`. \
                            Under an ontology, `edges_literal_object` counts literal-valued facts \
                            (a budget, date, price) stored as a self-loop on the one entity they \
-                           describe; `edges_suspected_misattachment` counts edges marked \
+                           describe; `edges_literal_repointed` counts such self-loops whose \
+                           fact names exactly one other entity of the episode and that were \
+                           re-pointed at it (stored as ordinary edges with \
+                           `repointed_from_literal`); `edges_literal_misattached` counts \
+                           literal-object self-loops kept but flagged `suspected_misattachment` \
+                           (fact names several entities, or the relation refuses literal \
+                           objects and no `literal_target` relation exists); \
+                           `edges_suspected_misattachment` counts edges marked \
                            `suspected_misattachment` because their fact states a value but does \
                            not name both endpoints (never dropped). \
                            Recommended maximum `chunk_text` size is 8,000 characters (default, \

@@ -246,7 +246,7 @@ during a rebuild and under any `--writable-groups` policy.
               "document_max_bytes_env", "embedding_profiles",
               "entity_provenance", "episode_source_fields", "exact_source_match",
               "hybrid_passage_search", "implicit_default_group_warning", "lint",
-              "literal_object_edges", "move_document", "ontology_edge_direction", "ontology_hash",
+              "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
@@ -291,6 +291,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `implicit_default_group_warning` | #856 | A write that omits `group_id` gets a `warnings` entry; pass an explicit `group_id` to avoid it. |
 | `lint` | #755 ([ADR-0755](adr/0755-knowledge-lint-deterministic-health.md)) | `knowledge_lint` deterministic graph-health checks. |
 | `literal_object_edges` | #823 ([ADR-0823](adr/0823-literal-object-edges-as-self-loops.md)) | Under an ontology, a literal-valued fact can be stored as a self-loop on its entity marked `literal_object`, and an edge whose value fact names only one endpoint is marked `suspected_misattachment`. `knowledge_walk` returns such self-loops on the last hop of a value walk. |
+| `literal_object_repoint` | #950 ([ADR-0950](adr/0950-literal-object-repoint-and-flag.md)) | A literal-object self-loop whose fact names exactly one other entity of the episode is re-pointed at it (`repointed_from_literal`); one naming several is kept and flagged `suspected_misattachment`. Relation types gain `literal_object` and `literal_target`. `knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached`; `knowledge_get_ontology` relation entries carry `literal_object` and `literal_target`. |
 | `move_document` | #903 ([ADR-0903](adr/0903-move-document-rekey.md)) | `knowledge_move_document` re-keys a document's episodes to a new `doc_id` / source path without re-extraction. |
 | `ontology_edge_direction` | #816 ([ADR-0816](adr/0816-ontology-edge-direction-check-and-repair.md)) | Ontology relation types accept `source_type` / `target_type` lists, `inverse_aliases` and `symmetric`; ingest swaps reversed edges or marks `signature_mismatch`, and `knowledge_canonicalize_relations` applies the same rules and reports `swapped_count` and `signature_mismatch_count`. |
 | `ontology_hash` | #881 ([ADR-0881](adr/0881-eval-verifies-service-reported-ontology.md)) | `knowledge_get_ontology` returns `ontology_hash`, the semantic hash of the loaded ontology (`"none"` without one). |
