@@ -315,6 +315,9 @@ async fn edge_reads_validate_with_and_without_belief() {
         );
         assert!(plain["edges"][0].get("belief").is_none());
         valid(m, &plain);
+        if m == "knowledge_list_relationships" {
+            assert!(assert_provenance_aligned(m, &plain) >= 1, "{plain}");
+        }
 
         // Belief annotation, unfiltered: superseded, believed and warranted facts together.
         let mut p = params.clone();
@@ -508,6 +511,26 @@ async fn resolve_entity_validates_found_and_not_found() {
     bad(m, "node.labels retyped", &x);
 }
 
+/// Issue #960: every edge that returns `episodes` returns `episode_source_descriptions` of the same
+/// length, and the response (which `valid` checks against the schema) carries at least one.
+fn assert_provenance_aligned(m: &str, resp: &Value) -> usize {
+    let mut with = 0;
+    for e in resp["edges"].as_array().unwrap() {
+        match e.get("episodes") {
+            Some(eps) => {
+                with += 1;
+                assert_eq!(
+                    eps.as_array().unwrap().len(),
+                    e["episode_source_descriptions"].as_array().unwrap().len(),
+                    "{m}: {e}"
+                );
+            }
+            None => assert!(e.get("episode_source_descriptions").is_none(), "{m}: {e}"),
+        }
+    }
+    with
+}
+
 // ── knowledge_get_entity_neighbors ───────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -521,6 +544,7 @@ async fn entity_neighbors_validates() {
     assert!(plain["edge_count"].as_u64().unwrap() >= 1, "{plain}");
     assert!(plain["node_count"].as_u64().unwrap() >= 1, "{plain}");
     valid(m, &plain);
+    assert!(assert_provenance_aligned(m, &plain) >= 1, "{plain}");
 
     let believed = call(
         s,

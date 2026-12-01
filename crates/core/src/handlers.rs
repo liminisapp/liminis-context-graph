@@ -2132,6 +2132,44 @@ fn apply_belief<T: serde::Serialize>(
     Ok(out)
 }
 
+/// Attaches edge provenance to already-serialized edges (issue #960): `episodes` (the episodes
+/// that produced the edge, #705) and `episode_source_descriptions`, index-aligned with it. A
+/// producing episode that no longer exists, or has no description, gives `""`. Edges with no
+/// producing episodes (direct assertions, legacy rows) get neither key. Only the producing
+/// episodes are looked up; the endpoint-mention fields (`episode_uuids`, `source_descriptions`,
+/// ADR-0012) are untouched.
+fn attach_edge_provenance(conn: &crate::db::Conn<'_>, edges: &mut [Value]) -> Result<(), Error> {
+    let uuids: Vec<String> = edges
+        .iter()
+        .filter_map(|v| v["uuid"].as_str().map(str::to_string))
+        .collect();
+    let mut rows: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for chunk in uuids.chunks(200) {
+        for (uuid, row) in conn.get_edge_belief_rows(chunk)? {
+            rows.insert(uuid, row.episodes);
+        }
+    }
+    let mut ep_uuids: Vec<String> = rows.values().flatten().cloned().collect();
+    ep_uuids.sort();
+    ep_uuids.dedup();
+    let descs = conn.get_episode_source_descriptions(&ep_uuids)?;
+    for v in edges.iter_mut() {
+        let Some(eps) = v["uuid"].as_str().and_then(|u| rows.get(u)) else {
+            continue;
+        };
+        if eps.is_empty() {
+            continue;
+        }
+        let sds: Vec<Value> = eps
+            .iter()
+            .map(|e| Value::String(descs.get(e).cloned().unwrap_or_default()))
+            .collect();
+        v["episodes"] = json!(eps);
+        v["episode_source_descriptions"] = Value::Array(sds);
+    }
+    Ok(())
+}
+
 async fn handle_find_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
     let p = &req.params;
     let query = p["query"].as_str().unwrap_or("").to_string();
@@ -3165,17 +3203,19 @@ async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Re
         for edge in &mut facts {
             enrich_edge_from_entity_ep_info(edge, &ep_info);
         }
-        match &belief {
+        let mut facts: Vec<Value> = match &belief {
             Some(q) => {
                 let mut v = apply_belief(&conn, facts, |e| e.uuid.as_str(), q)?;
                 v.truncate(num_results);
-                Ok::<_, crate::error::Error>(v)
+                v
             }
-            None => Ok(facts
+            None => facts
                 .into_iter()
                 .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect()),
-        }
+                .collect(),
+        };
+        attach_edge_provenance(&conn, &mut facts)?;
+        Ok::<_, crate::error::Error>(facts)
     })
     .await??;
     drop(_guard);
@@ -3565,7 +3605,7 @@ async fn handle_get_entity_neighbors(
         for edge in &mut edges {
             enrich_edge_from_entity_ep_info(edge, &ep_info);
         }
-        let edges: Vec<Value> = match &belief {
+        let mut edges: Vec<Value> = match &belief {
             Some(q) => {
                 let mut v = apply_belief(&conn, edges, |e| e.uuid.as_str(), q)?;
                 v.truncate(num_results);
@@ -3576,6 +3616,7 @@ async fn handle_get_entity_neighbors(
                 .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
                 .collect(),
         };
+        attach_edge_provenance(&conn, &mut edges)?;
         Ok::<_, crate::error::Error>((edges, nodes))
     })
     .await??;
