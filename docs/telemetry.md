@@ -364,7 +364,9 @@ The JSON schema matches the built-in table:
 }
 ```
 
-Rates are in USD per million tokens. Models not present in the table produce `"estimated_cost_usd": null`.
+Rates are in USD per million tokens. Models not present in the table produce `"estimated_cost_usd": null`. Cache-read and cache-creation tokens are priced at their own rates.
+
+The built-in table includes `claude-haiku-5-5` (input $0.10, output $0.50, cache read $0.01, 5-minute cache write $0.125 per MTok). Anthropic prices Haiku 5.5 by prompt length, and the table is flat, so it carries only the rates for prompts up to 100,000 tokens. A request whose prompt is over 100,000 tokens (counting cache reads and writes) is billed at 5x those rates and is under-estimated here; extraction prompts are normally far below that. Lookup is an exact match on the model string.
 
 ---
 

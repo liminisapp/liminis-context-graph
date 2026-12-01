@@ -5,6 +5,12 @@
     "cache_read_per_mtok": 0.08,
     "cache_creation_per_mtok": 1.00
   },
+  "claude-haiku-5-5": {
+    "input_per_mtok": 0.10,
+    "output_per_mtok": 0.50,
+    "cache_read_per_mtok": 0.01,
+    "cache_creation_per_mtok": 0.125
+  },
   "claude-sonnet-4-6": {
     "input_per_mtok": 3.00,
     "output_per_mtok": 15.00,

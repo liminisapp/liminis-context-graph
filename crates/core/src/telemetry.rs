@@ -344,6 +344,17 @@ mod tests {
     }
 
     #[test]
+    fn cost_for_usage_haiku_5_5_prices_cache_tokens() {
+        // Published <=100K-token rates (#961): input $0.10, output $0.50, cache read $0.01,
+        // 5-minute cache write $0.125 per MTok.
+        // 2M input + 1M output + 4M cache-read + 800K cache-write
+        //   = 0.20 + 0.50 + 0.04 + 0.10 = 0.84
+        let cost = cost_for_usage("claude-haiku-5-5", 2_000_000, 1_000_000, 4_000_000, 800_000)
+            .expect("haiku 5.5 must have a price entry");
+        assert!((cost - 0.84).abs() < 1e-9, "got {cost}");
+    }
+
+    #[test]
     fn cost_for_usage_unknown_model() {
         let cost = cost_for_usage("unknown-model-xyz", 1000, 100, 0, 0);
         assert!(cost.is_none());
