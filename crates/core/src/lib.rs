@@ -30,6 +30,7 @@ pub mod error;
 pub mod extraction_failures;
 pub mod extractor;
 pub mod group_purge;
+pub mod group_statement;
 pub mod handlers;
 pub mod identifier_veto;
 pub mod identity_stamp;
