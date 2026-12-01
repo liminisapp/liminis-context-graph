@@ -239,6 +239,16 @@ send long texts to `knowledge_process_document` instead. Both are operator setti
 the `request_size_limits` feature. See
 [Request limits](ipc-mcp-reference.md#request-limits).
 
+**Aliases and duplicate entities (#959).** If your app already knows alternative names for an
+entity (a person page's `aliases:` frontmatter, say), pass them when you assert it:
+`knowledge_assert_entity` with `{"name": "Sol Amour", "aliases": ["Sol", "S. Amour"]}`. A later
+extraction of `Sol` in the same group and kind resolves to that entity instead of creating a
+duplicate. Aliases are added to the entity's existing set on every call, never replaced, and
+entities read back with `aliases`. To clean up duplicates that already exist, merge them with
+`knowledge_merge_entities`: the merged-away name and its aliases become aliases of the survivor, so
+the old name stops re-creating the duplicate on the next ingest. Detect support with the
+`entity_aliases` feature. See [Entity aliases](ipc-mcp-reference.md#entity-aliases-issue-959).
+
 A minimal ingest, update and delete:
 
 ```python

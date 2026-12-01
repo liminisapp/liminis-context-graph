@@ -447,6 +447,24 @@ pass, one statement per row. The post-replay backfill after every rebuild/recove
 `kind IS NULL OR lookup_key IS NULL`. **Downgrade is unsupported:** a pre-#615 binary cannot replay
 a WAL written after this change.
 
+**The aliases column and downgrade (issue #959).** On the first start after upgrading to the release
+that ships entity aliases (a minor release), `schema::migrate` adds the nullable `Entity.aliases`
+column with the same probe-then-`ALTER` step as the other additive columns. There is no backfill:
+NULL reads as an empty list, so an existing database opens and every entity reads `aliases: []`,
+and a WAL written before the change replays with empty aliases. An entity with aliases is logged
+with a statement that names the column; an entity without is logged exactly as before, so a graph
+that never gets an alias keeps a WAL an older binary can rebuild from. **Once any alias exists,
+downgrade is unsupported:** an older binary cannot rebuild from that WAL or from a
+`knowledge_dump_wal` of the graph, because the `CREATE`/`MERGE` naming `aliases` fails to prepare
+and batched replay drops every row sharing the template (the same property as the `source_file` and
+`origin` columns, [ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md) §7). Rebuilding from a WAL that
+predates the aliases is safe. See [ADR-0959](adr/0959-entity-aliases.md).
+
+Per-chunk alias resolution is visible in `knowledge_process_chunk`'s `dedup_paths.alias` and
+`dedup_paths.alias_ambiguous`. A rising `alias_ambiguous` means two entities hold the same alias;
+find them with `knowledge_list_entities` (`fields` includes `aliases`) and merge the duplicates with
+`knowledge_merge_entities`.
+
 **`name_index_trusted`** (boolean) and **`name_index_fallback_scans`** (integer) — field names
 kept for wire compatibility, but re-backed by the `Entity.lookup_key` secondary ART index
 ([ADR-0221](adr/0221-secondary-art-index-for-entity-name-lookup.md), which supersedes the

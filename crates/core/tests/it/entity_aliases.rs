@@ -533,3 +533,189 @@ async fn pre_change_wal_replays_with_empty_aliases() {
     assert_eq!(snap.len(), 2);
     assert!(snap.values().all(|(a, _)| a.is_empty()));
 }
+
+// ── Upgrade from 0.21.x (FR-002, SC-005) ─────────────────────────────────────
+
+/// The `Entity` DDL of v0.21.1, verbatim from `git show v0.21.1:crates/core/src/schema.rs`
+/// (dimension inlined): no `aliases` column.
+const V0211_ENTITY_DDL: &str = "CREATE NODE TABLE IF NOT EXISTS Entity (\
+     uuid STRING PRIMARY KEY, name STRING, group_id STRING, labels STRING[], \
+     created_at TIMESTAMP, name_embedding FLOAT[4], summary STRING, attributes STRING, \
+     summary_embedding FLOAT[4], lookup_key STRING, kind STRING, ingested_at TIMESTAMP)";
+
+/// v0.21.1's `insert_entity` `CREATE` template (from `git show v0.21.1:crates/core/src/db.rs`),
+/// with its parameters inlined as literals.
+fn v0211_insert(uuid: &str, name: &str) -> String {
+    format!(
+        "CREATE (:Entity {{uuid: '{uuid}', name: '{name}', group_id: '{G}', \
+         labels: ['Entity'], created_at: timestamp('2026-01-01'), \
+         name_embedding: [0.0, 0.0, 0.0, 0.0], summary: 's', attributes: '{{}}', \
+         summary_embedding: [0.0, 0.0, 0.0, 0.0], kind: 'Entity', \
+         lookup_key: '{G}\u{1f}Entity\u{1f}{lower}', ingested_at: timestamp('2026-01-01')}})",
+        lower = name.to_lowercase()
+    )
+}
+
+/// v0.21.1's `get_entities_by_group_ids` read.
+const V0211_READ: &str = "MATCH (e:Entity) WHERE e.group_id IN ['grp'] \
+     RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
+     e.summary, e.attributes, e.kind, e.ingested_at";
+
+/// US4 AC1 / SC-005: a database in the v0.21.1 layout (an `Entity` table with its HNSW indexes
+/// and no `aliases`, holding a v0.21.1-written row) opens under this release, the migration adds
+/// the column as NULL with no data loss, and entities read with empty aliases. This release can
+/// then record aliases on the old row, and v0.21.1's own statements — its `IF NOT EXISTS` DDL,
+/// insert template and read — still bind and run against the upgraded database.
+#[tokio::test]
+async fn v0_21_1_database_upgrades_and_stays_readable_by_v0_21_1() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("old.db");
+    {
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let conn = db.connect().unwrap();
+        conn.run_cypher(V0211_ENTITY_DDL).unwrap();
+        conn.create_entity_name_embedding_index().unwrap();
+        conn.create_entity_summary_embedding_index().unwrap();
+        conn.run_cypher(&v0211_insert("old-1", "Sol Amour"))
+            .unwrap();
+        assert!(
+            conn.run_cypher("MATCH (n:Entity) RETURN n.aliases LIMIT 0")
+                .is_err(),
+            "precondition: the v0.21.1 layout has no aliases"
+        );
+    }
+
+    // This release opens and migrates it.
+    let db = Db::open(path.to_str().unwrap()).unwrap();
+    {
+        let conn = db.connect().unwrap();
+        conn.init_schema(DIM).unwrap();
+        let rows = conn
+            .cypher_query(
+                "MATCH (n:Entity {uuid: 'old-1'}) RETURN n.aliases IS NULL, n.name, n.summary",
+            )
+            .unwrap();
+        assert_eq!(rows[0], vec!["True", "Sol Amour", "s"]);
+        let read = conn.get_entities_by_group_ids(Some(&[G])).unwrap();
+        assert_eq!(read.len(), 1);
+        assert!(read[0].aliases.is_empty(), "NULL reads as empty");
+        // Resolution still finds the old row by name (its lookup_key is untouched).
+        assert!(conn
+            .get_entity_by_name_ci("sol amour", G, "Entity")
+            .unwrap()
+            .is_some());
+
+        // New writes: an aliased insert, and aliases recorded on the pre-existing row.
+        conn.insert_entity(&lcg_core::EntityRow {
+            uuid: "new-1".into(),
+            name: "Mira".into(),
+            group_id: G.into(),
+            labels: vec!["Entity".into()],
+            created_at: "2026-01-02 00:00:00".into(),
+            name_embedding: vec![0.0; DIM],
+            aliases: vec!["M.".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        conn.update_entity_aliases("old-1", &["Sol".to_string()])
+            .unwrap();
+        let (_, stored) = conn.get_entity_alias_state("old-1").unwrap().unwrap();
+        assert_eq!(stored, vec!["Sol"]);
+        let with = conn.entities_with_aliases(G).unwrap();
+        assert_eq!(with.len(), 2);
+    }
+    drop(db);
+
+    // Reopening is idempotent (the probe sees the column; no second ALTER).
+    let db = Db::open(path.to_str().unwrap()).unwrap();
+    db.connect().unwrap().init_schema(DIM).unwrap();
+    drop(db);
+
+    // v0.21.1 opens the upgraded database and operates on it.
+    let db = Db::open(path.to_str().unwrap()).unwrap();
+    let conn = db.connect().unwrap();
+    conn.run_cypher(V0211_ENTITY_DDL)
+        .expect("v0.21.1's IF NOT EXISTS DDL is a no-op on the upgraded table");
+    conn.run_cypher(&v0211_insert("old-2", "Mira Okafor"))
+        .expect("v0.21.1's insert template binds, leaving aliases NULL");
+    let rows = conn.cypher_query(V0211_READ).unwrap();
+    let uuids: std::collections::BTreeSet<String> = rows.iter().map(|r| r[0].clone()).collect();
+    assert_eq!(
+        uuids,
+        ["new-1", "old-1", "old-2"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    );
+}
+
+// ── Reads (FR-014) ───────────────────────────────────────────────────────────
+
+/// Every entity read returns `aliases` (`[]` when none), and `knowledge_list_entities` can select
+/// it in `fields`.
+#[tokio::test]
+async fn entity_reads_return_aliases() {
+    let (state, _db, _d) = make_state(None, None, vec![]);
+    let asserted = assert_entity(&state, "Sol Amour", json!(["Sol"])).await;
+    let _ = asserted;
+    call(
+        "knowledge_assert_entity",
+        json!({"name": "Plain", "group_id": G}),
+        &state,
+    )
+    .await;
+    let by_name = |nodes: &Value, key: &str| -> Vec<String> {
+        nodes
+            .as_array()
+            .unwrap_or_else(|| panic!("not an array: {nodes}"))
+            .iter()
+            .find(|n| n["name"] == key)
+            .unwrap_or_else(|| panic!("{key} missing in {nodes}"))["aliases"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no aliases array on {key}"))
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let nodes = call(
+        "knowledge_get_nodes_by_group",
+        json!({"group_ids": [G]}),
+        &state,
+    )
+    .await;
+    let nodes = nodes.get("nodes").unwrap_or(&nodes).clone();
+    assert_eq!(by_name(&nodes, "Sol Amour"), vec!["Sol"]);
+    assert!(by_name(&nodes, "Plain").is_empty());
+
+    let r = call(
+        "knowledge_resolve_entity",
+        json!({"group_id": G, "name": "Sol Amour"}),
+        &state,
+    )
+    .await;
+    assert!(
+        r.to_string().contains(r#""aliases":["Sol"]"#),
+        "resolve_entity lacks aliases: {r}"
+    );
+
+    let listed = call(
+        "knowledge_list_entities",
+        json!({"group_ids": [G], "fields": ["name", "aliases"]}),
+        &state,
+    )
+    .await;
+    let items = listed.get("nodes").unwrap_or(&listed).clone();
+    assert_eq!(by_name(&items, "Sol Amour"), vec!["Sol"]);
+
+    let found = call(
+        "knowledge_find_entities",
+        json!({"query": "Sol Amour", "group_ids": [G], "num_results": 5}),
+        &state,
+    )
+    .await;
+    assert!(
+        found.to_string().contains(r#""aliases""#),
+        "find_entities lacks aliases: {found}"
+    );
+}
