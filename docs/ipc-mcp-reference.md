@@ -245,7 +245,7 @@ during a rebuild and under any `--writable-groups` policy.
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
               "document_max_bytes_env", "embedding_profiles",
               "entity_provenance", "episode_source_fields", "exact_source_match",
-              "hybrid_passage_search", "implicit_default_group_warning", "lint",
+              "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
@@ -287,6 +287,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance and filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |
+| `group_statement_collapse` | #957 ([ADR-0957](adr/0957-group-statement-collapse.md)) | Under an ontology, a pairwise clique of edges between the members of a group (one relation, one fact text, every pair of three or more entities; detection does not look at entity types) extracted from a group statement is dropped when every participant has an edge to the topic or meeting, and stored flagged `group_statement` otherwise. `knowledge_process_chunk` reports `edges_group_collapsed` and `edges_group_flagged`. |
 | `hybrid_passage_search` | #789 ([ADR-0789](adr/0789-hybrid-passage-search-rrf-top-rank-bonus.md)) | Passage search offers the hybrid BM25 + vector mode. |
 | `implicit_default_group_warning` | #856 | A write that omits `group_id` gets a `warnings` entry; pass an explicit `group_id` to avoid it. |
 | `lint` | #755 ([ADR-0755](adr/0755-knowledge-lint-deterministic-health.md)) | `knowledge_lint` deterministic graph-health checks. |
@@ -2846,6 +2847,19 @@ result fields exist for that, both introduced in 0.13.2.
   `edges_literal_object` only. Advertised by the `literal_object_repoint` feature. See
   [Ontology → Literal-valued facts](ontology.md#literal-valued-facts) and
   [ADR-0950](adr/0950-literal-object-repoint-and-flag.md).
+
+- **`edges_group_collapsed` and `edges_group_flagged` report group-statement cliques (#957).** Two
+  additive top-level counters, always present (`0` with no ontology). A *group clique* is at least
+  three edges of one chunk that share a relation type and a normalised fact text and whose endpoints
+  cover every pair of three or more participants (the pairwise edges a sentence such as "A, B, C and
+  D discussed X" is sometimes extracted as). `edges_group_collapsed` counts clique edges that were
+  **not stored** because every participant also has an edge to an entity outside the group (the topic
+  or meeting); they are not in `edges_extracted` and have no `dropped_edges` entry.
+  `edges_group_flagged` counts clique edges that **were stored** with `"group_statement": true` in
+  their `attributes`, because some participant has no such edge; they are in `edges_extracted`.
+  Advertised by the `group_statement_collapse` feature. See
+  [Ontology → Group statements](ontology.md#group-statements-957) and
+  [ADR-0957](adr/0957-group-statement-collapse.md).
 
 - **`warning` reports oversized input.** A `chunk_text` longer than the advisory threshold
   (`LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`, default 8,000 characters — see

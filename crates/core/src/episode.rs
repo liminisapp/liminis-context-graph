@@ -103,6 +103,16 @@ pub struct AddEpisodeResult {
     /// `literal_object: false` and no `literal_target` to divert to. A subset of
     /// `edges_literal_object`; not counted in `edges_suspected_misattachment`.
     pub edges_literal_misattached: usize,
+    /// Edges of a group clique dropped at commit (#957, ADR-0957): an episode's edges sharing one
+    /// relation type and normalised fact text whose endpoints cover every pair of at least three
+    /// participants, where every participant also has an edge from the same episode to an entity
+    /// outside the participant set (the topic or the meeting). Not stored, so not in
+    /// `edges_extracted`; carries no `dropped_edges` entry. Ontology mode only.
+    pub edges_group_collapsed: usize,
+    /// Edges of a group clique stored with `attributes.group_statement = true` because at least one
+    /// participant had no edge to an entity outside the participant set (#957). Nothing is dropped
+    /// without a fallback. Counted in `edges_extracted`.
+    pub edges_group_flagged: usize,
     /// Edges between two different entities stored unchanged but marked
     /// `attributes.suspected_misattachment = true` because their fact states a literal value
     /// (a digit or currency symbol) yet does not name both endpoints (#823 FR-007, ADR-0823).
@@ -316,7 +326,8 @@ fn emit_phase(tx: &Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>
 /// edges_reclassified_unclassified, dropped_edges, edges_dropped_self_loop,
 /// superseded_episode_uuids, left_alone_episode_uuids, edges_swapped,
 /// edges_signature_mismatch, edges_literal_object, edges_suspected_misattachment,
-/// edges_literal_repointed, edges_literal_misattached)`.
+/// edges_literal_repointed, edges_literal_misattached, edges_group_collapsed,
+/// edges_group_flagged)`.
 type PhaseCOutcome = (
     usize,
     usize,
@@ -325,6 +336,8 @@ type PhaseCOutcome = (
     usize,
     Vec<String>,
     Vec<String>,
+    usize,
+    usize,
     usize,
     usize,
     usize,
@@ -1772,6 +1785,8 @@ pub async fn add_episode_with_opts(
         edges_suspected_misattachment,
         edges_literal_repointed,
         edges_literal_misattached,
+        edges_group_collapsed,
+        edges_group_flagged,
     ) = tokio::task::spawn_blocking(
             move || -> Result<PhaseCOutcome, Error> {
         let conn = db_c.connect()?;
@@ -1806,6 +1821,10 @@ pub async fn add_episode_with_opts(
         let mut edges_suspected_misattachment = 0usize;
         let mut edges_literal_repointed = 0usize;
         let mut edges_literal_misattached = 0usize;
+        // #957 tallies: group-clique edges dropped (every participant has a fallback edge) and
+        // stored-but-flagged (some participant lacks one).
+        let mut edges_group_collapsed = 0usize;
+        let mut edges_group_flagged = 0usize;
         let mut label_cache: std::collections::HashMap<String, Option<Vec<String>>> =
             std::collections::HashMap::new();
 
@@ -1894,6 +1913,33 @@ pub async fn add_episode_with_opts(
             }
         };
 
+        // Group-statement pre-pass (#957, ADR-0957). Ontology mode only. Runs on the edges as
+        // extracted and endpoint-resolved — before the loop's swap / re-point / signature
+        // mutations, none of which change an unordered endpoint pair or drop an edge — so the
+        // verdict for every edge is fixed independent of loop order. Unresolvable, ambiguous and
+        // self-loop edges take no part: they are neither clique members nor fallbacks.
+        let group_verdicts = if literal_object_mode {
+            let mut group_edges: Vec<crate::group_statement::GroupEdge> = Vec::new();
+            for (i, edge) in extraction.edges.iter().enumerate() {
+                let src = resolve_endpoint(&edge.source_name)?.into_uuid();
+                let dst = resolve_endpoint(&edge.target_name)?.into_uuid();
+                if let (Some(a), Some(b)) = (src, dst) {
+                    if a != b {
+                        group_edges.push(crate::group_statement::GroupEdge {
+                            idx: i,
+                            a,
+                            b,
+                            relation: edge.relation_type.clone(),
+                            fact: edge.fact.clone(),
+                        });
+                    }
+                }
+            }
+            crate::group_statement::detect(&group_edges)
+        } else {
+            crate::group_statement::GroupVerdicts::default()
+        };
+
         // Insert relationship edges. This is the sole, authoritative point at which an edge's
         // endpoints are finally resolved or the edge is dropped (FR-003, FR-005) — pre-lock,
         // above, only salvage-rewrites an off-list endpoint name; it never drops for endpoint
@@ -1966,6 +2012,14 @@ pub async fn add_episode_with_opts(
                 edges_dropped_self_loop += 1;
                 continue;
             }
+            // Group clique (#957): collapsed edges are never written (so never WAL-logged) and,
+            // like the other counted drops, carry no `dropped_edges` entry.
+            let group_verdict = group_verdicts.get(i);
+            if group_verdict == crate::group_statement::GroupVerdict::Collapse {
+                edges_group_collapsed += 1;
+                continue;
+            }
+            let group_flagged = group_verdict == crate::group_statement::GroupVerdict::Flag;
             // Endpoint direction check (#816, ADR-0816): after the relation type is resolved and
             // both endpoints are known, before the edge is written. Never drops an edge.
             let (mut src_uuid, mut dst_uuid) = (src_uuid, dst_uuid);
@@ -2128,6 +2182,9 @@ pub async fn add_episode_with_opts(
                     if suspected_misattachment {
                         attrs.insert("suspected_misattachment".to_string(), true.into());
                     }
+                    if group_flagged {
+                        attrs.insert("group_statement".to_string(), true.into());
+                    }
                     serde_json::Value::Object(attrs).to_string()
                 },
                 relation_type: rel_type.clone(),
@@ -2139,6 +2196,9 @@ pub async fn add_episode_with_opts(
                 valid_at_source: Some(valid_at_source.to_string()),
             })?;
             edges_inserted += 1;
+            if group_flagged {
+                edges_group_flagged += 1;
+            }
             // Open mode only reclassifies `extract: false` labels (#637), which always set
             // `original_relation_type`; a literal "UNCLASSIFIED" from the extractor never does.
             if (is_strict_mode || original_rel.is_some()) && rel_type.as_deref() == Some(UNCLASSIFIED)
@@ -2274,6 +2334,8 @@ pub async fn add_episode_with_opts(
             edges_suspected_misattachment,
             edges_literal_repointed,
             edges_literal_misattached,
+            edges_group_collapsed,
+            edges_group_flagged,
         ))
             },
         )
@@ -2366,6 +2428,8 @@ pub async fn add_episode_with_opts(
         edges_literal_object,
         edges_literal_repointed,
         edges_literal_misattached,
+        edges_group_collapsed,
+        edges_group_flagged,
         edges_suspected_misattachment,
         entities_reclassified_unclassified,
         entities_dropped_malformed,
