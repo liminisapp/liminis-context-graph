@@ -17,7 +17,8 @@ use crate::{
     telemetry::{cost_for_usage, now_ms, TelemetryEvent, TelemetrySink},
     token_budget::{
         classify_max_tokens, compute_initial_max_tokens, next_retry_max_tokens,
-        resolve_max_tokens_ceiling, thinking_retry_max_tokens, ExtractionCallType,
+        resolve_max_tokens_ceiling, short_call_effort, short_call_first_cap,
+        thinking_retry_max_tokens, thinks_by_default, ExtractionCallType, ShortCallEffort,
     },
     types::{
         ExtractedEdge, ExtractedEntity, ExtractionOutcome, ExtractionResult, RequiredFieldsPresent,
@@ -198,6 +199,16 @@ pub struct AnthropicExtractor {
     model: String,
     client: Client,
     sink: Arc<dyn TelemetrySink>,
+    /// Test/embedder override for `LCG_SHORT_CALL_EFFORT` (#991); `None` reads the environment.
+    short_call_effort: Option<ShortCallEffort>,
+}
+
+/// Request sizing for one short-answer call (#991): the first-attempt `max_tokens` and the
+/// `output_config.effort` to send, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShortCallPlan {
+    max_tokens: u32,
+    effort: Option<&'static str>,
 }
 
 impl AnthropicExtractor {
@@ -224,6 +235,7 @@ impl AnthropicExtractor {
             model,
             client: Client::new(),
             sink,
+            short_call_effort: None,
         }
     }
 
@@ -233,6 +245,7 @@ impl AnthropicExtractor {
             model,
             client: Client::new(),
             sink,
+            short_call_effort: None,
         }
     }
 
@@ -248,6 +261,7 @@ impl AnthropicExtractor {
             model,
             client: Client::new(),
             sink,
+            short_call_effort: None,
         }
     }
 
@@ -258,8 +272,51 @@ impl AnthropicExtractor {
         self
     }
 
+    /// Pins the `LCG_SHORT_CALL_EFFORT` setting instead of reading the environment (#991).
+    pub fn with_short_call_effort(mut self, effort: ShortCallEffort) -> Self {
+        self.short_call_effort = Some(effort);
+        self
+    }
+
     pub fn model_name(&self) -> &str {
         &self.model
+    }
+
+    /// Sizes a short-answer call's first request (#991). On a model that thinks by default the cap
+    /// is raised to `max(2048, baseline_cap)` (clamped to `ceiling`) and the configured effort is
+    /// requested; thinking is left unset. On every other model the plan is the historical
+    /// `baseline_cap` with no effort, so the request bytes are unchanged.
+    fn short_call_plan(&self, baseline_cap: u32, ceiling: u32) -> ShortCallPlan {
+        if !thinks_by_default(&self.model) {
+            return ShortCallPlan {
+                max_tokens: baseline_cap,
+                effort: None,
+            };
+        }
+        let effort = self.short_call_effort.unwrap_or_else(short_call_effort);
+        ShortCallPlan {
+            max_tokens: short_call_first_cap(baseline_cap, ceiling),
+            effort: effort.as_wire(),
+        }
+    }
+
+    /// Adds `output_config: {"effort": ...}` when the plan carries an effort. Never touches
+    /// `thinking`: disabling it is rejected on models where thinking is always on (#991).
+    fn apply_short_call_effort(&self, body: &mut Value, plan: ShortCallPlan) {
+        if let (Some(effort), Some(obj)) = (plan.effort, body.as_object_mut()) {
+            obj.insert("output_config".to_string(), json!({"effort": effort}));
+        }
+    }
+
+    /// Reports a first-attempt output-cap hit for a short-answer call (#991).
+    fn emit_cap_hit(&self, call: &str, max_tokens: u32) {
+        self.sink.emit(TelemetryEvent::ShortCallCapHit {
+            ts_ms: now_ms(),
+            call: call.to_string(),
+            model: self.model.clone(),
+            max_tokens,
+            thinking_default: thinks_by_default(&self.model),
+        });
     }
 
     /// Prompt caching (`cache_control` on the stable system prefix) applies to every Anthropic
@@ -760,15 +817,17 @@ impl AnthropicExtractor {
         let (system_text, user_text) =
             crate::summary_merge::consolidation_prompts(entity_name, existing, incoming);
         let system_value: Value = self.system_block(&system_text);
+        let ceiling = resolve_max_tokens_ceiling();
+        let plan = self.short_call_plan(512, ceiling);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 512,
+            "max_tokens": plan.max_tokens,
             "system": system_value,
             "messages": [{"role": "user", "content": user_text}]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
-        let ceiling = resolve_max_tokens_ceiling();
         let mut cap_retried = false;
         let mut attempt = 0u32;
         loop {
@@ -785,10 +844,13 @@ impl AnthropicExtractor {
                 .json()
                 .await
                 .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
+            self.emit_token_usage_for("consolidate", &resp);
             let content = match anthropic_answer_text(&resp) {
                 Ok(text) => text,
                 Err(miss) => {
+                    if miss.is_max_tokens() && !cap_retried {
+                        self.emit_cap_hit("consolidate_summary", plan.max_tokens);
+                    }
                     if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
                         continue;
                     }
@@ -834,7 +896,8 @@ impl AnthropicExtractor {
             .collect();
 
         let ceiling = resolve_max_tokens_ceiling();
-        let initial_max_tokens = classify_max_tokens(entities.len(), 512);
+        let plan = self.short_call_plan(classify_max_tokens(entities.len(), 512), ceiling);
+        let initial_max_tokens = plan.max_tokens;
         let mut body = json!({
             "model": &self.model,
             "max_tokens": initial_max_tokens,
@@ -851,6 +914,7 @@ impl AnthropicExtractor {
             ]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
         let mut attempt = 0u32;
         let mut truncation_retried = false;
@@ -880,6 +944,9 @@ impl AnthropicExtractor {
                     .as_u64()
                     .and_then(|v| u32::try_from(v).ok())
                     .unwrap_or(initial_max_tokens);
+                if !truncation_retried {
+                    self.emit_cap_hit("classify_entities", current);
+                }
                 match classify_retry_limit(current, ceiling, truncation_retried) {
                     Some(next) => {
                         truncation_retried = true;
@@ -931,15 +998,17 @@ impl AnthropicExtractor {
             return Ok(vec![]);
         }
         let system_value: Value = self.system_block(dedup_judge::JUDGE_SYSTEM_PROMPT);
+        let ceiling = resolve_max_tokens_ceiling();
+        let plan = self.short_call_plan(dedup_judge::JUDGE_MAX_TOKENS, ceiling);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": dedup_judge::JUDGE_MAX_TOKENS,
+            "max_tokens": plan.max_tokens,
             "system": system_value,
             "messages": [{"role": "user", "content": dedup_judge::user_prompt(pairs)}]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
-        let ceiling = resolve_max_tokens_ceiling();
         let mut cap_retried = false;
         let mut attempt = 0u32;
         loop {
@@ -960,6 +1029,9 @@ impl AnthropicExtractor {
             let content = match anthropic_answer_text(&resp) {
                 Ok(text) => text,
                 Err(miss) => {
+                    if miss.is_max_tokens() && !cap_retried {
+                        self.emit_cap_hit("judge_duplicates", plan.max_tokens);
+                    }
                     if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
                         continue;
                     }
@@ -1006,7 +1078,8 @@ impl AnthropicExtractor {
             .collect();
 
         let ceiling = resolve_max_tokens_ceiling();
-        let initial_max_tokens = classify_max_tokens(edges.len(), 1024);
+        let plan = self.short_call_plan(classify_max_tokens(edges.len(), 1024), ceiling);
+        let initial_max_tokens = plan.max_tokens;
         let mut body = json!({
             "model": &self.model,
             "max_tokens": initial_max_tokens,
@@ -1023,6 +1096,7 @@ impl AnthropicExtractor {
             ]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
         let mut attempt = 0u32;
         let mut truncation_retried = false;
@@ -1052,6 +1126,9 @@ impl AnthropicExtractor {
                     .as_u64()
                     .and_then(|v| u32::try_from(v).ok())
                     .unwrap_or(initial_max_tokens);
+                if !truncation_retried {
+                    self.emit_cap_hit("classify_relations", current);
+                }
                 match classify_retry_limit(current, ceiling, truncation_retried) {
                     Some(next) => {
                         truncation_retried = true;
@@ -4834,5 +4911,294 @@ mod tests {
             .contains("stop_reason=max_tokens blocks=[thinking]"));
         let merged = crate::summary_merge::fallback_merge("old summary", "new fact");
         assert!(!merged.is_empty());
+    }
+
+    // ── Short-answer calls on thinking-by-default models (issue #991) ────────────────────────
+
+    const BEDROCK_HAIKU_5_5: &str = "us.anthropic.claude-haiku-5-5-20260101-v1:0";
+
+    /// Like [`run_site`], with an explicit model, effort setting and telemetry sink.
+    async fn run_site_for(
+        site: Site,
+        model: &str,
+        effort: ShortCallEffort,
+        bodies: Vec<String>,
+    ) -> (Result<String, Error>, Vec<Value>, Arc<CaptureSink>) {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(bodies).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = AnthropicExtractor::with_url(
+            model.to_string(),
+            "key".to_string(),
+            url,
+            Arc::clone(&sink) as _,
+        )
+        .with_short_call_effort(effort);
+        let out = match site {
+            Site::Consolidate => {
+                extractor
+                    .do_consolidate_summary("Alice", "old summary", "new fact")
+                    .await
+            }
+            Site::Judge => extractor
+                .do_judge_duplicates(&judge_pairs(1))
+                .await
+                .map(|v| format!("{:?}", v[0])),
+            Site::ClassifyEntities => extractor
+                .do_classify_entities(&[("A", "a")], None)
+                .await
+                .map(|v| v.join(",")),
+            Site::ClassifyRelations => extractor
+                .do_classify_relations(
+                    &[("Alice works at Acme", "")],
+                    &[("WORKS_AT".to_string(), None)],
+                )
+                .await
+                .map(|v| v.join(",")),
+        };
+        let captured = reqs.lock().unwrap().clone();
+        (out, captured, sink)
+    }
+
+    fn ok_reply(site: Site) -> String {
+        anthropic_body_blocks(vec![text_block(site.answer())], "end_turn")
+    }
+
+    fn thinking_only_reply() -> String {
+        anthropic_body_blocks(vec![thinking_block()], "max_tokens")
+    }
+
+    fn cap_hit_calls(sink: &CaptureSink) -> Vec<String> {
+        sink.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                TelemetryEvent::ShortCallCapHit { call, .. } => Some(call),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn thinking_models_first_request_carries_low_effort_and_larger_cap() {
+        for model in ["claude-haiku-5-5", BEDROCK_HAIKU_5_5] {
+            for site in ALL_SITES {
+                let (out, reqs, _) =
+                    run_site_for(site, model, ShortCallEffort::Low, vec![ok_reply(site)]).await;
+                assert_eq!(out.unwrap(), site.expected_ok(), "{model} {site:?}");
+                assert_eq!(reqs.len(), 1, "{model} {site:?}");
+                assert_eq!(
+                    reqs[0]["output_config"],
+                    json!({"effort": "low"}),
+                    "{model} {site:?}"
+                );
+                assert!(reqs[0].get("thinking").is_none(), "{model} {site:?}");
+                let cap = request_max_tokens(&reqs[0]);
+                assert!(cap >= 2048, "{model} {site:?}: {cap}");
+                assert_eq!(cap, site.initial_max_tokens().max(2048), "{model} {site:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn non_thinking_models_first_request_is_unchanged() {
+        for model in ["claude-haiku-4-5", "claude-sonnet-4-6"] {
+            for site in ALL_SITES {
+                for effort in [ShortCallEffort::Low, ShortCallEffort::High] {
+                    let (out, reqs, _) =
+                        run_site_for(site, model, effort, vec![ok_reply(site)]).await;
+                    assert_eq!(out.unwrap(), site.expected_ok(), "{model} {site:?}");
+                    let first = reqs[0].as_object().unwrap();
+                    let mut keys: Vec<&str> = first.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    assert_eq!(keys, ["max_tokens", "messages", "model", "system"]);
+                    assert_eq!(
+                        request_max_tokens(&reqs[0]),
+                        site.initial_max_tokens(),
+                        "{model} {site:?}"
+                    );
+                    // Byte-identical to the request an unrecognised model sends.
+                    let (_, control, _) =
+                        run_site_for(site, "test-model", effort, vec![ok_reply(site)]).await;
+                    let (mut a, mut b) = (reqs[0].clone(), control[0].clone());
+                    a["model"] = json!("");
+                    b["model"] = json!("");
+                    assert_eq!(a, b, "{model} {site:?}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn effort_setting_selects_output_config_but_keeps_larger_cap() {
+        for site in ALL_SITES {
+            for (effort, wire) in [
+                (ShortCallEffort::Medium, Some("medium")),
+                (ShortCallEffort::High, Some("high")),
+                (ShortCallEffort::Default, None),
+            ] {
+                let (_, reqs, _) =
+                    run_site_for(site, "claude-haiku-5-5", effort, vec![ok_reply(site)]).await;
+                match wire {
+                    Some(w) => assert_eq!(reqs[0]["output_config"], json!({"effort": w})),
+                    None => assert!(reqs[0].get("output_config").is_none(), "{site:?}"),
+                }
+                assert!(request_max_tokens(&reqs[0]) >= 2048, "{site:?}");
+                assert!(reqs[0].get("thinking").is_none(), "{site:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_only_reply_to_new_first_request_retries_once_at_4x_new_cap() {
+        for site in [Site::Consolidate, Site::Judge] {
+            let (out, reqs, sink) = run_site_for(
+                site,
+                "claude-haiku-5-5",
+                ShortCallEffort::Low,
+                vec![thinking_only_reply(), ok_reply(site)],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 2, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[0]), 2048, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[1]), 8192, "{site:?}");
+            // The retry keeps the effort; only the cap changes.
+            assert_eq!(reqs[1]["output_config"], json!({"effort": "low"}));
+            assert_eq!(
+                cap_hit_calls(&sink).len(),
+                1,
+                "{site:?}: one first-attempt hit"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn consolidation_falls_back_after_second_thinking_only_reply_on_new_cap() {
+        let (out, reqs, sink) = run_site_for(
+            Site::Consolidate,
+            "claude-haiku-5-5",
+            ShortCallEffort::Low,
+            vec![
+                thinking_only_reply(),
+                thinking_only_reply(),
+                ok_reply(Site::Consolidate),
+            ],
+        )
+        .await;
+        assert!(out.unwrap_err().to_string().contains("consolidate_summary"));
+        assert_eq!(reqs.len(), 2);
+        // A second-attempt hit is not a first-attempt cap hit.
+        assert_eq!(cap_hit_calls(&sink), vec!["consolidate_summary"]);
+    }
+
+    #[tokio::test]
+    async fn classify_keeps_doubling_retry_from_new_cap() {
+        for site in [Site::ClassifyEntities, Site::ClassifyRelations] {
+            let (out, reqs, sink) = run_site_for(
+                site,
+                "claude-haiku-5-5",
+                ShortCallEffort::Low,
+                vec![thinking_only_reply(), ok_reply(site)],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 2, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[0]), 2048, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[1]), 4096, "{site:?}");
+            assert_eq!(cap_hit_calls(&sink).len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cap_hit_is_counted_per_call_on_first_attempt_only() {
+        // Non-thinking models report too (a before/after baseline), under the call's own name.
+        for site in ALL_SITES {
+            let (_, _, sink) = run_site_for(
+                site,
+                "test-model",
+                ShortCallEffort::Low,
+                vec![thinking_only_reply(), ok_reply(site)],
+            )
+            .await;
+            assert_eq!(cap_hit_calls(&sink), vec![site.label()], "{site:?}");
+            let (_, _, sink) = run_site_for(
+                site,
+                "test-model",
+                ShortCallEffort::Low,
+                vec![ok_reply(site)],
+            )
+            .await;
+            assert!(cap_hit_calls(&sink).is_empty(), "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn consolidation_and_judge_usage_carry_their_own_roles() {
+        for (site, role) in [
+            (Site::Consolidate, "consolidate"),
+            (Site::Judge, "dedup"),
+            (Site::ClassifyEntities, "classify"),
+        ] {
+            let (_, _, sink) = run_site_for(
+                site,
+                "test-model",
+                ShortCallEffort::Low,
+                vec![ok_reply(site)],
+            )
+            .await;
+            let roles: Vec<String> = sink
+                .events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    TelemetryEvent::TokenUsage { role, .. } => Some(role),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(roles, vec![role], "{site:?}");
+        }
+    }
+
+    #[test]
+    fn short_call_plan_respects_ceiling_and_large_classify_cap() {
+        let ex = AnthropicExtractor::with_url(
+            "claude-haiku-5-5".to_string(),
+            "key".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            Arc::new(NoopSink),
+        )
+        .with_short_call_effort(ShortCallEffort::Low);
+        assert_eq!(ex.short_call_plan(512, 32_768).max_tokens, 2048);
+        assert_eq!(ex.short_call_plan(5_000, 32_768).max_tokens, 5_000);
+        assert_eq!(ex.short_call_plan(512, 1_000).max_tokens, 1_000);
+        let other = AnthropicExtractor::with_url(
+            "claude-haiku-4-5".to_string(),
+            "key".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            Arc::new(NoopSink),
+        );
+        let plan = other.short_call_plan(512, 32_768);
+        assert_eq!((plan.max_tokens, plan.effort), (512, None));
+    }
+
+    #[tokio::test]
+    async fn gateway_shaped_endpoint_gets_cap_and_effort_without_model() {
+        let (url, reqs, _server) =
+            spawn_sequenced_stub_http_server(vec![ok_reply(Site::Consolidate)]).await;
+        let mut cfg = AnthropicEndpointConfig::with_url_and_key(url, "key".to_string());
+        cfg.omit_model = true;
+        cfg.version_in = VersionPlacement::Body;
+        let ex = AnthropicExtractor::from_env(Arc::new(NoopSink)).with_endpoint_config(cfg);
+        let ex = AnthropicExtractor {
+            model: BEDROCK_HAIKU_5_5.to_string(),
+            ..ex
+        }
+        .with_short_call_effort(ShortCallEffort::Low);
+        ex.do_consolidate_summary("Alice", "old", "new")
+            .await
+            .unwrap();
+        let reqs = reqs.lock().unwrap();
+        assert!(reqs[0].get("model").is_none());
+        assert!(reqs[0].get("anthropic_version").is_some());
+        assert_eq!(reqs[0]["output_config"], json!({"effort": "low"}));
+        assert_eq!(request_max_tokens(&reqs[0]), 2048);
     }
 }

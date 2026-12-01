@@ -33,6 +33,19 @@ pub enum TelemetryEvent {
         fallback_model: String,
         error_reason: String,
     },
+    /// A short-answer call (#991) whose *first* request stopped on the output-token limit and
+    /// therefore triggers the one-shot cap retry (#975 / #936). Emitted once per call, only for the
+    /// first attempt, on every Anthropic model (so a non-thinking model gives a before/after
+    /// baseline). `call` is `"consolidate_summary"`, `"judge_duplicates"`, `"classify_entities"` or
+    /// `"classify_relations"`; `max_tokens` is the cap that was hit; `thinking_default` is whether
+    /// the model thinks by default (the larger cap and effort were applied).
+    ShortCallCapHit {
+        ts_ms: u64,
+        call: String,
+        model: String,
+        max_tokens: u32,
+        thinking_default: bool,
+    },
     WalAppend {
         ts_ms: u64,
         duration_us: u64,
