@@ -67,12 +67,12 @@ Aliases come only from deliberate sources: merges and corrections, and the host.
    merge. The merge itself (edges re-pointed, summary folded, `dedup_paths.short_name`) is
    unchanged; `apply_short_name_resolution` just returns nothing. Document-scoped short-name
    resolution is a separate design (#971).
-1. **`knowledge_merge_entities` and `same_as`.** `corrections::record_merged_aliases` adds each
+2. **`knowledge_merge_entities` and `same_as`.** `corrections::record_merged_aliases` adds each
    merged-away entity's name and its own aliases to the survivor, so a chain (B into A, A into C)
    stays resolvable. The spec names only `knowledge_merge_entities`; `same_as` tombstones the same
    way and its goal ("no merge is undone by the next extraction") is identical, so it records too. A
    dry run records nothing.
-2. **`knowledge_assert_entity`** takes an optional `aliases` array. On create the row carries them;
+3. **`knowledge_assert_entity`** takes an optional `aliases` array. On create the row carries them;
    on update they are **added** to the stored set (unlike `summary`/`attributes`/`labels`). Omitted,
    `null` and `[]` are no-ops; a non-array or non-string entry is a validation error. There is no
    ownership check: an alias already held by another entity is accepted, and the collision surfaces
