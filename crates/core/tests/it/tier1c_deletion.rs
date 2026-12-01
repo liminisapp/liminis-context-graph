@@ -739,3 +739,235 @@ async fn clear_all_reinits_wal_writer() {
         "post-clear write must land on disk under the group's own WAL directory (#100 fix)"
     );
 }
+
+// ── clear_all × ontology drift records (issue #970, ADR-0970) ─────────────────
+
+/// Ontology A (what the drift records were written under) and B (what is current).
+const DRIFT_ONT_A: &str = "mode: open\nentity_types:\n  - name: Person\n";
+const DRIFT_ONT_B: &str = "mode: open\nentity_types:\n  - name: Person\n  - name: Place\n";
+
+fn drift_ontology(dir: &std::path::Path, yaml: &str) -> lcg_core::ontology::Ontology {
+    let p = dir.join("ont.yaml");
+    std::fs::write(&p, yaml).unwrap();
+    lcg_core::ontology::load_ontology_from_path(&p, lcg_core::ontology::OntologyMode::Open).unwrap()
+}
+
+/// A state over `root` whose workspace ontology is B and whose in-memory drift flag is seeded
+/// from the on-disk record, exactly as `AppState::from_env` does at startup.
+fn make_ws_state(db: Arc<Db>, root: &std::path::Path, db_path: &str) -> Arc<AppState> {
+    let ontology = lcg_core::ontology::load_ontology(Some(root)).expect("workspace ontology");
+    let (drifted, drift_summary) =
+        lcg_core::ontology_sidecar::compute_drift(Some(root), Some(&ontology), false);
+    let sink: Arc<dyn TelemetrySink> = Arc::new(NoopSink);
+    Arc::new(AppState {
+        db: ArcSwapOption::from(Some(db)),
+        degraded_reason: Arc::new(Mutex::new(None)),
+        embedder: Arc::new(MockEmbedder::new(4)),
+        extractor: Arc::new(MockExtractor),
+        dedup: Arc::new(PassthroughDedupAdapter),
+        write_lock: Arc::new(RwLock::new(())),
+        sink,
+        db_path: db_path.to_string(),
+        wal_root: None,
+        wal_max_events_per_file: 10_000,
+        wal_max_bytes_per_file: 5 * 1024 * 1024,
+        embedding_model: "bge-base-en-v1.5".to_string(),
+        wal_writers: Arc::new(Mutex::new(HashMap::new())),
+        active_writes: Arc::new(AtomicUsize::new(0)),
+        rebuild_jobs: Arc::new(Mutex::new(HashMap::new())),
+        workspace_root: Some(root.to_path_buf()),
+        indices_built: Arc::new(AtomicBool::new(false)),
+        cancel_token: CancellationToken::new(),
+        cancelled_chunks: Arc::new(AtomicUsize::new(0)),
+        ontology: Some(Arc::new(ontology)),
+        ontology_drift: Arc::new(Mutex::new(OntologyDriftState {
+            drifted,
+            drift_summary,
+        })),
+        group_ontologies: Arc::new(Mutex::new(HashMap::new())),
+        search_stages: Default::default(),
+        chunk_inflight: Default::default(),
+        embedding_cache: std::sync::Arc::new(lcg_core::EmbeddingCache::new()),
+    })
+}
+
+const DRIFT_GROUPS: [&str; 2] = ["grp-1", "grp-2"];
+
+struct DriftFixture {
+    root: TempDir,
+    _db_dir: TempDir,
+    state: Arc<AppState>,
+}
+
+/// Workspace ontology B on disk; the workspace record and one record per group written under A,
+/// so drift is real. Asserts the precondition (drift reported) so no test passes trivially.
+async fn drifted_fixture() -> DriftFixture {
+    let root = TempDir::new().unwrap();
+    std::fs::create_dir_all(root.path().join(".lcg")).unwrap();
+    std::fs::write(root.path().join(".lcg").join("ontology.yaml"), DRIFT_ONT_B).unwrap();
+    let scratch = TempDir::new().unwrap();
+    let a = drift_ontology(scratch.path(), DRIFT_ONT_A);
+    lcg_core::ontology_sidecar::write_sidecar(root.path(), Some(&a)).unwrap();
+    for g in DRIFT_GROUPS {
+        lcg_core::ontology_sidecar::write_group_sidecar(root.path(), g, Some(&a)).unwrap();
+    }
+
+    let (db, db_dir) = make_db(4);
+    let db_path = db_dir.path().join("test.db").to_str().unwrap().to_string();
+    let state = make_ws_state(db, root.path(), &db_path);
+    for g in DRIFT_GROUPS {
+        state.resolve_ontology(g);
+    }
+    let st = ws_status(&state).await;
+    assert_eq!(st["ontology"]["drifted"], true, "precondition: {st}");
+    let groups = st["group_ontology_drift"].as_array().unwrap();
+    assert_eq!(groups.len(), 2, "precondition: {st}");
+    assert!(
+        groups.iter().all(|d| d["drifted"] == true),
+        "precondition: {st}"
+    );
+    DriftFixture {
+        root,
+        _db_dir: db_dir,
+        state,
+    }
+}
+
+async fn ws_status(state: &Arc<AppState>) -> Value {
+    dispatch_val(1, "knowledge_status", json!({}), Arc::clone(state)).await["result"].clone()
+}
+
+async fn clear(state: &Arc<AppState>, preserve_wal: bool) {
+    let v = dispatch_val(
+        2,
+        "knowledge_clear_all",
+        json!({"confirm": true, "preserve_wal": preserve_wal}),
+        Arc::clone(state),
+    )
+    .await;
+    assert_ok(&v, 2);
+    assert_eq!(v["result"]["success"], true, "{v}");
+}
+
+fn assert_no_drift(st: &Value, ctx: &str) {
+    assert_eq!(st["ontology"]["drifted"], false, "{ctx}: {st}");
+    for d in st["group_ontology_drift"].as_array().unwrap() {
+        assert_eq!(d["drifted"], false, "{ctx}: {st}");
+    }
+}
+
+#[tokio::test]
+async fn clear_all_recreate_reports_no_drift_immediately() {
+    let f = drifted_fixture().await;
+    clear(&f.state, false).await;
+
+    let st = ws_status(&f.state).await;
+    assert_eq!(st["ontology"]["drifted"], false, "{st}");
+    assert_eq!(
+        st["group_ontology_drift"].as_array().unwrap().len(),
+        0,
+        "{st}"
+    );
+}
+
+#[tokio::test]
+async fn clear_all_recreate_rewrites_records_rather_than_deleting() {
+    let f = drifted_fixture().await;
+    clear(&f.state, false).await;
+
+    let b = lcg_core::ontology::load_ontology(Some(f.root.path())).unwrap();
+    let want = lcg_core::ontology::content_hash(Some(&b));
+    let ws = lcg_core::ontology_sidecar::read_sidecar(f.root.path()).expect("workspace record");
+    assert_eq!(ws.hash, want);
+    for g in DRIFT_GROUPS {
+        let rec = lcg_core::ontology_sidecar::read_group_sidecar(f.root.path(), g)
+            .unwrap_or_else(|| panic!("record for {g} must still exist"));
+        assert_eq!(rec.hash, want, "{g}");
+    }
+}
+
+#[tokio::test]
+async fn clear_all_recreate_no_drift_after_restart() {
+    let f = drifted_fixture().await;
+    clear(&f.state, false).await;
+
+    // Simulated restart: a fresh state over the same workspace root, drift seeded from disk.
+    let (db2, db2_dir) = make_db(4);
+    let db2_path = db2_dir.path().join("test.db").to_str().unwrap().to_string();
+    let restarted = make_ws_state(db2, f.root.path(), &db2_path);
+    let st = ws_status(&restarted).await;
+    assert_eq!(st["ontology"]["drifted"], false, "{st}");
+    assert_eq!(
+        st["group_ontology_drift"].as_array().unwrap().len(),
+        0,
+        "{st}"
+    );
+    for g in DRIFT_GROUPS {
+        restarted.resolve_ontology(g);
+    }
+    let st = ws_status(&restarted).await;
+    assert_eq!(st["group_ontology_drift"].as_array().unwrap().len(), 2);
+    assert_no_drift(&st, "after restart + resolve");
+}
+
+#[tokio::test]
+async fn clear_all_recreate_no_drift_after_assert_entity() {
+    let f = drifted_fixture().await;
+    clear(&f.state, false).await;
+
+    let v = dispatch_val(
+        3,
+        "knowledge_assert_entity",
+        json!({"name": "Acme Corp", "group_id": "grp-1", "summary": "s"}),
+        Arc::clone(&f.state),
+    )
+    .await;
+    assert_ok(&v, 3);
+
+    let st = ws_status(&f.state).await;
+    assert_no_drift(&st, "after assert_entity");
+
+    // And a restart after the assert (data now present in the scope) still reports none.
+    let (db2, db2_dir) = make_db(4);
+    let db2_path = db2_dir.path().join("test.db").to_str().unwrap().to_string();
+    let restarted = make_ws_state(db2, f.root.path(), &db2_path);
+    assert_no_drift(&ws_status(&restarted).await, "restart after assert");
+}
+
+#[tokio::test]
+async fn clear_all_preserve_wal_keeps_reporting_drift() {
+    let f = drifted_fixture().await;
+    clear(&f.state, true).await;
+
+    let st = ws_status(&f.state).await;
+    assert_eq!(st["ontology"]["drifted"], true, "{st}");
+    // The records are untouched, so a group resolved afterwards still drifts.
+    f.state.resolve_ontology("grp-1");
+    let st = ws_status(&f.state).await;
+    let g1 = st["group_ontology_drift"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["group_id"] == "grp-1")
+        .cloned()
+        .expect("grp-1 resolved");
+    assert_eq!(g1["drifted"], true, "{st}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn clear_all_recreate_succeeds_when_a_record_cannot_be_written() {
+    let f = drifted_fixture().await;
+    // Replace grp-1's record with a directory: the atomic rename onto it must fail.
+    let rec = lcg_core::ontology_sidecar::group_sidecar_path(f.root.path(), "grp-1").unwrap();
+    std::fs::remove_file(&rec).unwrap();
+    std::fs::create_dir(&rec).unwrap();
+
+    clear(&f.state, false).await;
+
+    // The other group's record was still rewritten, and the workspace flag is clear.
+    let b = lcg_core::ontology::load_ontology(Some(f.root.path())).unwrap();
+    let rec2 = lcg_core::ontology_sidecar::read_group_sidecar(f.root.path(), "grp-2").unwrap();
+    assert_eq!(rec2.hash, lcg_core::ontology::content_hash(Some(&b)));
+    assert_eq!(ws_status(&f.state).await["ontology"]["drifted"], false);
+}

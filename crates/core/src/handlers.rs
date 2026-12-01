@@ -4784,6 +4784,47 @@ async fn handle_clear_all(req: &IpcRequest, state: Arc<AppState>) -> Result<Valu
         .indices_built
         .store(false, std::sync::atomic::Ordering::Release);
 
+    // Recreate (`preserve_wal:false`) leaves an empty graph with nothing to drift from, so the
+    // on-disk drift records must describe the *current* ontology (#970, ADR-0970). They are
+    // rewritten, never deleted: a missing record plus data in scope counts as drift
+    // (`compute_drift_from_sidecar`, ADR-0018), so assert-only writes after the clear would
+    // report drift again. With `preserve_wal:true` the replayed data really was built under the
+    // old ontology, so the records are left alone. Failures are non-fatal.
+    if !preserve_wal {
+        if let Some(root) = state.workspace_root.as_deref() {
+            // Workspace record + in-memory flag: same pattern as the ingest and replay paths.
+            if let Err(e) = ontology_sidecar::write_sidecar(root, state.ontology.as_deref()) {
+                eprintln!(
+                    "liminis-context-graph: ontology-sidecar: clear_all write failed {:?}: {}",
+                    root, e
+                );
+            } else if let Ok(mut guard) = state.ontology_drift.lock() {
+                *guard = OntologyDriftState::default();
+            }
+
+            // Per-group records: only groups that already have one. `peek_or_load_ontology`,
+            // not `resolve_ontology`, so fetching the value never computes or warns about drift
+            // against the stale record (same choice as the WAL-replay path).
+            for gid in ontology_sidecar::list_group_sidecar_ids(root) {
+                let group_ontology = state.peek_or_load_ontology(&gid);
+                if let Err(e) =
+                    ontology_sidecar::write_group_sidecar(root, &gid, group_ontology.as_deref())
+                {
+                    eprintln!(
+                        "liminis-context-graph: ontology-sidecar: clear_all group sidecar write failed for {:?}: {}",
+                        gid, e
+                    );
+                }
+            }
+
+            // A concurrent `resolve_ontology` (it does not hold `write_lock`) may have cached a
+            // `Resolved` entry carrying drift from the stale record between the first
+            // invalidation above and the rewrite. `clear_group_drift` is a no-op on an absent
+            // entry, so invalidate again so every group re-resolves against the fresh records.
+            state.invalidate_all_group_ontologies();
+        }
+    }
+
     // No eager WAL writer re-init here (unlike the pre-378 regression fix for #100): lazy
     // per-group creation (FR-003) means the next write to any group creates its writer and
     // directory on demand, the same as a fresh install — `wal_writers` was already cleared
