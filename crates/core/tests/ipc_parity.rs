@@ -1625,6 +1625,8 @@ async fn test_knowledge_process_chunk_ok() {
         "llm_rejected",
         "llm_unavailable",
         "salvage_vetoed",
+        "short_name",
+        "short_name_ambiguous",
     ] {
         assert!(
             r["dedup_paths"][key].as_u64().is_some(),

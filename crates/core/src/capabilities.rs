@@ -76,6 +76,7 @@ pub const FEATURES: &[&str] = &[
     "request_size_limits",
     "retire_document",
     "search_min_score_env",
+    "short_name_resolution",
     "status_episode_breakdown",
     "strict_params",
     "test_providers",

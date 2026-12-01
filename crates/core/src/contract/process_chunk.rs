@@ -27,6 +27,10 @@ pub struct DedupPaths {
     pub llm_rejected: u64,
     pub llm_unavailable: u64,
     pub salvage_vetoed: u64,
+    /// First-name mentions merged into a same-episode full-name entity (#958).
+    pub short_name: u64,
+    /// First-name mentions left alone because the target was ambiguous (#958).
+    pub short_name_ambiguous: u64,
 }
 
 /// Advisory attached when `chunk_text` exceeds the recommended size.

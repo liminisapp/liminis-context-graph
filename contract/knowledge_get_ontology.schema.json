@@ -29,6 +29,10 @@
             "string",
             "null"
           ]
+        },
+        "short_name_resolution": {
+          "description": "Short-name resolution (#958): a first-name mention resolves to the one longer same-type\nname in the same episode. Not inherited through `parent`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -36,7 +40,8 @@
         "description",
         "parent",
         "identity",
-        "extract"
+        "extract",
+        "short_name_resolution"
       ],
       "type": "object"
     },

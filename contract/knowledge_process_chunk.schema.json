@@ -67,6 +67,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "short_name": {
+          "description": "First-name mentions merged into a same-episode full-name entity (#958).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "short_name_ambiguous": {
+          "description": "First-name mentions left alone because the target was ambiguous (#958).",
+          "minimum": 0,
+          "type": "integer"
+        },
         "vetoed": {
           "minimum": 0,
           "type": "integer"
@@ -80,7 +90,9 @@
         "llm_confirmed",
         "llm_rejected",
         "llm_unavailable",
-        "salvage_vetoed"
+        "salvage_vetoed",
+        "short_name",
+        "short_name_ambiguous"
       ],
       "type": "object"
     },

@@ -142,8 +142,14 @@ mod tests {
 
     #[test]
     fn partial_token_prefix_does_not_match() {
-        assert_eq!(plan(&[("Person", "Sol A."), ("Person", "So")]), ShortNamePlan::default());
-        assert_eq!(plan(&[("Person", "Sol Amour"), ("Person", "So")]), ShortNamePlan::default());
+        assert_eq!(
+            plan(&[("Person", "Sol A."), ("Person", "So")]),
+            ShortNamePlan::default()
+        );
+        assert_eq!(
+            plan(&[("Person", "Sol Amour"), ("Person", "So")]),
+            ShortNamePlan::default()
+        );
     }
 
     #[test]
