@@ -655,6 +655,7 @@ mod tests {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             }],
             relation_types: vec![],
             ancestor_map: std::collections::HashMap::new(),

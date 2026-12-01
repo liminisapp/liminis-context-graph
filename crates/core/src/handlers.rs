@@ -3259,6 +3259,7 @@ fn ontology_view(onto: Option<&crate::ontology::Ontology>, include_asserted: boo
                 "parent": t.parent,
                 "identity": t.identity,
                 "extract": t.extract,
+                "short_name_resolution": t.short_name_resolution,
             })
         })
         .collect();

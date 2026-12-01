@@ -817,6 +817,7 @@ fn make_person_ontology() -> Arc<Ontology> {
         parent: None,
         identity: false,
         extract: true,
+        short_name_resolution: false,
     }];
     let ancestor_map = std::collections::HashMap::from([("Person".to_string(), vec![])]);
     Arc::new(Ontology {
@@ -1624,6 +1625,8 @@ async fn test_knowledge_process_chunk_ok() {
         "llm_rejected",
         "llm_unavailable",
         "salvage_vetoed",
+        "short_name",
+        "short_name_ambiguous",
     ] {
         assert!(
             r["dedup_paths"][key].as_u64().is_some(),
@@ -4167,6 +4170,7 @@ async fn parity_canonicalize_no_deletion_of_arrow_edges() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "AFFILIATED_WITH".to_string(),
@@ -4239,6 +4243,7 @@ async fn parity_canonicalize_relations_shape() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "RELATES_TO".to_string(),

@@ -58,6 +58,7 @@ fn etype(name: &str) -> EntityTypeDef {
         parent: None,
         identity: false,
         extract: true,
+        short_name_resolution: false,
     }
 }
 

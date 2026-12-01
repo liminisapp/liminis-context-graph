@@ -660,6 +660,7 @@ fn thing_ontology(identity: bool) -> Ontology {
         parent: None,
         identity,
         extract: true,
+        short_name_resolution: false,
     }];
     let ancestor_map = compute_ancestor_map(&entity_types);
     Ontology {

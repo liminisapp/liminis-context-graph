@@ -532,6 +532,9 @@ pub struct OntologyEntityType {
     /// `false` for an assert-only type (#637), omitted from the listing unless
     /// `include_asserted` is set.
     pub extract: bool,
+    /// Short-name resolution (#958): a first-name mention resolves to the one longer same-type
+    /// name in the same episode. Not inherited through `parent`.
+    pub short_name_resolution: bool,
 }
 
 /// One declared relation type.

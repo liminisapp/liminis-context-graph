@@ -207,6 +207,7 @@ async fn strict_mode_entity_filtering_reclassifies_out_of_vocab() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -247,6 +248,7 @@ async fn open_mode_no_filtering() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -315,6 +317,7 @@ async fn knowledge_status_ontology_field_populated() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Organization".to_string(),
@@ -322,6 +325,7 @@ async fn knowledge_status_ontology_field_populated() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![],
@@ -388,6 +392,7 @@ async fn strict_mode_relation_type_reclassifies_non_matching_edges_to_unclassifi
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Organization".to_string(),
@@ -395,6 +400,7 @@ async fn strict_mode_relation_type_reclassifies_non_matching_edges_to_unclassifi
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![RelationTypeDef {
@@ -476,6 +482,7 @@ async fn strict_mode_alias_edge_retained_under_canonical_name() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Vehicle".to_string(),
@@ -483,6 +490,7 @@ async fn strict_mode_alias_edge_retained_under_canonical_name() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![RelationTypeDef {
@@ -581,6 +589,7 @@ async fn strict_mode_alias_case_variant_recognized() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Vehicle".to_string(),
@@ -588,6 +597,7 @@ async fn strict_mode_alias_case_variant_recognized() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![RelationTypeDef {
@@ -679,6 +689,7 @@ async fn strict_mode_no_aliases_declared_canonical_edge_unchanged() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Organization".to_string(),
@@ -686,6 +697,7 @@ async fn strict_mode_no_aliases_declared_canonical_edge_unchanged() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![RelationTypeDef {
@@ -748,6 +760,7 @@ async fn strict_mode_reclassify_count_reflects_n_out_of_vocab_edges() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "KNOWS".to_string(),
@@ -868,6 +881,7 @@ async fn strict_mode_reclassify_count_includes_edges_with_no_original_relation_t
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "KNOWS".to_string(),
@@ -973,6 +987,7 @@ async fn strict_mode_reclassify_count_covers_stored_self_loop_not_dropped_edge()
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "KNOWS".to_string(),
@@ -1066,6 +1081,7 @@ async fn open_mode_literal_unclassified_relation_type_not_counted_as_reclassifie
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "KNOWS".to_string(),
@@ -1174,6 +1190,7 @@ async fn strict_mode_entity_type_reclassifies_not_drops() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -1250,6 +1267,7 @@ async fn strict_mode_reclassify_count_reflects_n_out_of_vocab_entities() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -1349,6 +1367,7 @@ async fn strict_mode_edge_survives_when_endpoint_entity_is_reclassified() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -1427,6 +1446,7 @@ async fn strict_mode_empty_entity_type_resolves_as_plain_entity() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -1507,6 +1527,7 @@ async fn strict_mode_reclassified_entity_dedups_against_declared_type() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -1598,6 +1619,7 @@ async fn strict_mode_empty_name_out_of_vocab_entity_not_counted_in_tally() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -1663,6 +1685,7 @@ async fn strict_mode_entity_type_case_variant_of_entity_not_leaked_into_labels()
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),
@@ -1728,6 +1751,7 @@ async fn open_mode_relation_type_keeps_llm_derived_edges() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
             EntityTypeDef {
                 name: "Organization".to_string(),
@@ -1735,6 +1759,7 @@ async fn open_mode_relation_type_keeps_llm_derived_edges() {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             },
         ],
         relation_types: vec![RelationTypeDef {
@@ -1791,6 +1816,7 @@ fn make_ontology_with_entities(mode: OntologyMode, names: &[&str]) -> Ontology {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         })
         .collect();
     Ontology {
@@ -1822,6 +1848,7 @@ fn drift_detected_after_relation_type_rename() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "AUTHORED".to_string(),
@@ -1846,6 +1873,7 @@ fn drift_detected_after_relation_type_rename() {
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![RelationTypeDef {
             name: "WROTE".to_string(),
@@ -2209,6 +2237,7 @@ async fn knowledge_status_group_ontology_drift_distinguishes_drifted_and_clean_g
             parent: None,
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }],
         relation_types: vec![],
         ancestor_map: HashMap::new(),

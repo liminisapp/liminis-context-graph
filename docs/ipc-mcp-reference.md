@@ -250,7 +250,7 @@ during a rebuild and under any `--writable-groups` policy.
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
-              "status_episode_breakdown", "strict_params", "test_providers", "unchanged_noop",
+              "short_name_resolution", "status_episode_breakdown", "strict_params", "test_providers", "unchanged_noop",
               "unknown_method_degraded", "unknown_params_warnings", "walk", "walk_provenance",
               "writable_groups", "zero_vector_record"],
  "methods": ["health_check", "knowledge_add_episode", "…"]}
@@ -309,6 +309,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are not exposed. See [Request limits](#request-limits). |
 | `retire_document` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_retire_document` supersedes every live episode of a document with reason `document_removed`, deleting nothing. |
 | `search_min_score_env` | #812 ([ADR-0812](adr/0812-search-min-score-env-default.md)) | The default passage-search `min_score` floor can be set by the operator with `LCG_SEARCH_MIN_SCORE`. The configured value is not exposed. |
+| `short_name_resolution` | #958 ([ADR-0958](adr/0958-short-name-resolution.md)) | An ontology entity type can set `short_name_resolution: true`: within one episode a first-name mention merges into the one same-type entity whose name it is a whole-token prefix of. `knowledge_process_chunk` reports `dedup_paths.short_name` and `dedup_paths.short_name_ambiguous`; `knowledge_get_ontology` entity types carry `short_name_resolution`. |
 | `status_episode_breakdown` | #884 ([ADR-0884](adr/0884-status-episode-breakdown-opt-in.md)) | `knowledge_status` can report a per-group live/superseded episode breakdown. |
 | `strict_params` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A request carrying `"_strict": true` is rejected with `-32602` (`data.reason: "unknown_params"`) when it has a top-level param the method does not read, before any side effect. `_strict` must be a JSON boolean; any other value is `-32602` with `data.reason: "invalid_strict"`. |
 | `test_providers` | #851 ([ADR-0851](adr/0851-test-providers-mode.md)) | This build supports the built-in deterministic `--embedder test` / `--extractor test` mode. It does not mean the mode is active; the active providers are visible in `providers`. |
@@ -2320,7 +2321,8 @@ none, as for extraction):
 {"group_id": "liminis", "has_ontology": true, "mode": "strict", "ontology_hash": "9c1f…",
  "include_asserted": false,
  "entity_type_count": 2, "entity_types": [
-   {"name": "Employee", "description": "...", "parent": "Person", "identity": false, "extract": true}],
+   {"name": "Employee", "description": "...", "parent": "Person", "identity": false, "extract": true,
+    "short_name_resolution": false}],
  "relation_type_count": 1, "relation_types": [
    {"name": "REPORTS_TO", "description": "...", "source_type": ["Employee"], "target_type": ["Person"],
     "inverse_aliases": [], "symmetric": false, "aliases": [], "keywords": [], "extract": true,
@@ -2329,7 +2331,8 @@ none, as for extraction):
 
 Types with `extract: false` (assert-only) are omitted unless `include_asserted: true`. A group with
 no ontology returns `has_ontology: false`, `mode: "free-form"` and empty lists — not an error.
-`source_type`/`target_type`, `inverse_aliases` and `symmetric` are always present and carry the
+Entity types carry `short_name_resolution` (#958), the type's own flag (not inherited through
+`parent`); an older service omits it. `source_type`/`target_type`, `inverse_aliases` and `symmetric` are always present and carry the
 declared values (#816). `ontology_hash` is the semantic content hash of the ontology in effect for
 the group (`"none"` when there is none), whatever `include_asserted` says; clients use it to verify
 which ontology a service actually loaded (#881). An older service omits it.
@@ -2913,7 +2916,9 @@ result fields exist for that, both introduced in 0.13.2.
       "llm_confirmed": 0,
       "llm_rejected": 0,
       "llm_unavailable": 0,
-      "salvage_vetoed": 0
+      "salvage_vetoed": 0,
+      "short_name": 0,
+      "short_name_ambiguous": 0
     }
   }
   ```
@@ -2930,7 +2935,13 @@ result fields exist for that, both introduced in 0.13.2.
   [ADR-0652](adr/0652-llm-verified-extraction-dedup-via-extractor.md)) as duplicate (merged),
   distinct (inserted) and unanswerable — error, timeout or malformed answer — (inserted); when the
   check is off, a surviving candidate merges and counts as `embedding_merge`; `salvage_vetoed` counts off-list edge endpoints whose salvage candidates
-  were all vetoed. The tallies are per chunk; sum them across chunks for a run total.
+  were all vetoed. `short_name` counts first-name mentions merged into the one same-type full-name
+  entity of the same episode before resolution runs
+  ([ADR-0958](adr/0958-short-name-resolution.md), types with `short_name_resolution: true` only; a
+  merged mention increments only this counter, not one of the paths above); `short_name_ambiguous`
+  counts short names skipped because two or more distinct longer names qualified, or the name is
+  shared with an entity of another type. Both are `0` for an ontology that does not opt in. The
+  tallies are per chunk; sum them across chunks for a run total.
 
 ### Progress notifications
 

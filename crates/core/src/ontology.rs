@@ -38,6 +38,10 @@ struct EntityTypeRaw {
     /// extractor. Defaults to `true`.
     #[serde(default = "default_true")]
     extract: bool,
+    /// `short_name_resolution` (#958): resolve a whole-token-prefix mention to the one
+    /// longer same-type name in the same episode. Not inherited. Defaults to `false`.
+    #[serde(default)]
+    short_name_resolution: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +132,10 @@ pub struct EntityTypeDef {
     /// prompts and never accepted from the extractor, but otherwise fully declared (assert,
     /// identity, ancestry, drift). Not inherited through `parent`. Defaults to `true`.
     pub extract: bool,
+    /// Short-name resolution (#958): within one episode, an extracted entity of this type whose
+    /// name is a whole-token prefix of exactly one other same-type name resolves to it. Not
+    /// inherited through `parent`. Defaults to `false`.
+    pub short_name_resolution: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +281,25 @@ impl Ontology {
         self.relation_types
             .iter()
             .any(|r| !r.extract && r.name == normalized)
+    }
+
+    /// True when `label` (normalized first, since open-mode labels are raw) names a declared
+    /// entity type with its own `short_name_resolution: true` (#958). Reads the type's own
+    /// flag only — never inherited through `parent`. Empty, `Unclassified` and undeclared
+    /// labels are never eligible.
+    pub fn short_name_resolution_enabled(&self, label: &str) -> bool {
+        let normalized = normalize_entity_type(label);
+        if normalized.is_empty() || normalized == "Unclassified" {
+            return false;
+        }
+        self.entity_types
+            .iter()
+            .any(|e| e.short_name_resolution && e.name == normalized)
+    }
+
+    /// True when any declared entity type sets `short_name_resolution` (#958).
+    pub fn any_short_name_resolution(&self) -> bool {
+        self.entity_types.iter().any(|e| e.short_name_resolution)
     }
 
     /// The set of normalized identity-bearing entity type names (#616). Empty for any
@@ -635,6 +662,7 @@ fn build_ontology(
                 parent,
                 identity,
                 extract: raw.extract,
+                short_name_resolution: raw.short_name_resolution,
             })
         })
         .collect();
@@ -1085,6 +1113,21 @@ pub fn content_hash(ontology: Option<&Ontology>) -> String {
         ));
     }
 
+    // `short_name_resolution` (#958) follows the same append-only-when-present rule, last.
+    let mut short_name_entities: Vec<&str> = o
+        .entity_types
+        .iter()
+        .filter(|e| e.short_name_resolution)
+        .map(|e| e.name.as_str())
+        .collect();
+    short_name_entities.sort_unstable();
+    if !short_name_entities.is_empty() {
+        canonical.push_str(&format!(
+            "\nshort_name_resolution:{}",
+            short_name_entities.join("\0\0")
+        ));
+    }
+
     crate::sha256_hex::sha256_hex(canonical.as_bytes())
 }
 
@@ -1434,6 +1477,7 @@ relation_types:
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             })
             .collect();
         let ancestor_map = compute_ancestor_map(&entity_types);
@@ -2097,6 +2141,68 @@ relation_types:
             "{LITERAL_BASE}    literal_object: true\n"
         ))));
         assert_eq!(explicit_default, plain);
+    }
+
+    // ── short_name_resolution (#958) ─────────────────────────────────────────
+
+    const SHORT_NAME_YAML: &str = "entity_types:\n  - name: Person\n    short_name_resolution: true\n  - name: Employee\n    parent: Person\n  - name: Doc\n";
+
+    #[test]
+    fn short_name_resolution_parses_defaults_false_and_is_not_inherited() {
+        let o = load_str(SHORT_NAME_YAML);
+        assert!(o.short_name_resolution_enabled("Person"));
+        // Open-mode raw labels are normalized before the lookup.
+        assert!(o.short_name_resolution_enabled("person"));
+        assert!(o.short_name_resolution_enabled("PERSON"));
+        // Not inherited through `parent`; defaults to false.
+        assert!(!o.short_name_resolution_enabled("Employee"));
+        assert!(!o.short_name_resolution_enabled("Doc"));
+        // Undeclared, empty and Unclassified labels are never eligible.
+        assert!(!o.short_name_resolution_enabled("Stranger"));
+        assert!(!o.short_name_resolution_enabled(""));
+        assert!(!o.short_name_resolution_enabled("Unclassified"));
+        assert!(o.any_short_name_resolution());
+        assert!(!load_str(LITERAL_BASE).any_short_name_resolution());
+    }
+
+    #[test]
+    fn short_name_resolution_on_a_subtype_is_its_own() {
+        let o = load_str(
+            "entity_types:\n  - name: Person\n  - name: Employee\n    parent: Person\n    short_name_resolution: true\n",
+        );
+        assert!(o.short_name_resolution_enabled("Employee"));
+        assert!(!o.short_name_resolution_enabled("Person"));
+    }
+
+    #[test]
+    fn hash_unchanged_without_short_name_resolution_and_changes_with_it() {
+        // SC-004: an ontology that never mentions the field hashes to the same fixed canonical
+        // string it did before the field existed.
+        let plain = load_str(LITERAL_BASE);
+        let canonical =
+            "mode:open\nentity_types:Doc\0\0\0Person\0\nrelation_types:WROTE\0Person\0\0\0\0";
+        assert_eq!(
+            content_hash(Some(&plain)),
+            crate::sha256_hex::sha256_hex(canonical.as_bytes())
+        );
+        // An explicit `false` is the default and leaves the hash alone.
+        let explicit_false = load_str(
+            "entity_types:\n  - name: Person\n    short_name_resolution: false\n  - name: Doc\nrelation_types:\n  - name: WROTE\n    source_type: Person\n",
+        );
+        assert_eq!(
+            content_hash(Some(&explicit_false)),
+            content_hash(Some(&plain))
+        );
+        // Setting it appends exactly one trailing segment.
+        let on = load_str(
+            "entity_types:\n  - name: Person\n    short_name_resolution: true\n  - name: Doc\nrelation_types:\n  - name: WROTE\n    source_type: Person\n",
+        );
+        let canonical_on = format!("{canonical}\nshort_name_resolution:Person");
+        assert_eq!(
+            content_hash(Some(&on)),
+            crate::sha256_hex::sha256_hex(canonical_on.as_bytes())
+        );
+        assert_ne!(content_hash(Some(&on)), content_hash(Some(&plain)));
     }
 
     #[test]

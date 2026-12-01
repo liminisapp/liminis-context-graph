@@ -91,6 +91,7 @@ mod retire_document;
 mod schema_migrate;
 mod search_evidence;
 mod search_result_order;
+mod short_name_resolution;
 mod sibling_family_extraction;
 mod source_identity;
 mod status_episode_breakdown;

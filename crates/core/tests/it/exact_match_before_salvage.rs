@@ -45,6 +45,7 @@ fn ontology() -> Ontology {
             parent: None,
             identity: *id,
             extract: true,
+            short_name_resolution: false,
         })
         .collect();
     lcg_core::ontology::validate_and_clean_parents(&mut entity_types);

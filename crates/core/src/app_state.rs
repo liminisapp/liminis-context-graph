@@ -1093,6 +1093,7 @@ mod tests {
                     parent: None,
                     identity: false,
                     extract: true,
+                    short_name_resolution: false,
                 })
                 .collect(),
             relation_types: vec![],

@@ -14,7 +14,7 @@ use crate::{
     embedder::EmbedRole,
     error::{is_missing_index_error, Error, MISSING_INDEX_USER_MSG},
     extractor::ExtractOptions,
-    ontology::{normalize_entity_type, normalize_relation_type, OntologyMode},
+    ontology::{normalize_entity_type, normalize_relation_type, Ontology, OntologyMode},
     ontology_sidecar,
     prompts::normalize_name,
     reprocess_relations::UNCLASSIFIED,
@@ -30,6 +30,11 @@ use crate::{
 /// struct without reshaping call sites. Each extracted entity increments exactly one of
 /// `exact_name`, `embedding_merge`, `vetoed`, `adapter_rejected`, `llm_confirmed`, `llm_rejected`, `llm_unavailable`, or none (a plain insert with no
 /// above-threshold candidate); `salvage_vetoed` counts off-list edge endpoints, not entities.
+///
+/// `short_name` (#958) is the exception to "one path per entity": a first-name mention resolved
+/// to a full-name entity in the same episode never reaches Phase B, so it increments only
+/// `short_name`. `short_name_ambiguous` counts short names *skipped* — they stay in the batch and
+/// still resolve through one of the paths above.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DedupPathCounts {
     /// Merged via the exact case-insensitive name match (no veto, no adapter).
@@ -53,6 +58,12 @@ pub struct DedupPathCounts {
     pub llm_unavailable: usize,
     /// Off-list edge endpoints whose above-threshold salvage candidates were all vetoed.
     pub salvage_vetoed: usize,
+    /// Short-name mentions merged into the one same-type, same-episode entity whose name they
+    /// are a whole-token prefix of (#958). Counted once per merged short-name entity.
+    pub short_name: usize,
+    /// Short-name entities left alone because two or more distinct longer names qualified, or
+    /// the short name is shared with an entity of another type (#958). Counted once per entity.
+    pub short_name_ambiguous: usize,
 }
 
 #[derive(Debug)]
@@ -159,6 +170,92 @@ pub struct AddEpisodeResult {
     /// alone because it cannot attribute them to its own prior writes (issue #292, ADR-0292).
     /// Always empty under [`SupersedePolicy::None`].
     pub left_alone_episode_uuids: Vec<String>,
+}
+
+/// Applies the short-name merge plan (#958) to one episode's extraction: folds each merged short
+/// entity's summary into its target, rewrites edge endpoints naming it to the target's name,
+/// drops edges the rewrite collapsed into a self-reference (they related two mentions of one
+/// entity), and removes the short entities.
+fn apply_short_name_resolution(
+    extraction: &mut crate::types::ExtractionResult,
+    onto: &Ontology,
+    counts: &mut DedupPathCounts,
+) {
+    let entities: Vec<(String, String)> = extraction
+        .entities
+        .iter()
+        .map(|e| (normalize_entity_type(&e.entity_type), e.name.clone()))
+        .collect();
+    let plan = crate::short_name::plan_short_name_merges(&entities, |t| {
+        onto.short_name_resolution_enabled(t)
+    });
+    counts.short_name_ambiguous += plan.ambiguous.len();
+    for &i in &plan.ambiguous {
+        eprintln!(
+            "liminis-context-graph: short-name resolution: '{}' is ambiguous, not merged",
+            extraction.entities[i].name
+        );
+    }
+    if plan.merges.is_empty() {
+        return;
+    }
+    counts.short_name += plan.merges.len();
+
+    for &(short_idx, target_idx) in &plan.merges {
+        let short_name = extraction.entities[short_idx].name.clone();
+        let short_summary = extraction.entities[short_idx].summary.trim().to_string();
+        let target_name = extraction.entities[target_idx].name.clone();
+        eprintln!("liminis-context-graph: short-name resolution: '{short_name}' → '{target_name}'");
+
+        // Fold the short mention's summary in only when it adds something.
+        let target = &mut extraction.entities[target_idx];
+        if !short_summary.is_empty()
+            && !target
+                .summary
+                .to_lowercase()
+                .contains(&short_summary.to_lowercase())
+        {
+            if !target.summary.trim().is_empty() {
+                target.summary.push(' ');
+            }
+            target.summary.push_str(&short_summary);
+        }
+
+        // Edges carry names only: point every endpoint that resolved to the short entity at the
+        // target instead. An edge that *became* a self-reference was a relation between two
+        // mentions of one entity — drop it. One that was already a name-level self-reference
+        // (a literal-object self-loop, #823) keeps its shape.
+        let short_key = normalize_name(&short_name);
+        let target_key = normalize_name(&target_name);
+        extraction.edges.retain_mut(|edge| {
+            let src = normalize_name(&edge.source_name);
+            let tgt = normalize_name(&edge.target_name);
+            let was_self_ref = src == tgt;
+            if src == short_key {
+                edge.source_name = target_name.clone();
+            }
+            if tgt == short_key {
+                edge.target_name = target_name.clone();
+            }
+            let now_src = if src == short_key { &target_key } else { &src };
+            let now_tgt = if tgt == short_key { &target_key } else { &tgt };
+            if !was_self_ref && now_src == now_tgt {
+                eprintln!(
+                    "liminis-context-graph: short-name resolution: dropping edge between two mentions of '{target_name}'"
+                );
+                return false;
+            }
+            true
+        });
+    }
+
+    let merged: std::collections::HashSet<usize> = plan.merges.iter().map(|&(s, _)| s).collect();
+    let mut idx = 0;
+    extraction.entities.retain(|_| {
+        let keep = !merged.contains(&idx);
+        idx += 1;
+        keep
+    });
 }
 
 /// Whether an ingest needs the origin guards at all: only a `doc_id` (FR-013) or a non-
@@ -1023,6 +1120,15 @@ pub async fn add_episode_with_opts(
         }
     }
 
+    // Short-name resolution (#958, ADR-0958): a first-name mention merges into the one same-type
+    // full-name entity of this episode *before* anything index-aligned (names, kinds, embeddings,
+    // Phase B decisions) is built, so the short entity never reaches Phase B and the full-name
+    // entity resolves against the graph by the normal steps. Off unless a type opts in.
+    let mut dedup_paths = DedupPathCounts::default();
+    if let Some(onto) = ontology_ref.filter(|o| o.any_short_name_resolution()) {
+        apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths);
+    }
+
     // Load the DB handle here (rather than at Phase B, below) — Phase B's entity-count check
     // and dedup resolution reuse this same Arc. Phase C, below, reloads its own handle
     // (`db_c`) right before acquiring the write lock, deliberately, in case a concurrent
@@ -1138,8 +1244,6 @@ pub async fn add_episode_with_opts(
         }
         true
     });
-
-    let mut dedup_paths = DedupPathCounts::default();
 
     if !extraction.edges.is_empty() {
         // Keyed by the same normalization applied to a name before it ever reaches the model

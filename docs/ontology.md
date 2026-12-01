@@ -213,6 +213,7 @@ mode: strict
 entity_types:
   - name: Person           # normalized to PascalCase
     description: A human individual, not a role or title.
+    short_name_resolution: true   # optional: merge "Sol" into "Sol Amour" within one episode
   - name: Organization
   - name: Document
   - name: Rfc
@@ -478,6 +479,54 @@ The optional `parent: <TypeName>` field on an entity type declares a single-pare
 - **Safe degrades**: an undeclared parent is cleared with a warning; cycles are detected and broken at startup (no crash).
 - **Flat ontologies unaffected**: types without `parent` fields behave exactly as before — `["Entity", <SpecificType>]`.
 - **Drift detection**: adding, removing, or changing a `parent` changes the ontology content hash, which triggers a `drifted: true` status in `knowledge_status`. Run `knowledge_reprocess_entity_types` to propagate new hierarchy to existing nodes.
+
+### Short-name resolution (`short_name_resolution`)
+
+An episode often names a person in full once and by first name afterwards. The extractor returns
+two entities ("Sol Amour" and "Sol"), and nothing downstream joins them: the two names embed too
+far apart to become dedup candidates, so the graph ends up with a duplicate Person per first-name
+mention. Mark a type `short_name_resolution: true` to opt it in to a deterministic rule that runs
+**within one episode**, before any graph lookup:
+
+```yaml
+entity_types:
+  - name: Person
+    short_name_resolution: true   # optional; absent means false
+```
+
+For each extracted entity of a flagged type, if its name is a **whole-token prefix** of exactly one
+other name of the **same type** extracted from the **same episode**, it is merged into that entity:
+facts the model attached to the short name (edges, and a summary that adds something) go to the
+full-name entity, which then resolves against the existing graph by the normal steps (exact name
+match, embedding candidates with the identifier veto, the LLM check) exactly as if the model had
+only ever extracted the full name.
+
+- **Matching.** Names compare case-insensitively after trimming and collapsing whitespace. Tokens
+  are whitespace-separated and punctuation stays attached, so `Sol` matches `Sol A.` and
+  `Sol Amour`; `So` matches neither; `Sol A.` matches `Sol A. Smith` but not `Sol Alvarez`. The
+  short name must have strictly fewer tokens than the longer one, so `Sol Amour` and `Sol Brandt`
+  never match each other. Names equal after normalisation are not a short/long pair.
+- **Ambiguity.** If two or more *distinct* longer names qualify (`Sol Amour`, `Sol Brandt`, and a
+  bare `Sol`), nothing merges and the case is counted in `short_name_ambiguous`. With `Sol`,
+  `Sol A.` and `Sol A. Smith`, `Sol` is ambiguous (two candidates) while `Sol A.` merges into
+  `Sol A. Smith`. Every name is evaluated against the extracted list, so the result does not depend
+  on the order the model emitted entities in. The same applies when the short name is also the name
+  of an entity of another type in the episode: edges name endpoints by name only, so they could not
+  be attributed and nothing is guessed.
+- **Same type only.** A Person `Sol` never matches an Organization `Sol Industries`. Parent and
+  child types do not match each other (Person against Employee). The flag is read from the short
+  name's own type and is **not inherited** through `parent`: an `Employee` under a flagged `Person`
+  is unaffected unless it sets the flag itself.
+- **Edges.** Edges that named the short mention are rewritten to the full name. An edge between the
+  two mentions (`Sol` → `Sol Amour`) relates one entity to itself and is dropped.
+- **Scope.** Only entities extracted from the same episode are compared. A first name whose full
+  name appears only in another episode, and initials, surname-only mentions and nicknames, are not
+  handled (see entity aliases, part B of community report #952). Existing graphs are not repaired.
+
+The flag enters the [ontology hash](#drift-detection) only when set, so an ontology that never
+mentions it keeps its hash, and needs no storage migration. `knowledge_get_ontology` returns it on
+each entity type, and `knowledge_process_chunk` reports `dedup_paths.short_name` (merges) and
+`dedup_paths.short_name_ambiguous`. See [ADR-0958](adr/0958-short-name-resolution.md).
 
 ### Identity-bearing types
 
