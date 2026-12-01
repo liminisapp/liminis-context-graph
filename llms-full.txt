@@ -10,7 +10,7 @@ HNSW vector search, and full-text search in a single embedded service, built on
 search cluster: everything runs in one process, on your machine, against files in your
 workspace.
 
-This page documents **v0.21.1**, built directly from that release tag's `docs/`
+This page documents **v0.22.0**, built directly from that release tag's `docs/`
 tree — not from `main`. Unreleased changes merged to `main` since this tag are not reflected
 here; use the version switcher in the footer to browse other published releases.
 
@@ -460,6 +460,19 @@ send long texts to `knowledge_process_document` instead. Both are operator setti
 the `request_size_limits` feature. See
 [Request limits](ipc-mcp-reference.md#request-limits).
 
+**Aliases and duplicate entities (#959).** If your app already knows alternative names for an
+entity (a person page's `aliases:` frontmatter, say), pass them when you assert it:
+`knowledge_assert_entity` with `{"name": "Dana Whitfield", "aliases": ["Dana", "D. Whitfield"]}`. A later
+extraction of `Dana` in the same group and kind resolves to that entity instead of creating a
+duplicate. Aliases are added to the entity's existing set on every call, never replaced, and
+entities read back with `aliases`. To clean up duplicates that already exist, merge them with
+`knowledge_merge_entities`: the merged-away name and its aliases become aliases of the survivor, so
+the old name stops re-creating the duplicate on the next ingest. A first-name merge
+(`short_name_resolution`, within an episode or within a document) records no alias, because aliases match group-wide and persist and a
+first name is a weak identifier; pass `aliases` yourself if you want a bare first name to resolve
+across documents. Detect support with the
+`entity_aliases` feature. See [Entity aliases](ipc-mcp-reference.md#entity-aliases-issue-959).
+
 A minimal ingest, update and delete:
 
 ```python
@@ -676,10 +689,11 @@ Source: https://docs.liminis.app/liminis-context-graph/configuration
 | `ANTHROPIC_AUTH_TOKEN` | No | Bearer credential for an Anthropic-compatible gateway, sent as `Authorization: Bearer <token>` **instead of** `x-api-key` (the SDK-conventional name). Setting it selects the Anthropic provider on its own — no dummy `ANTHROPIC_API_KEY` needed — and wins over `ANTHROPIC_API_KEY` if both are set **and a gateway URL is configured** (the startup log says so). On the stock `https://api.anthropic.com` endpoint with `ANTHROPIC_API_KEY` also set, the API key is kept (unchanged behaviour) and the token is ignored with a startup note, so a token exported for other Anthropic tooling cannot displace a working key. lcg reads it once at startup and never refreshes it; supply a long-lived token, or have an external refresher restart the process (see [token expiry](#token-expiry-and-the-fallback-model)). Environment only — there is deliberately no flag, since argv is visible in process listings. An empty or blank value is treated as unset (SDK convention), so a templated `ANTHROPIC_AUTH_TOKEN=` cannot break a working setup. |
 | `ANTHROPIC_BASE_URL` | No | Base URL of an Anthropic-compatible gateway (the official Anthropic SDK convention): `/v1/messages` is appended. `https://gw.example.com` and `https://gw.example.com/` both become `https://gw.example.com/v1/messages`; a base ending in `/v1` is not doubled; a path prefix (`https://gw.example.com/anthropic`) is kept. A base already ending in `/v1/messages`, or carrying a query/fragment, is a startup error pointing you at `LCG_ANTHROPIC_ENDPOINT`. The `--anthropic-base-url` flag wins over this variable. On its own it does not select the Anthropic provider — you still need `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`. An `ANTHROPIC_BASE_URL` already exported for other Anthropic tooling will redirect lcg too; the startup log names the effective endpoint. Ignored by the OpenAI-compatible extractor and by `lcg-eval`. |
 | `LCG_ANTHROPIC_ENDPOINT` | No | Full Anthropic endpoint URL, used **verbatim** as the POST target (no path appended) — e.g. a Bedrock gateway's `https://gw.example.com/<deployment>/v1/invoke`. May carry a query string. Wins over `ANTHROPIC_BASE_URL`/`--anthropic-base-url` when both are set; `--anthropic-endpoint` overrides this variable. Distinct from `LCG_EXTRACTION_URL`, which belongs to the OpenAI-compatible provider and is never reinterpreted. |
-| `LCG_ANTHROPIC_OMIT_MODEL` | No | `true`/`1` omits the top-level `model` field from every request body, for gateways that select the model by URL path. Default `false`. `LCG_EXTRACTION_LLM` still names the model for cost telemetry and Sonnet-specific behaviour. Anything other than `true`/`false`/`1`/`0` fails startup. |
+| `LCG_ANTHROPIC_OMIT_MODEL` | No | `true`/`1` omits the top-level `model` field from every request body, for gateways that select the model by URL path. Default `false`. `LCG_EXTRACTION_LLM` still names the model for cost telemetry. Anything other than `true`/`false`/`1`/`0` fails startup. |
 | `LCG_ANTHROPIC_VERSION` | No | `anthropic_version` value (default `2023-06-01`). Required when `LCG_ANTHROPIC_VERSION_IN=body` (e.g. `bedrock-2023-05-31`). |
 | `LCG_ANTHROPIC_VERSION_IN` | No | Where `anthropic_version` travels: `header` (default — the `anthropic-version` request header) or `body` (an `anthropic_version` field in the JSON body, no header — the Bedrock shape). Exactly one placement is used per request. `body` without an explicit `LCG_ANTHROPIC_VERSION` fails startup rather than silently sending the Anthropic-direct version to a Bedrock gateway. |
-| `LCG_ANTHROPIC_PROMPT_CACHING` | No | `on` (default) or `off`. Prompt caching applies only to Sonnet-class models (model name contains `sonnet`): lcg sends `anthropic-beta: prompt-caching-2024-07-31` and marks the system prompt with `cache_control`. `off` suppresses **both**, for strict gateways that reject unknown headers or fields. Haiku models (the default) never send either. |
+| `LCG_ANTHROPIC_PROMPT_CACHING` | No | `on` (default) or `off`. With `on`, lcg marks the stable system prompt of every Anthropic call (entity extraction, edge extraction, dedup judge, summary consolidation and the classify paths) with `cache_control`, for **every** model (Sonnet, Haiku, ...). A prefix shorter than the model's minimum cacheable length is accepted by the API and simply not cached. `off` sends no `cache_control` anywhere (plain-string `system`), for strict gateways that reject unknown fields. Edge-extraction calls carry `cache_control` only when `LCG_EXTRACTION_STABLE_EDGE_TOOL=on` (see below), because their default tool definition changes per batch. No `anthropic-beta` header is sent in either mode (prompt caching is generally available). |
+| `LCG_EXTRACTION_STABLE_EDGE_TOOL` | No | `off` (default) or `on`. **Experimental opt-in (#961, [ADR-0961](adr/0961-prompt-caching-all-models-stable-edge-tool.md)).** With `off`, the Anthropic edge-extraction tool constrains `source_name`/`target_name` to the batch's entity names via a schema `enum` (the tool differs per batch, so edge calls carry no `cache_control`). With `on`, the tool is byte-identical across calls (plain-string endpoints, no `enum`), the batch's entity names are given in the user message, endpoint salvage (ADR-0051) stays the authority for names outside the batch, and edge calls carry `cache_control` (unless `LCG_ANTHROPIC_PROMPT_CACHING=off`), so consecutive edge calls can hit the prompt cache. **Off by default** because the v0.22.0-rc.1 live A/B (#955) found that `on` inserted about 23% fewer edges, had about 2.5× more `edges_signature_mismatch` and varied more between runs, in exchange for about 46% lower cost; endpoint resolution alone looked fine. The default flips to `on` only if a future run, averaged over at least two runs per setting on the same corpus, passes the extended gate in [ADR-0961](adr/0961-prompt-caching-all-models-stable-edge-tool.md#flip-gate): inserted edges down by no more than 5%, `edges_signature_mismatch` up by no more than 10%, run-to-run spread of inserted edges within 10%, plus the endpoint-resolution conditions (`edges_dropped_unresolvable` up by no more than 10%, resolution rate down by no more than 1 point). Anthropic extractor only. |
 | `LIMINIS_WORKSPACE_ROOT` | No* | Absolute path to the workspace root. **Required** for the three corrections IPC methods (`knowledge_validate_corrections`, `knowledge_apply_corrections`, `knowledge_reprocess_entity_types`). If unset, those methods return a `-32000` error. The corrections file is read from `{LIMINIS_WORKSPACE_ROOT}/.liminis/knowledge-corrections.yaml`. |
 | `LCG_REPLAY_BATCH_SIZE` | No | Rows per batch during WAL replay (default `64`, valid range `1`–`256`). Lower values reduce peak memory on a large rebuild; higher values replay faster. |
 | `LCG_BUFFER_POOL_BYTES` | No | Upper bound on lbug's buffer pool (its page cache). A positive integer byte count (`2147483648`) or an integer with a binary suffix `KiB`, `MiB` or `GiB`, case-insensitive (`2GiB`, `512 mib`). Fractions (`2.5GiB`), decimal suffixes (`2GB`), `0`, an empty value and overflow are rejected. Unset = lbug's own default (roughly 80% of system memory). **An invalid value fails startup** with an error naming the variable and the value — it never silently falls back to the default. Applies to every database open (startup, recovery, rebuild, migration validation). lbug enforces its own minimum pool size; the service imposes no floor. The effective value is logged once at startup: `liminis-context-graph: lbug buffer pool: 2.0 GiB (2147483648 bytes) (LCG_BUFFER_POOL_BYTES); max threads: default (lbug auto: one per CPU)`. See [Memory sizing in containers](operations.md#memory-sizing-in-containers) and [ADR-0737](adr/0737-configurable-lbug-tuning-strict-env.md). |
@@ -1635,14 +1649,15 @@ during a rebuild and under any `--writable-groups` policy.
 {"server_version": "0.20.0", "protocol_version": 1,
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
-              "document_max_bytes_env", "embedding_profiles",
-              "entity_provenance", "episode_source_fields", "exact_source_match",
-              "hybrid_passage_search", "implicit_default_group_warning", "lint",
-              "literal_object_edges", "move_document", "ontology_edge_direction", "ontology_hash",
+              "document_max_bytes_env", "edge_provenance_descriptions", "embedding_profiles",
+              "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
+              "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lint",
+              "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
-              "status_episode_breakdown", "strict_params", "test_providers", "unchanged_noop",
+              "short_name_resolution", "short_name_resolution_document", "status_episode_breakdown", "strict_params",
+              "test_providers", "unchanged_noop",
               "unknown_method_degraded", "unknown_params_warnings", "walk", "walk_provenance",
               "writable_groups", "zero_vector_record"],
  "methods": ["health_check", "knowledge_add_episode", "…"]}
@@ -1675,14 +1690,18 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `chunk_supersede` | closest known origin: #785 ([ADR-0292](adr/0292-chunk-ingest-never-supersedes-unattributed-episodes.md)); seeded by #854 | Chunk ingest can supersede earlier episodes of the same document. |
 | `delete_orphan_prune` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_delete_by_source` and `knowledge_delete_chunk_episode` report `orphaned_entity_uuids`, `orphaned_entity_count`, `pruned_entity_count` and `pruned_edge_count`, and accept `prune_orphans: true`. |
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
+| `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
+| `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; `knowledge_merge_entities` and `same_as` corrections record the merged-away name (a short-name merge records no alias); the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance and filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |
+| `group_statement_collapse` | #957 ([ADR-0957](adr/0957-group-statement-collapse.md)) | Under an ontology, a pairwise clique of edges between the members of a group (one relation, one fact text, every pair of three or more entities; detection does not look at entity types) extracted from a group statement is dropped when every participant has an edge to the topic or meeting, and stored flagged `group_statement` otherwise. `knowledge_process_chunk` reports `edges_group_collapsed` and `edges_group_flagged`. |
 | `hybrid_passage_search` | #789 ([ADR-0789](adr/0789-hybrid-passage-search-rrf-top-rank-bonus.md)) | Passage search offers the hybrid BM25 + vector mode. |
 | `implicit_default_group_warning` | #856 | A write that omits `group_id` gets a `warnings` entry; pass an explicit `group_id` to avoid it. |
 | `lint` | #755 ([ADR-0755](adr/0755-knowledge-lint-deterministic-health.md)) | `knowledge_lint` deterministic graph-health checks. |
 | `literal_object_edges` | #823 ([ADR-0823](adr/0823-literal-object-edges-as-self-loops.md)) | Under an ontology, a literal-valued fact can be stored as a self-loop on its entity marked `literal_object`, and an edge whose value fact names only one endpoint is marked `suspected_misattachment`. `knowledge_walk` returns such self-loops on the last hop of a value walk. |
+| `literal_object_repoint` | #950 ([ADR-0950](adr/0950-literal-object-repoint-and-flag.md)) | A literal-object self-loop whose fact names exactly one other entity of the episode is re-pointed at it (`repointed_from_literal`); one naming several is kept and flagged `suspected_misattachment`. Relation types gain `literal_object` and `literal_target`. `knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached`; `knowledge_get_ontology` relation entries carry `literal_object` and `literal_target`. |
 | `move_document` | #903 ([ADR-0903](adr/0903-move-document-rekey.md)) | `knowledge_move_document` re-keys a document's episodes to a new `doc_id` / source path without re-extraction. |
 | `ontology_edge_direction` | #816 ([ADR-0816](adr/0816-ontology-edge-direction-check-and-repair.md)) | Ontology relation types accept `source_type` / `target_type` lists, `inverse_aliases` and `symmetric`; ingest swaps reversed edges or marks `signature_mismatch`, and `knowledge_canonicalize_relations` applies the same rules and reports `swapped_count` and `signature_mismatch_count`. |
 | `ontology_hash` | #881 ([ADR-0881](adr/0881-eval-verifies-service-reported-ontology.md)) | `knowledge_get_ontology` returns `ontology_hash`, the semantic hash of the loaded ontology (`"none"` without one). |
@@ -1698,6 +1717,8 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are not exposed. See [Request limits](#request-limits). |
 | `retire_document` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_retire_document` supersedes every live episode of a document with reason `document_removed`, deleting nothing. |
 | `search_min_score_env` | #812 ([ADR-0812](adr/0812-search-min-score-env-default.md)) | The default passage-search `min_score` floor can be set by the operator with `LCG_SEARCH_MIN_SCORE`. The configured value is not exposed. |
+| `short_name_resolution` | #958 ([ADR-0958](adr/0958-short-name-resolution.md)) | An ontology entity type can set `short_name_resolution: true`: within one episode a first-name mention merges into the one same-type entity whose name it is a whole-token prefix of. `knowledge_process_chunk` reports `dedup_paths.short_name` and `dedup_paths.short_name_ambiguous`; `knowledge_get_ontology` entity types carry `short_name_resolution`. |
+| `short_name_resolution_document` | #973 ([ADR-0973](adr/0973-document-scoped-short-name-resolution.md)) | The short-name rule also applies across the episodes of one document: with a `doc_id`, a first-name mention resolves to the one same-type entity, mentioned by a live episode of the same document, whose name it is a strict whole-token prefix of (forward references only; no alias is recorded). `knowledge_process_chunk` and `knowledge_process_document` report `dedup_paths.short_name_document`; two or more qualifying full names count in `dedup_paths.short_name_ambiguous` instead. No storage migration. |
 | `status_episode_breakdown` | #884 ([ADR-0884](adr/0884-status-episode-breakdown-opt-in.md)) | `knowledge_status` can report a per-group live/superseded episode breakdown. |
 | `strict_params` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A request carrying `"_strict": true` is rejected with `-32602` (`data.reason: "unknown_params"`) when it has a top-level param the method does not read, before any side effect. `_strict` must be a JSON boolean; any other value is `-32602` with `data.reason: "invalid_strict"`. |
 | `test_providers` | #851 ([ADR-0851](adr/0851-test-providers-mode.md)) | This build supports the built-in deterministic `--embedder test` / `--extractor test` mode. It does not mean the mode is active; the active providers are visible in `providers`. |
@@ -2594,6 +2615,30 @@ the compaction time, which says nothing about when the record was learned, so it
 after WAL files were pruned. The backfill is idempotent and never rewrites a record that already
 has an ingest time. See [ADR-0673](adr/0673-ingest-time-separate-from-event-time.md).
 
+### Edge fields: provenance vs endpoint mentions (issue #960, feature `edge_provenance_descriptions`)
+
+| Fields | Meaning |
+|---|---|
+| `episodes` / `episode_source_descriptions` | **Provenance**: the episode or episodes that produced the edge. |
+| `episode_uuids` / `source_descriptions` | **Endpoint mentions, not provenance**: episodes that mention either endpoint entity ([ADR-0012](adr/0012-edge-episode-via-entity-traversal.md)). |
+
+To show where a fact came from, read `episodes` and `episode_source_descriptions`. Never use
+`episode_uuids` / `source_descriptions` for that: they list every episode that mentions the source or
+the target, whether or not it said anything about this relationship.
+
+`knowledge_list_relationships` and `knowledge_get_entity_neighbors` return both provenance fields on
+every edge that has a producing episode:
+
+- `episode_source_descriptions[i]` is the `source_description` of `episodes[i]`. The arrays have the
+  same length, one entry per `episodes` entry (a repeated episode repeats its entry).
+- An episode that no longer exists, or has no `source_description`, gives `""`, so the arrays stay
+  aligned. A superseded episode that is still stored keeps its description.
+- Only the episodes in `episodes` are looked up, never the endpoints' episodes.
+- An edge with no producing episode (a direct assertion, or a legacy row) carries neither key.
+  `episode_source_descriptions` is never an empty array.
+- `episode_uuids` and `source_descriptions` are unchanged. The feature string
+  `edge_provenance_descriptions` lets a client detect the fields.
+
 ### Belief time: corrections supersede, they do not delete (issue #705)
 
 Alongside event time and ingest time (above) the graph records **when it stopped believing**
@@ -2743,8 +2788,9 @@ in its `fields` projection. `get_episodes` and `search_passages` still return su
 default.
 
 **Edge provenance.** Each extracted edge records the episode that produced it. That is
-`producing_episode_uuids` in the `belief` object below — **not** the `episode_uuids` field on edge
-reads, which remains the either-endpoint inference (episodes mentioning the source or target) and is
+`producing_episode_uuids` in the `belief` object below, also returned as `episodes` (with
+`episode_source_descriptions`; see [Edge fields](#edge-fields-provenance-vs-endpoint-mentions-issue-960-feature-edge_provenance_descriptions)) —
+**not** the `episode_uuids` field on edge reads, which remains the either-endpoint inference (episodes mentioning the source or target) and is
 not evidence for that specific relationship. Edges with no producing episode carry a `warrant`
 (`assertion` for `knowledge_assert_relationship`, `cross_group` for `knowledge_add_cross_group_edge`)
 and are believed until retracted. An extracted edge's `valid_at_source` is `text` when the extractor
@@ -2963,6 +3009,13 @@ document are serialized.
 | `superseded_episode_uuids`, `retired_episode_uuids` | Superseded with `revision`, retired with `chunk_removed`. |
 | `mode_transition_superseded_episode_uuids`, `stale_superseded_episode_uuids` | Chunk-mode episodes of the document replaced on transition; overlap left by an interrupted earlier commit, repaired now. |
 | `nodes_extracted`, `edges_extracted`, `duration_seconds` | Totals. |
+| `edges_dropped_unresolvable`, `edges_dropped_self_loop`, `edges_reclassified_unclassified`, `edges_swapped`, `edges_signature_mismatch`, `edges_literal_object`, `edges_literal_repointed`, `edges_literal_misattached`, `edges_group_collapsed`, `edges_group_flagged`, `edges_suspected_misattachment`, `entities_reclassified_unclassified`, `entities_dropped_malformed`, `entities_dropped_source_id`, `edges_dropped_malformed` | The per-extraction counters `knowledge_process_chunk` reports, with the same names and meanings, each **summed over the units this call extracted** (#976). Always present: `0` when nothing was extracted, including a `status: unchanged` resubmission. Unchanged chunks are not extracted and contribute nothing. |
+| `dedup_paths` | Object with the same keys as `knowledge_process_chunk`'s `dedup_paths` (`exact_name`, `embedding_merge`, `short_name`, `short_name_document`, `alias`, …), each summed over the extracted units. Every key is always present. |
+
+The non-counter fields of the chunk result (`dropped_edges`, `warning`, `joined`,
+`left_alone_episode_uuids`) are not surfaced on the document result, and `chunks[]` carries no
+per-chunk counters. A counter added to the chunk result's `dedup_paths` later is summed here
+automatically.
 
 Disconnecting cancels the call before its commit step
 (see [Connections, concurrency and timeouts](#connections-concurrency-and-timeouts-issue-861)).
@@ -3551,8 +3604,19 @@ you have unstructured text and want the graph populated by extraction; use the a
 you already know exactly which entity or edge you want to write.
 
 **`knowledge_assert_entity`** accepts `name` (required), `entity_uuid` (optional), `kind`
-(optional, see [Entity kinds](#entity-kinds-kind-identity)), `labels`, `summary`, `attributes`, and
-`group_id` (default `liminis`).
+(optional, see [Entity kinds](#entity-kinds-kind-identity)), `labels`, `summary`, `attributes`,
+`aliases` (optional, see below), and `group_id` (default `liminis`).
+
+- **`aliases` (optional, issue #959).** An array of strings: alternative names the entity answers
+  to, such as a person page's `aliases:` frontmatter. A later extraction of an alias, in the same
+  group and of the same kind, resolves to this entity instead of creating a new one
+  ([Entity aliases](#entity-aliases-issue-959)). Omitted, `null` and `[]` change nothing. On an
+  update, aliases are **added** to the entity's existing set — unlike `summary`, `attributes` and
+  `labels` they are never replaced, and there is no call to remove one. Entries are trimmed and
+  whitespace-collapsed, compared case-insensitively, and de-duplicated (the first-seen spelling is
+  kept); blank entries and the entity's own name are ignored. A value that is not an array of
+  strings is a `-32000` validation error. An alias already held by another entity is accepted: the
+  collision shows up at resolution time as `dedup_paths.alias_ambiguous` and nothing merges.
 
 - **Upsert identity is `(group_id, kind, name)`** (kind defaults to `Entity`), unless `entity_uuid` is supplied. `entity_uuid`, when
   given, is a **strict, group-scoped lookup** — the call fails if no entity with that UUID exists
@@ -3600,6 +3664,58 @@ omitted), `attributes`, `relation_type`, `valid_at`, and `group_id` (default `li
 
 See [ADR-0379](adr/0379-direct-assertion-conventions.md) for the full rationale behind these
 upsert and embedding decisions.
+
+### Entity aliases (issue #959)
+
+An entity carries `aliases`: alternative names it answers to. Every entity read that returns an
+entity (`knowledge_get_nodes_by_group`, `knowledge_resolve_entity`, `knowledge_find_entities`,
+`knowledge_list_entities` and the rest) includes `aliases`, an array of strings that is `[]` when
+there are none — including for every entity written before the feature existed. `knowledge_list_entities`
+accepts `aliases` in `fields`. Detect support with the `entity_aliases` feature of
+[`knowledge_capabilities`](#capabilities).
+
+Two deliberate sources record an alias:
+
+| Source | What is recorded |
+|---|---|
+| `knowledge_merge_entities` and a `same_as` correction | The name of each merged-away entity, and every alias it held, become aliases of the survivor. A survivor later merged into another carries them on. A dry run records nothing. |
+| `knowledge_assert_entity` with `aliases` | The host's names, added to the existing set. |
+
+A [short-name merge](ontology.md#short-name-resolution-short_name_resolution) (#958) records **no**
+alias (#972). Aliases match group-wide and persist after the episode that justified them, and a
+first name is a weak identifier: one merge of `Dana` into `Dana Whitfield` would otherwise make every later
+bare `Dana`, in any document, resolve to `Dana Whitfield`. A later episode naming only `Dana` is a new
+entity; pass `aliases` to `knowledge_assert_entity` to resolve it deliberately.
+
+**Resolution.** The exact-match step of entity resolution (in `knowledge_process_chunk`,
+`knowledge_process_document` and `knowledge_add_episode`) also matches aliases:
+
+- A primary-name match always wins, so a name that resolves today resolves identically.
+- Otherwise the name is compared with aliases, case-insensitively after trimming and collapsing
+  whitespace, **within the same group and the same entity kind** as the exact-name step. Exactly one
+  holder: the name resolves to it (`dedup_paths.alias`). Two or more: nothing merges, the entity is
+  inserted, and `dedup_paths.alias_ambiguous` counts it. The embedding, identifier-veto and LLM
+  steps do not run for an alias match: the host or an earlier merge already asserted the identity.
+- A name that was merged away resolves to the live survivor, also counted as `alias`. This follows
+  the tombstone's `merged_into` pointer, so it works for graphs merged before aliases existed and
+  for chains (B into A, then A into C). `Merged` tombstones are never alias targets themselves.
+- For a derived or answer episode, an alias match that lands on an entity with a live primary
+  mention only links the episode to it, as an exact-name match does; no alias is recorded then.
+- Aliases apply to every entity type. `short_name_resolution` controls only whether the short-name
+  merge happens.
+
+Not covered: fuzzy, nickname, initial or surname-only matching; removing or editing an alias
+individually; repairing existing duplicates (merge them with `knowledge_merge_entities`, which now
+also records the aliases). See [ADR-0959](adr/0959-entity-aliases.md).
+
+**Upgrading and downgrading.** This is a storage migration: the first start adds a nullable
+`Entity.aliases` column, with no backfill (NULL reads as `[]`), so a 0.21.x database opens as is and
+a WAL written by 0.21.x replays with empty aliases. A graph with no aliases logs the same WAL
+statements as before. Once any entity has aliases, the WAL and `knowledge_dump_wal` output mention
+the column, and **an older binary cannot rebuild from them** (its schema has no `aliases` column, the
+statement fails to prepare and batched replay drops every row sharing it). Do not roll a workspace
+back past this release after aliases were written without first rebuilding it from a WAL that
+predates them.
 
 ### Entity kinds (`kind` identity)
 
@@ -3684,15 +3800,18 @@ none, as for extraction):
 {"group_id": "liminis", "has_ontology": true, "mode": "strict", "ontology_hash": "9c1f…",
  "include_asserted": false,
  "entity_type_count": 2, "entity_types": [
-   {"name": "Employee", "description": "...", "parent": "Person", "identity": false, "extract": true}],
+   {"name": "Employee", "description": "...", "parent": "Person", "identity": false, "extract": true,
+    "short_name_resolution": false}],
  "relation_type_count": 1, "relation_types": [
    {"name": "REPORTS_TO", "description": "...", "source_type": ["Employee"], "target_type": ["Person"],
-    "inverse_aliases": [], "symmetric": false, "aliases": [], "keywords": [], "extract": true}]}
+    "inverse_aliases": [], "symmetric": false, "aliases": [], "keywords": [], "extract": true,
+    "literal_object": true, "literal_target": false}]}
 ```
 
 Types with `extract: false` (assert-only) are omitted unless `include_asserted: true`. A group with
 no ontology returns `has_ontology: false`, `mode: "free-form"` and empty lists — not an error.
-`source_type`/`target_type`, `inverse_aliases` and `symmetric` are always present and carry the
+Entity types carry `short_name_resolution` (#958), the type's own flag (not inherited through
+`parent`); an older service omits it. `source_type`/`target_type`, `inverse_aliases` and `symmetric` are always present and carry the
 declared values (#816). `ontology_hash` is the semantic content hash of the ontology in effect for
 the group (`"none"` when there is none), whatever `include_asserted` says; clients use it to verify
 which ontology a service actually loaded (#881). An older service omits it.
@@ -4224,6 +4343,32 @@ result fields exist for that, both introduced in 0.13.2.
   reads. See [Ontology → Literal-valued facts](ontology.md#literal-valued-facts) and
   [ADR-0823](adr/0823-literal-object-edges-as-self-loops.md).
 
+- **`edges_literal_repointed` and `edges_literal_misattached` report the literal self-loop check
+  (#950).** Two additive top-level counters, always present (`0` with no ontology).
+  `edges_literal_repointed` counts self-loops whose fact names exactly one other entity of the
+  chunk: they were stored as an ordinary edge to that entity with
+  `"repointed_from_literal": true` and are *not* in `edges_literal_object`.
+  `edges_literal_misattached` counts self-loops kept but marked `"suspected_misattachment": true`
+  (the fact names several entities, or the relation has `literal_object: false` and no
+  `literal_target` relation exists); they are also in `edges_literal_object`, and not in
+  `edges_suspected_misattachment`. A value moved to the ontology's `literal_target` relation is in
+  `edges_literal_object` only. Advertised by the `literal_object_repoint` feature. See
+  [Ontology → Literal-valued facts](ontology.md#literal-valued-facts) and
+  [ADR-0950](adr/0950-literal-object-repoint-and-flag.md).
+
+- **`edges_group_collapsed` and `edges_group_flagged` report group-statement cliques (#957).** Two
+  additive top-level counters, always present (`0` with no ontology). A *group clique* is at least
+  three edges of one chunk that share a relation type and a normalised fact text and whose endpoints
+  cover every pair of three or more participants (the pairwise edges a sentence such as "A, B, C and
+  D discussed X" is sometimes extracted as). `edges_group_collapsed` counts clique edges that were
+  **not stored** because every participant also has an edge to an entity outside the group (the topic
+  or meeting); they are not in `edges_extracted` and have no `dropped_edges` entry.
+  `edges_group_flagged` counts clique edges that **were stored** with `"group_statement": true` in
+  their `attributes`, because some participant has no such edge; they are in `edges_extracted`.
+  Advertised by the `group_statement_collapse` feature. See
+  [Ontology → Group statements](ontology.md#group-statements-957) and
+  [ADR-0957](adr/0957-group-statement-collapse.md).
+
 - **`warning` reports oversized input.** A `chunk_text` longer than the advisory threshold
   (`LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`, default 8,000 characters — see
   [Configuration](configuration.md)) adds a `warning` field naming the actual and recommended
@@ -4250,7 +4395,12 @@ result fields exist for that, both introduced in 0.13.2.
       "llm_confirmed": 0,
       "llm_rejected": 0,
       "llm_unavailable": 0,
-      "salvage_vetoed": 0
+      "salvage_vetoed": 0,
+      "short_name": 0,
+      "short_name_ambiguous": 0,
+      "short_name_document": 0,
+      "alias": 0,
+      "alias_ambiguous": 0
     }
   }
   ```
@@ -4267,7 +4417,23 @@ result fields exist for that, both introduced in 0.13.2.
   [ADR-0652](adr/0652-llm-verified-extraction-dedup-via-extractor.md)) as duplicate (merged),
   distinct (inserted) and unanswerable — error, timeout or malformed answer — (inserted); when the
   check is off, a surviving candidate merges and counts as `embedding_merge`; `salvage_vetoed` counts off-list edge endpoints whose salvage candidates
-  were all vetoed. The tallies are per chunk; sum them across chunks for a run total.
+  were all vetoed. `short_name` counts first-name mentions merged into the one same-type full-name
+  entity of the same episode before resolution runs
+  ([ADR-0958](adr/0958-short-name-resolution.md), types with `short_name_resolution: true` only; a
+  merged mention increments only this counter, not one of the paths above); `short_name_ambiguous`
+  counts short names skipped because two or more distinct longer names qualified, or the name is
+  shared with an entity of another type, and also a short name whose document-scope lookup found
+  two or more qualifying full names. `short_name_document` counts first-name mentions resolved,
+  in a Phase B step before the exact-name and alias steps, to the one same-type entity mentioned
+  by a live episode of the same `doc_id` whose name they are a strict whole-token prefix of
+  ([ADR-0973](adr/0973-document-scoped-short-name-resolution.md), feature
+  `short_name_resolution_document`); it skips the veto, embedding and LLM steps, records no alias,
+  and is `0` for an episode with no `doc_id`. All three are `0` for an ontology that does not opt in.
+  `alias` counts names resolved through exactly one entity's alias, or through a merged-away name's
+  live survivor ([ADR-0959](adr/0959-entity-aliases.md), `entity_aliases`); the embedding, veto and
+  LLM steps are skipped for these. `alias_ambiguous` counts names that matched the alias of more than
+  one entity of the same kind: nothing merges and the entity is inserted. Both are `0` for a graph
+  with no aliases. The tallies are per chunk; sum them across chunks for a run total.
 
 ### Progress notifications
 
@@ -4695,7 +4861,9 @@ The JSON schema matches the built-in table:
 }
 ```
 
-Rates are in USD per million tokens. Models not present in the table produce `"estimated_cost_usd": null`.
+Rates are in USD per million tokens. Models not present in the table produce `"estimated_cost_usd": null`. Cache-read and cache-creation tokens are priced at their own rates.
+
+The built-in table includes `claude-haiku-5-5` (input $0.10, output $0.50, cache read $0.01, 5-minute cache write $0.125 per MTok). Anthropic prices Haiku 5.5 by prompt length, and the table is flat, so it carries only the rates for prompts up to 100,000 tokens. A request whose prompt is over 100,000 tokens (counting cache reads and writes) is billed at 5x those rates and is under-estimated here; extraction prompts are normally far below that. Lookup is an exact match on the model string.
 
 ---
 
@@ -4831,6 +4999,10 @@ ingest for that group (`knowledge_add_episode`, e.g. following "Recreate + re-in
 `knowledge_rebuild_from_wal` replay for that group. Clearing one group's drift never clears (or
 affects) any other group's drift status.
 
+**Recreate** (`knowledge_clear_all` with `preserve_wal: false`) also clears drift: the empty graph has nothing to
+drift from, so the workspace record and every existing per-group record are rewritten to the current ontology.
+With `preserve_wal: true` they are left alone, because the replayed data was built under the old ontology.
+
 ## Reading the effective ontology
 
 `knowledge_get_ontology {group_id?, include_asserted?}` (MCP tool of the same name, `read` scope)
@@ -4922,6 +5094,7 @@ mode: strict
 entity_types:
   - name: Person           # normalized to PascalCase
     description: A human individual, not a role or title.
+    short_name_resolution: true   # optional: merge "Dana" into "Dana Whitfield" within one episode
   - name: Organization
   - name: Document
   - name: Rfc
@@ -4967,7 +5140,9 @@ unchanged and keeps its hash):
 |-------|---------|
 | `source_type` / `target_type` | The entity type(s) allowed at that end: a single name (`source_type: Person`) or a list (`source_type: [Person, Team]`). A type matches if it, **or one of its declared ancestors** (`parent`), is listed. An unset side accepts any type. |
 | `inverse_aliases` | Names that read the relation the other way, e.g. `APPROVED_BY` for `APPROVES`. They resolve to the canonical type **with source and target swapped**. |
-| `symmetric: true` | Endpoint order carries no meaning (e.g. `COLLABORATES_WITH`). It is never checked or swapped. |
+| `symmetric: true` | Endpoint order carries no meaning (e.g. `COLLABORATES_WITH`). It is never checked or swapped. It also turns `literal_object` off by default (see [Literal-valued facts](#literal-valued-facts)). |
+| `literal_object` | Whether a literal-object self-loop may be stored on this relation. Default `true`, except `false` for a `symmetric: true` relation; an explicit value always wins. |
+| `literal_target: true` | This relation receives genuine value facts from relations with `literal_object: false`. At most one extractable relation per ontology (more is a load error naming both). Default `false`. |
 
 ```yaml
 relation_types:
@@ -5044,7 +5219,11 @@ extractable relation type), the edge prompt's endpoint rules say:
   $4,200"), extract the edge between the two as usual;
 - a role or title held *in* another listed entity is a relation, not a literal ("Lena Moreau is the
   project lead of Marlin Core" links the two). Only a role with no other listed entity ("Lena Moreau
-  is a senior engineer") becomes a self-loop.
+  is a senior engineer") becomes a self-loop;
+- since #950 the same-entity form is **only** for a literal value: a number, amount, date,
+  duration, status, role or title. It is never used when the object is another listed entity or the
+  fact names one (emit the edge to that entity), and a description that contains no value is not a
+  fact and is not extracted. The prompt carries BAD/GOOD examples of each.
 
 With no ontology, or one whose relation types are all `extract: false`, the edge prompt is unchanged.
 
@@ -5081,13 +5260,96 @@ whose fact states a literal value (it contains a digit or one of `$ € £ ¥`) 
 endpoints (case-insensitive, whole-word) is stored unchanged with `"suspected_misattachment": true`
 and counted in `edges_suspected_misattachment`. It is never dropped: the check is a text heuristic,
 so a fact that refers to an endpoint by a nickname is a false positive. Use the mark to find
-residual pins. A literal-object self-loop is never checked, so the inverse error goes unmarked: a
-self-loop whose fact names a second entity that does take part ("Tomas Kowalski set Marlin Core's
-budget at $4,200" stored as `Marlin Core → Marlin Core`) loses the link to Tomas silently. See
-[ADR-0823](adr/0823-literal-object-edges-as-self-loops.md) for why this is not marked.
+residual pins. A literal-object self-loop is not subject to this check; the inverse error (a self-loop whose
+fact names a second entity that does take part, "Tomas Kowalski set Marlin Core's budget at $4,200"
+stored as `Marlin Core → Marlin Core`) is handled by the re-point-or-flag step below (#950).
+
+**A self-loop that names another entity is re-pointed or flagged (#950).** The model does not
+always follow the prompt, and in practice most mis-stored self-loops name a second entity of the
+same chunk ("Program X has Person A as a key stakeholder" stored as `Program X → Program X`). When
+an edge would be stored as `literal_object`, ingest matches its fact against the *other* entities of
+the same chunk, by whole word, case-insensitively, allowing a possessive (`Person B's`), on the
+entity's name or an alias (another extracted name that resolved to the same entity). The subject's
+own name and aliases, and any name contained in the subject's name ("Marlin Core" inside "Marlin
+Core Platform"), are not candidates. Then:
+
+| Entities named | Result |
+|---|---|
+| exactly one | **Re-pointed**: stored as an ordinary edge to that entity, with `"repointed_from_literal": true` and no `literal_object`. It goes through the direction/signature check like any two-entity edge (swap or `signature_mismatch`). Counted in `edges_literal_repointed`. |
+| several | Kept as a self-loop, marked `literal_object` **and** `"suspected_misattachment": true`. Counted in `edges_literal_object` and `edges_literal_misattached`. |
+| none | A genuine value: stored as before (subject to `literal_object`, below). |
+
+A fact that names no entity and states no value (a page description) is not detected at ingest; only
+the prompt discourages it.
+
+**Per-relation control: `literal_object` and `literal_target`.** Some relations can never sensibly
+hold a value about one entity. A symmetric `COLLABORATES_WITH` pointing an entity at itself is
+always an error, so `symmetric: true` relations default to `literal_object: false`; every other
+relation defaults to `true`. Set either explicitly to override. On a relation with
+`literal_object: false` a self-loop is first re-pointed as above. If no entity is named, it is a
+genuine value on a relation that refuses it:
+
+- if the ontology declares a `literal_target` relation, the self-loop is **stored there** instead:
+  `relation_type` becomes that relation, the model's choice is kept in
+  `attributes.original_relation_type`, and `literal_object` stays `true`;
+- otherwise it stays on the model's relation, marked `suspected_misattachment`, and is counted in
+  `edges_literal_misattached`.
+
+lcg declares no relation type of its own. Declare the attribute relation in your base ontology:
+
+```yaml
+relation_types:
+  - name: HAS_ATTRIBUTE          # receives values from relations that refuse them
+    literal_target: true
+  - name: COLLABORATES_WITH
+    symmetric: true              # literal_object defaults to false here
+  - name: RELATED_TO
+    literal_object: false        # structural relation: never a value
+```
+
+At most one extractable relation may set `literal_target`; two (or more) make the ontology fail to
+load, naming them (the runtime falls back to free-form extraction, as for any invalid ontology;
+`lcg-eval` reports the error). A `literal_target` on an `extract: false` relation is ignored with a
+warning. Both fields join the ontology hash only when they differ from their defaults, so an ontology
+that does not use them keeps its hash. **Upgrade note:** an existing `symmetric: true` relation that
+relied on storing literal self-loops now re-points, diverts or flags them; set `literal_object: true`
+on it to keep the old behaviour. `knowledge_get_ontology` returns both fields per relation, and
+`knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached`
+([ADR-0950](adr/0950-literal-object-repoint-and-flag.md)).
 
 **Graphs extracted before this change are not repaired.** Re-process a group to get the new
 representation.
+
+### Group statements (#957)
+
+A sentence about a group of people ("Alice, Bob, Tomas Kowalski and Lena Moreau discussed the Marlin
+Core budget") is sometimes extracted as every pairwise edge between the people, all with the same
+fact: *n(n-1)/2* edges (6 for four people, 45 for ten). They bury the useful participant → topic
+facts and make a relation such as `COLLABORATES_WITH` mean "were in the same room". Two layers
+address it, both under an ontology only:
+
+- **Prompt.** The edge prompt tells the model to link each participant to the topic (or to the
+  meeting, when the topic is not an entity) using the relation the text supports, and never to emit
+  the pairwise participant-to-participant edges unless the text states a relationship between two
+  specific people ("Alice and Bob will pair on the rollout", "Bob reports to Lena Moreau"). It has
+  one GOOD and one BAD example and no rule about attendance edges: the host asserts attendance from
+  the note's attendee list itself.
+- **Commit.** When an episode's edges are stored, a **group clique** is detected: at least three
+  edges that share one relation type and one fact text (trimmed, case-folded, whitespace
+  collapsed) and whose endpoints, as unordered pairs, cover every pair of a set of at least three
+  participants. If every participant also has an edge *from the same episode* to an entity outside
+  the participant set (the topic or the meeting), the clique's edges are **not stored** and are
+  counted in `edges_group_collapsed`. Otherwise they are **stored** with `"group_statement": true`
+  in their `attributes` and counted in `edges_group_flagged`: nothing is dropped without a fallback.
+
+Edges outside a clique are untouched, including two-person edges with the same fact text, a set of
+edges that is not a complete graph, and an explicit statement about two specific people. A
+participant's fallback is any such edge of any relation or direction that is not itself part of a
+detected clique, so overlapping cliques cannot justify each other's collapse. Detection does not look
+at entity types: it is the prompt that is about people, and any three entities sharing one relation
+and one fact text, each with an outside edge, are treated the same way. Free-form extraction
+and graphs extracted earlier are unchanged and not repaired. Advertised by the
+`group_statement_collapse` feature; see [ADR-0957](adr/0957-group-statement-collapse.md).
 
 ### Entity type hierarchy
 
@@ -5098,6 +5360,106 @@ The optional `parent: <TypeName>` field on an entity type declares a single-pare
 - **Safe degrades**: an undeclared parent is cleared with a warning; cycles are detected and broken at startup (no crash).
 - **Flat ontologies unaffected**: types without `parent` fields behave exactly as before — `["Entity", <SpecificType>]`.
 - **Drift detection**: adding, removing, or changing a `parent` changes the ontology content hash, which triggers a `drifted: true` status in `knowledge_status`. Run `knowledge_reprocess_entity_types` to propagate new hierarchy to existing nodes.
+
+### Short-name resolution (`short_name_resolution`)
+
+An episode often names a person in full once and by first name afterwards. The extractor returns
+two entities ("Dana Whitfield" and "Dana"), and nothing downstream joins them: the two names embed too
+far apart to become dedup candidates, so the graph ends up with a duplicate Person per first-name
+mention. Mark a type `short_name_resolution: true` to opt it in to a deterministic rule that runs
+**within one episode**, before any graph lookup:
+
+```yaml
+entity_types:
+  - name: Person
+    short_name_resolution: true   # optional; absent means false
+```
+
+For each extracted entity of a flagged type, if its name is a **whole-token prefix** of exactly one
+other name of the **same type** extracted from the **same episode**, it is merged into that entity:
+facts the model attached to the short name (edges, and a summary that adds something) go to the
+full-name entity, which then resolves against the existing graph by the normal steps (exact name
+match, embedding candidates with the identifier veto, the LLM check) exactly as if the model had
+only ever extracted the full name.
+
+- **Matching.** Names compare case-insensitively after trimming and collapsing whitespace. Tokens
+  are whitespace-separated and punctuation stays attached, so `Dana` matches `Dana W.` and
+  `Dana Whitfield`; `Da` matches neither; `Dana W.` matches `Dana W. Smith` but not `Dana Walsh`. The
+  short name must have strictly fewer tokens than the longer one, so `Dana Whitfield` and `Dana Brandt`
+  never match each other. Names equal after normalisation are not a short/long pair.
+- **Ambiguity.** If two or more *distinct* longer names qualify (`Dana Whitfield`, `Dana Brandt`, and a
+  bare `Dana`), nothing merges and the case is counted in `short_name_ambiguous`. With `Dana`,
+  `Dana W.` and `Dana W. Smith`, `Dana` is ambiguous (two candidates) while `Dana W.` merges into
+  `Dana W. Smith`. Every name is evaluated against the extracted list, so the result does not depend
+  on the order the model emitted entities in. The same applies when the short name is also the name
+  of an entity of another type in the episode: edges name endpoints by name only, so they could not
+  be attributed and nothing is guessed.
+- **Same type only.** A Person `Dana` never matches an Organization `Dana Industries`. Parent and
+  child types do not match each other (Person against Employee). The flag is read from the short
+  name's own type and is **not inherited** through `parent`: an `Employee` under a flagged `Person`
+  is unaffected unless it sets the flag itself.
+- **Edges.** Edges that named the short mention are rewritten to the full name. An edge between the
+  two mentions (`Dana` → `Dana Whitfield`) relates one entity to itself and is dropped.
+- **Scope.** The rule above compares only entities extracted from the same episode; initials,
+  surname-only mentions and nicknames are not handled. Existing graphs are not repaired. For
+  documents, see [Document scope](#document-scope) below.
+- **No aliases (#972).** A short-name merge does **not** record the short form as an
+  [alias](ipc-mcp-reference.md#entity-aliases-issue-959) of the surviving entity. Aliases match
+  group-wide and persist, so one merge of `Dana` into `Dana Whitfield` would make every later bare `Dana`,
+  in any document, resolve to `Dana Whitfield`, and the alias would outlive the episode that justified
+  it. A first name is too weak an identifier for that. A later episode that says only `Dana` is
+  therefore a new entity. Aliases come only from deliberate sources: `knowledge_merge_entities` and
+  `same_as` corrections, and the host's `aliases` on `knowledge_assert_entity`. See
+  [ADR-0959](adr/0959-entity-aliases.md).
+
+#### Document scope
+
+A document is ingested one section per episode, so a person named in full in one section and by
+first name in later ones never shares an episode with their full name, and the within-episode rule
+has nothing to merge. When the episode has a `doc_id` (`knowledge_process_document`, or
+`knowledge_process_chunk` / `knowledge_add_episode` with a `doc_id`), an extracted entity of a
+flagged type that the within-episode rule did not merge is also checked against the entities of the
+**same document**:
+
+- **Candidates** are entities of the same group, kind and type mentioned by the document's *live*
+  episodes: the current revision's already-written sections count, and sections the revision is
+  replacing or removing, superseded episodes and `Merged` tombstones do not. A candidate matches
+  when the extracted name is a strict whole-token prefix of its name, by the same matching rules as
+  above. An entity with exactly the same name is not a candidate; the exact-name step handles it.
+- **One candidate:** the entity resolves to it, like an exact-name match. The identifier veto,
+  embedding and LLM steps are skipped, and the origin guard still applies. Counted in
+  `dedup_paths.short_name_document`.
+- **Two or more** (`Dana Whitfield` and `Dana Brandt` both appear): nothing merges, the case is
+  counted in `short_name_ambiguous`, and the entity continues through the normal steps.
+- **None:** the normal steps, unchanged.
+
+This check runs before the exact-name and alias steps, because the document is more specific
+evidence than a group-wide name. It is one query per episode, and only for an episode with a
+`doc_id` whose ontology has a flagged type; an episode with no `doc_id` issues no extra query.
+
+Limits and risks:
+
+- **Forward references only.** A first name used *before* the full name appears in the document is
+  not resolved; that would need merging entities at the document commit.
+- **The same first name for two people.** If a document names two different people `Dana` but
+  spells only one of them out in full, every bare `Dana` merges into that one. This is an accepted
+  risk; the ambiguity rule protects only the case where both full names appear.
+- **No aliases.** A document-scope merge records no alias. The lookup is recomputed from the
+  document's live episodes every time, so it follows the document's current content: re-ingesting a
+  revision that changes only a first-name section still resolves it through the unchanged
+  sections.
+- **An aborted revision** leaves its already-written sections pending, and they still count as
+  live candidates for a retry.
+- **Scope.** Nothing resolves across documents or for episodes without a `doc_id`. Existing graphs
+  are not repaired; re-ingest fixes them. There is no storage migration.
+
+The flag enters the [ontology hash](#drift-detection) only when set, so an ontology that never
+mentions it keeps its hash. `knowledge_get_ontology` returns it on
+each entity type, and `knowledge_process_chunk` reports `dedup_paths.short_name` (merges),
+`dedup_paths.short_name_document` (document-scope merges) and `dedup_paths.short_name_ambiguous`.
+See [ADR-0958](adr/0958-short-name-resolution.md) and
+[ADR-0973](adr/0973-document-scoped-short-name-resolution.md); detect support with the
+`short_name_resolution_document` feature.
 
 ### Identity-bearing types
 
@@ -5761,6 +6123,24 @@ pass, one statement per row. The post-replay backfill after every rebuild/recove
 `kind IS NULL OR lookup_key IS NULL`. **Downgrade is unsupported:** a pre-#615 binary cannot replay
 a WAL written after this change.
 
+**The aliases column and downgrade (issue #959).** On the first start after upgrading to the release
+that ships entity aliases (a minor release), `schema::migrate` adds the nullable `Entity.aliases`
+column with the same probe-then-`ALTER` step as the other additive columns. There is no backfill:
+NULL reads as an empty list, so an existing database opens and every entity reads `aliases: []`,
+and a WAL written before the change replays with empty aliases. An entity with aliases is logged
+with a statement that names the column; an entity without is logged exactly as before, so a graph
+that never gets an alias keeps a WAL an older binary can rebuild from. **Once any alias exists,
+downgrade is unsupported:** an older binary cannot rebuild from that WAL or from a
+`knowledge_dump_wal` of the graph, because the `CREATE`/`MERGE` naming `aliases` fails to prepare
+and batched replay drops every row sharing the template (the same property as the `source_file` and
+`origin` columns, [ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md) §7). Rebuilding from a WAL that
+predates the aliases is safe. See [ADR-0959](adr/0959-entity-aliases.md).
+
+Per-chunk alias resolution is visible in `knowledge_process_chunk`'s `dedup_paths.alias` and
+`dedup_paths.alias_ambiguous`. A rising `alias_ambiguous` means two entities hold the same alias;
+find them with `knowledge_list_entities` (`fields` includes `aliases`) and merge the duplicates with
+`knowledge_merge_entities`.
+
 **`name_index_trusted`** (boolean) and **`name_index_fallback_scans`** (integer) — field names
 kept for wire compatibility, but re-backed by the `Entity.lookup_key` secondary ART index
 ([ADR-0221](adr/0221-secondary-art-index-for-entity-name-lookup.md), which supersedes the
@@ -6217,7 +6597,7 @@ new cassette replays cleanly.
 concurrently. Not every key is independent of that. `extract` and `classify_*` hash only the chunk
 and call arguments, so they replay exactly in any order. `consolidate_summary` hashes the entity's
 *existing* summary and `judge_duplicates` hashes the candidate pairs, so both depend on the order
-chunks committed in. `crates/core/tests/cassette_concurrent_record_replay.rs` measures it with a
+chunks committed in. `crates/core/tests/it/cassette_concurrent_record_replay.rs` measures it with a
 stub extractor: a cassette recorded with four chunks in flight and replayed one at a time had 0
 `extract` and 0 `classify_*` misses and 3 of 3 `consolidate_summary` misses (a sequential cassette
 replayed sequentially had none). A `consolidate_summary` or `judge_duplicates` miss does not fail
@@ -6551,7 +6931,7 @@ liminis-context-graph --mcp-stdio --embedder test --extractor test # MCP over st
 ```
 
 Everything in this page is a **stable contract**: every example below is executed by lcg's own test
-suite (`crates/core/tests/test_providers_contract.rs`), so a change that alters documented
+suite (`crates/core/tests/it/test_providers_contract.rs`), so a change that alters documented
 behaviour fails lcg's CI.
 
 ## Switching it on, and knowing it is on
@@ -8785,6 +9165,54 @@ A self-loop on the entity (the representation of a literal-valued fact under an 
 #823, see [ontology.md](ontology.md#literal-valued-facts)) that states the value counts as stated
 and is never misattached, since its other end is the entity itself.
 
+**Self-loop naming another entity (`value_facts.self_loop_naming_entity`, #950).** Of all self-loop
+edges in the graph (source node = target node), the share whose `fact` text names a *different* node
+by name, using the same bounded match as "stated". A node whose name is contained in the
+self-loop's own subject name ("Marlin Core" inside "Marlin Core Platform") is not counted as
+another entity. These are literal-object self-loops that should have been an edge to the named
+entity (ADR-0950); lower is better. It is independent of the skeleton, so it can also surface
+misattachments the skeleton has no value fact for. Reports written before #950 read it as `0/0`.
+
+### Clique edges (#957)
+
+**Clique edges (`value_facts.clique_edges`).** Of all edges in the graph, the share that belong to a
+*group clique*: edges that share one relation type and one normalised fact text (trimmed,
+case-folded, whitespace collapsed) and whose endpoints, as unordered pairs, cover every pair of a set
+of three or more nodes. These are the pairwise person↔person edges a group statement ("A, B, C and D
+discussed X") is mis-extracted as (n(n-1)/2 of them per sentence). The detector is
+`lcg_core::group_statement`, the same one ingest uses to collapse them, minus the fallback test: this
+metric counts what is *stored*, so a clique that was collapsed at commit is absent and a flagged one
+(`attributes.group_statement`) is present. Lower is better. It is independent of the skeleton. Reports
+written before #957 read it as `0/0`.
+
+**Scope: whole graph, not per episode.** Ingest runs the detector over one episode's edges at a time,
+but the stored `RelatesToEdge` rows carry no per-edge episode id (`episode_uuids` is either-endpoint
+and is not populated on this read path), so the metric runs it over *every* edge in the graph. On a
+large multi-episode graph, three nodes that share one relation and one generic fact text across
+different episodes count as a clique here although commit would never have grouped them, and a
+bucket spanning more than `MAX_BUCKET_VERTICES` (64) distinct nodes is skipped (counted as 0). Read
+the number as exact on a single-note fixture such as `meetings-v1`, and as an upper-bound-ish
+trend indicator, to be compared before and after on the same corpus, on anything larger.
+
+The fixture for it is `crates/eval/fixtures/meetings-v1/`: one fictional meeting note with an
+attendee list, five group statements and two explicit pairwise controls. It carries no value facts, so
+the other value-fact ratios read `0/0` there; ingest it under an ontology and read this metric:
+
+```sh
+lcg-eval retrieval --corpus crates/eval/fixtures/meetings-v1 \
+  --ontology crates/eval/fixtures/retrieval-v2/ontology-v3.1.yaml --keep-workspace <ws>
+lcg-eval graph-integrity --workspace <ws> \
+  --skeleton crates/eval/fixtures/meetings-v1/skeleton.json \
+  --mapping crates/eval/fixtures/meetings-v1/graph-mapping.json
+```
+
+Run it once on `main` and once on the branch with the same model and name the model when reporting.
+The `value_facts` metrics must not regress.
+
+| Metric | Before | After | Model | Target |
+|---|---|---|---|---|
+| Clique edges (`meetings-v1`) | _pending_ | _pending_ | _pending_ | lower |
+
 **Why a fact is not stated (`--unstated-breakdown`, #823).** "Stated" reads only edge `fact` text,
 so a value can be in the graph and still count as not stated. With the flag, each not-stated value
 fact is put in the first of these that holds:
@@ -8830,7 +9258,7 @@ junk. This is measured here and fixed elsewhere.
 
 `--compare <report.json>` prints, for every metric, the earlier value, this run's value, the signed
 delta (`this − earlier`) and whether it is an improvement (higher is better for found, typed, links
-and stated; lower is better for split, misattached, junk, marks, reversed and neither). `run_meta`
+and stated; lower is better for split, misattached, self-loop naming another entity, junk, marks, reversed and neither). `run_meta`
 (workspace path, version, timestamp) is ignored. For ratio metrics the verdict is judged by the
 rate (`num/den`), not the numerator, because the denominator can differ between graphs (for example
 direction-correct is `35/35` on a free-form graph and `56/71` under an ontology: the delta is `+21`
@@ -8927,7 +9355,7 @@ fewer than two entities, which the free-form prompt gives no way to carry an edg
 
 > **Provenance.** To be filled in from the figures the maintainer reports on the #823 PR. Like
 > #819's, these runs need kept v2 workspaces and live extraction, which the repository alone cannot
-> reproduce. The repository's own checks are the deterministic tests (`crates/core/tests/literal_object_edges.rs`,
+> reproduce. The repository's own checks are the deterministic tests (`crates/core/tests/it/literal_object_edges.rs`,
 > the prompt golden file, and the graph-integrity unit tests).
 
 Produce each arm from a fresh extraction with the same model and settings. **Before** is `main` at
@@ -8950,13 +9378,14 @@ moved into a compound fact that names the other entity passes the metric while s
 |---|---|---|---|
 | Value facts stated | _pending_ | _pending_ | ≥ before |
 | Value facts misattached | _pending_ | _pending_ | ≤ 3 |
+| Self-loops naming another entity | _pending_ | _pending_ | lower |
 | Entities found | _pending_ | _pending_ | ±1 |
 | Typed as expected | _pending_ | _pending_ | ±1 |
 | True links present | _pending_ | _pending_ | ±1 |
 | Expected relation type | _pending_ | _pending_ | ±1 |
 | Direction correct | _pending_ | _pending_ | ±1 (rate) |
 | Junk nodes | _pending_ | _pending_ | not higher |
-| `edges_literal_object` / `edges_suspected_misattachment` (ingest totals) | — | _pending_ | reported |
+| `edges_literal_object` / `edges_literal_repointed` / `edges_literal_misattached` / `edges_suspected_misattachment` (ingest totals) | — | _pending_ | reported |
 
 **Free-form**
 
@@ -9963,6 +10392,14 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0914](0914-declined-pipelining-on-one-connection.md) | Pipelining Several Requests on One Connection — Declined | 2026-11-25 |
 | [0936](0936-classify-truncation-recovery.md) | Classification Truncation Recovery and Per-Batch Failure Isolation | 2026-11-29 |
 | [0937](0937-publish-params-and-result-schemas-for-every-method.md) | Params, Result and Progress-Frame Schemas for Every Method; Unknown-Param Reporting; Method-Not-Found Before the Degraded Guard | 2026-11-30 |
+| [0945](0945-consolidated-integration-test-binaries.md) | Consolidated Integration-Test Binaries (one `it` binary per crate) | 2026-11-30 |
+| [0950](0950-literal-object-repoint-and-flag.md) | Re-point or Flag Literal-Object Self-Loops That Name Another Entity | 2026-11-30 |
+| [0957](0957-group-statement-collapse.md) | Collapse or Flag Group-Statement Cliques at Commit | 2026-11-30 |
+| [0958](0958-short-name-resolution.md) | Resolve a First-Name Mention to the One Full-Name Entity of the Same Type in the Same Episode | 2026-11-30 |
+| [0959](0959-entity-aliases.md) | Entity Aliases — Stored on the Entity, Recorded Only Deliberately, Matched in the Exact-Match Step | 2026-12-01 |
+| [0961](0961-prompt-caching-all-models-stable-edge-tool.md) | Prompt Caching for Every Anthropic Model; Stable Edge Tool Behind an Opt-in Switch | 2026-11-30 |
+| [0970](0970-recreate-rewrites-drift-records.md) | Recreate Rewrites the Ontology Drift Records | 2026-12-01 |
+| [0973](0973-document-scoped-short-name-resolution.md) | Document-Scoped Short-Name Resolution as a Phase B Decision | 2026-12-01 |
 
 ## Historical numbering
 
