@@ -118,7 +118,7 @@ Against the extended gate:
 |---|---|---|
 | `edges_dropped_unresolvable` (average) | 1.0 with `on`, 1.0 with `off` | pass (original gate) |
 | Resolution rate | 0.05 points apart | pass (original gate) |
-| Inserted edges (average) | 276 `on` against 356.5 `off` (about 357), down 22.6% | **fail** (limit 5%) |
+| Inserted edges (average) | 275.5 `on` (about 276) against 356.5 `off` (about 357), down 22.7% | **fail** (limit 5%) |
 | `edges_signature_mismatch` (average) | 19 `on` against 7.5 `off`, up 153% (about 2.5×) | **fail** (limit 10%) |
 | Spread of inserted edges, `on` | (302 − 249) / 302 = 17.5% | **fail** (limit 10%) |
 | Spread of inserted edges, `off` | (357 − 356) / 357 = 0.3% | pass |
