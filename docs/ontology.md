@@ -441,7 +441,7 @@ representation.
 ### Group statements (#957)
 
 A sentence about a group of people ("Alice, Bob, Tomas Kowalski and Lena Moreau discussed the Marlin
-Core budget") is sometimes extracted as every pairwise person-to-person edge, all with the same
+Core budget") is sometimes extracted as every pairwise edge between the people, all with the same
 fact: *n(n-1)/2* edges (6 for four people, 45 for ten). They bury the useful participant → topic
 facts and make a relation such as `COLLABORATES_WITH` mean "were in the same room". Two layers
 address it, both under an ontology only:
@@ -463,7 +463,9 @@ address it, both under an ontology only:
 Edges outside a clique are untouched, including two-person edges with the same fact text, a set of
 edges that is not a complete graph, and an explicit statement about two specific people. A
 participant's fallback is any such edge of any relation or direction that is not itself part of a
-detected clique, so overlapping cliques cannot justify each other's collapse. Free-form extraction
+detected clique, so overlapping cliques cannot justify each other's collapse. Detection does not look
+at entity types: it is the prompt that is about people, and any three entities sharing one relation
+and one fact text, each with an outside edge, are treated the same way. Free-form extraction
 and graphs extracted earlier are unchanged and not repaired. Advertised by the
 `group_statement_collapse` feature; see [ADR-0957](adr/0957-group-statement-collapse.md).
 

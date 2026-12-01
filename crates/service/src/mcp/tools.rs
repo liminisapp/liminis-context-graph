@@ -990,8 +990,9 @@ pub fn registry() -> Vec<ToolSpec> {
                            `suspected_misattachment` because their fact states a value but does \
                            not name both endpoints (never dropped). \
                            Under an ontology, a group statement extracted as a pairwise clique \
-                           of person-to-person edges (one relation, one fact text, every pair \
-                           of three or more participants) is collapsed when every participant \
+                           of edges between the group's members (one relation, one fact text, \
+                           every pair of three or more participants; detection is by endpoint \
+                           identity and does not look at entity types) is collapsed when every participant \
                            also has an edge to an entity outside the group: \
                            `edges_group_collapsed` counts the clique edges not stored. \
                            Otherwise the clique is stored and `edges_group_flagged` counts its \

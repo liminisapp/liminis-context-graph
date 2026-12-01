@@ -62,6 +62,13 @@ drift. The fixture is a hand-written `crates/eval/fixtures/meetings-v1/` rather 
 
 - A genuine triangle of three mutual same-text edges whose members all have an outside edge is
   collapsed. This is the accepted trade-off; the fallback requirement and the flagged path bound it.
+- Detection is **type-agnostic**: it keys on endpoint UUIDs, relation and fact text and never
+  consults entity types, so the rule is not limited to people. Three Project or Service entities
+  sharing one relation and one fact text ("depend on the shared queue"), each with an edge to some
+  other entity, are collapsed the same way. The spec defines participants as entities, not persons,
+  and a person-only restriction would need type information the commit path does not otherwise use;
+  the same accepted trade-off applies, and the flagged path still covers a clique without a full
+  fallback.
 - If the model gives a participant → topic edge the *same* fact text as the clique edges, the topic
   joins the complete graph and the larger clique is flagged rather than collapsed. The prompt asks for
   one fact per participant, which avoids this.

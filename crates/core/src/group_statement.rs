@@ -6,6 +6,11 @@
 //! the pure (no DB) detector shared by the commit path (`episode.rs`) and the
 //! `lcg-eval graph-integrity` metric, so the two cannot drift.
 //!
+//! Detection is type-agnostic: it looks only at endpoint identity, relation and fact text, never at
+//! entity type. The prompt rule and the motivating example are about people, but any three entities
+//! (say three services) sharing one relation and one fact text, each also with an outside edge,
+//! form a collapsible clique. ADR-0957 records this as an accepted trade-off.
+//!
 //! A **group clique** is a set of edges that share one relation type and one
 //! normalised fact text and whose endpoints, taken as unordered pairs, cover
 //! every pair of a set of at least [`MIN_PARTICIPANTS`] participants.
