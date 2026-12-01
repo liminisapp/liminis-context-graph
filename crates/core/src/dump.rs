@@ -30,6 +30,18 @@ const ENTITY_CYPHER: &str = "\
     n.summary_embedding = $summary_embedding, n.kind = $kind, \
     n.ingested_at = CASE WHEN $ingested_at IS NULL THEN NULL ELSE timestamp($ingested_at) END";
 
+/// [`ENTITY_CYPHER`] plus `aliases` (issue #959, ADR-0959). Used only for an entity that has
+/// aliases, so a dump of an aliasless graph stays byte-identical and rebuildable by an older
+/// binary (whose schema has no `aliases` column and could not prepare this template).
+const ENTITY_ALIASES_CYPHER: &str = "\
+    MERGE (n:Entity {uuid: $uuid}) \
+    SET n.name = $name, n.group_id = $group_id, n.labels = $labels, \
+    n.created_at = timestamp($created_at), n.name_embedding = $name_embedding, \
+    n.summary = $summary, n.attributes = $attributes, \
+    n.summary_embedding = $summary_embedding, n.kind = $kind, \
+    n.ingested_at = CASE WHEN $ingested_at IS NULL THEN NULL ELSE timestamp($ingested_at) END, \
+    n.aliases = $aliases";
+
 const EPISODIC_CYPHER: &str = "\
     MERGE (n:Episodic {uuid: $uuid}) \
     SET n.name = $name, n.group_id = $group_id, \
@@ -207,7 +219,7 @@ fn dump_entity_nodes(
             writer.with_chunk(|w| {
                 for row in &rows {
                     // cols: [uuid, name, group_id, labels, created_at, name_embedding, summary,
-                    // attributes, summary_embedding, kind, ingested_at]
+                    // attributes, summary_embedding, kind, ingested_at, aliases]
                     let uuid = value_as_string(&row[0]);
                     let name = value_as_string(&row[1]);
                     let grp = value_as_string(&row[2]);
@@ -231,12 +243,14 @@ fn dump_entity_nodes(
                     // (derived — the post-replay backfill recomputes it from group_id/kind/name).
                     let kind = crate::db::value_as_kind(&row[9]);
                     let ingested_at = dump_ingested_at_json(&row[10], &created_at);
+                    // aliases (issue #959): dumped so compaction / dump→replay keeps them.
+                    let aliases = value_as_str_list(&row[11]);
                     let summary_embedding = if summary_embedding.is_empty() {
                         vec![0.0f32; embedding.len()]
                     } else {
                         summary_embedding
                     };
-                    let params = serde_json::json!({
+                    let mut params = serde_json::json!({
                         "uuid": uuid,
                         "name": name,
                         "group_id": grp,
@@ -249,7 +263,13 @@ fn dump_entity_nodes(
                         "kind": kind,
                         "ingested_at": ingested_at,
                     });
-                    w.log_mutation(ENTITY_CYPHER, params, "")?;
+                    let cypher = if aliases.is_empty() {
+                        ENTITY_CYPHER
+                    } else {
+                        params["aliases"] = serde_json::json!(aliases);
+                        ENTITY_ALIASES_CYPHER
+                    };
+                    w.log_mutation(cypher, params, "")?;
                 }
                 Ok(())
             })?;

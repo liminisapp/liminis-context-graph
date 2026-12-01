@@ -244,7 +244,7 @@ during a rebuild and under any `--writable-groups` policy.
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
               "document_max_bytes_env", "edge_provenance_descriptions", "embedding_profiles",
-              "entity_provenance", "episode_source_fields", "exact_source_match",
+              "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "origin", "passage_expansion", "passage_legs", "passage_query_variants",
@@ -285,6 +285,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
+| `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; a short-name merge and `knowledge_merge_entities` record the merged-away name; the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance and filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |

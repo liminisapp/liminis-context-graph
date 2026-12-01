@@ -628,6 +628,20 @@ async fn process_chunk_validates_including_warning_and_dropped_edges() {
         "dedup_paths.short_name_ambiguous dropped (#958)",
         &m,
     );
+    let mut m = normal.clone();
+    remove_key(&mut m, "/dedup_paths", "alias");
+    assert_invalid(
+        "knowledge_process_chunk",
+        "dedup_paths.alias dropped (#959)",
+        &m,
+    );
+    let mut m = normal.clone();
+    remove_key(&mut m, "/dedup_paths", "alias_ambiguous");
+    assert_invalid(
+        "knowledge_process_chunk",
+        "dedup_paths.alias_ambiguous dropped (#959)",
+        &m,
+    );
     let mut m = big.clone();
     set(&mut m, "/warning/chunk_text_chars", json!("lots"));
     assert_invalid(

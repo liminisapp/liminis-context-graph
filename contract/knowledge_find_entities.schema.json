@@ -4,6 +4,13 @@
     "EntityNode": {
       "description": "One entity in `nodes`.",
       "properties": {
+        "aliases": {
+          "description": "Alternative names the entity answers to (issue #959); empty when none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "attributes": {
           "description": "JSON object serialized as a string.",
           "type": "string"
@@ -88,6 +95,7 @@
         "attributes",
         "episode_uuids",
         "source_descriptions",
+        "aliases",
         "search",
         "support",
         "corroboration"

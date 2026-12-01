@@ -1748,7 +1748,10 @@ pub fn registry() -> Vec<ToolSpec> {
                            one of the entity's `labels` (appended after `Entity` if you omit it \
                            there) and is immutable: an `entity_uuid` whose entity has a \
                            different kind than a supplied `kind` is rejected. The rename guard \
-                           is per-kind.",
+                           is per-kind. Optional `aliases` (issue #959) records alternative names \
+                           the entity answers to: a later extraction of an alias resolves to this \
+                           entity (same group and kind, case-insensitive), and re-asserting adds \
+                           to the stored aliases rather than replacing them.",
             scope: Scope::Write,
             input_schema: || {
                 json!({
@@ -1760,7 +1763,8 @@ pub fn registry() -> Vec<ToolSpec> {
                         "group_id": {"type": "string", "default": "liminis"},
                         "labels": {"type": "array", "items": {"type": "string"}, "default": ["Entity"], "description": "Defaults to [\"Entity\"] when omitted or empty."},
                         "summary": {"type": "string", "default": "", "description": "Fully replaces any prior summary on update; defaults to \"\" when omitted."},
-                        "attributes": {"type": "object", "description": "Arbitrary JSON object, stored JSON-serialized. Fully replaces the prior value on update."}
+                        "attributes": {"type": "object", "description": "Arbitrary JSON object, stored JSON-serialized. Fully replaces the prior value on update."},
+                        "aliases": {"type": "array", "items": {"type": "string"}, "description": "Optional alternative names for the entity (for example a person page's `aliases:`). Later extractions of an alias resolve to this entity within the same group and kind; an alias held by several entities merges nothing. Added to the entity's existing aliases — never replaces them; blank entries and the entity's own name are ignored."}
                     },
                     "required": ["name"]
                 })

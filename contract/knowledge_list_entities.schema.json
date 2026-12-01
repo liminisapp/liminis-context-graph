@@ -4,6 +4,13 @@
     "ListedEntity": {
       "description": "One entity of a `knowledge_list_entities` page. With the `fields` parameter only the\nrequested keys are present, so every key is optional here; without `fields` (the default)\nevery key is present and has the meaning documented on `GraphEntity`.",
       "properties": {
+        "aliases": {
+          "description": "Alternative names the entity answers to (issue #959); empty when none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "attributes": {
           "description": "JSON object serialized as a string.",
           "type": "string"

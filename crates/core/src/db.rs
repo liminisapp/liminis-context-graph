@@ -877,27 +877,44 @@ impl<'db> Conn<'db> {
         };
         let lookup_key = compute_lookup_key(&row.group_id, &kind, &row.name);
         let ingested_at = ingested_at_or_now(&row.ingested_at);
-        self.exec_params(
-            "CREATE (:Entity {uuid: $uuid, name: $name, group_id: $group_id, \
-             labels: $labels, created_at: $created_at, name_embedding: $name_embedding, \
-             summary: $summary, attributes: $attributes, \
-             summary_embedding: $summary_embedding, kind: $kind, lookup_key: $lookup_key, \
-             ingested_at: $ingested_at})",
-            serde_json::json!({
-                "uuid": row.uuid,
-                "name": row.name,
-                "group_id": row.group_id,
-                "labels": labels,
-                "created_at": row.created_at,
-                "name_embedding": row.name_embedding,
-                "summary": row.summary,
-                "attributes": row.attributes,
-                "summary_embedding": summary_embedding,
-                "kind": kind,
-                "lookup_key": lookup_key,
-                "ingested_at": ingested_at,
-            }),
-        )?;
+        let mut params = serde_json::json!({
+            "uuid": row.uuid,
+            "name": row.name,
+            "group_id": row.group_id,
+            "labels": labels,
+            "created_at": row.created_at,
+            "name_embedding": row.name_embedding,
+            "summary": row.summary,
+            "attributes": row.attributes,
+            "summary_embedding": summary_embedding,
+            "kind": kind,
+            "lookup_key": lookup_key,
+            "ingested_at": ingested_at,
+        });
+        // Aliases (issue #959, ADR-0959) take their own template, so an entity without aliases
+        // logs the exact statement it always did: an aliasless WAL stays byte-identical and an
+        // older binary can still rebuild from it.
+        let aliases = crate::aliases::union_aliases(&[], &row.aliases, &row.name);
+        if aliases.is_empty() {
+            self.exec_params(
+                "CREATE (:Entity {uuid: $uuid, name: $name, group_id: $group_id, \
+                 labels: $labels, created_at: $created_at, name_embedding: $name_embedding, \
+                 summary: $summary, attributes: $attributes, \
+                 summary_embedding: $summary_embedding, kind: $kind, lookup_key: $lookup_key, \
+                 ingested_at: $ingested_at})",
+                params,
+            )?;
+        } else {
+            params["aliases"] = serde_json::json!(aliases);
+            self.exec_params(
+                "CREATE (:Entity {uuid: $uuid, name: $name, group_id: $group_id, \
+                 labels: $labels, created_at: $created_at, name_embedding: $name_embedding, \
+                 summary: $summary, attributes: $attributes, \
+                 summary_embedding: $summary_embedding, kind: $kind, lookup_key: $lookup_key, \
+                 ingested_at: $ingested_at, aliases: $aliases})",
+                params,
+            )?;
+        }
         self.register_kind(&kind);
         Ok(())
     }
@@ -3934,13 +3951,13 @@ impl<'db> Conn<'db> {
             Some(gids) => (
                 "MATCH (e:Entity) WHERE e.group_id IN $gids \
                  RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-                 e.summary, e.attributes, e.kind, e.ingested_at",
+                 e.summary, e.attributes, e.kind, e.ingested_at, e.aliases",
                 serde_json::json!({ "gids": gids }),
             ),
             None => (
                 "MATCH (e:Entity) \
                  RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-                 e.summary, e.attributes, e.kind, e.ingested_at",
+                 e.summary, e.attributes, e.kind, e.ingested_at, e.aliases",
                 serde_json::json!({}),
             ),
         };
@@ -3957,6 +3974,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: value_as_kind(&row[7]),
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             });
         }
@@ -4375,7 +4393,7 @@ impl<'db> Conn<'db> {
         let cypher = format!(
             "MATCH (e:Entity) {where_clause}\
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.summary, e.attributes, e.kind, e.ingested_at ORDER BY e.uuid DESC LIMIT $limit"
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases ORDER BY e.uuid DESC LIMIT $limit"
         );
         let mut params = serde_json::json!({ "limit": limit.min(i64::MAX as usize) as i64 });
         if group_pred.is_some() {
@@ -4403,6 +4421,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: value_as_kind(&row[7]),
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             });
         }
@@ -4567,14 +4586,14 @@ impl<'db> Conn<'db> {
                 "MATCH (ep:Episodic)-[:MENTIONS]->(e:Entity) \
                  WHERE ep.uuid IN $uuids AND e.group_id IN $gids \
                  RETURN DISTINCT e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-                 e.summary, e.attributes, e.kind, e.ingested_at LIMIT $limit",
+                 e.summary, e.attributes, e.kind, e.ingested_at, e.aliases LIMIT $limit",
                 serde_json::json!({ "uuids": uuids, "gids": gids, "limit": limit as i64 }),
             ),
             _ => (
                 "MATCH (ep:Episodic)-[:MENTIONS]->(e:Entity) \
                  WHERE ep.uuid IN $uuids \
                  RETURN DISTINCT e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-                 e.summary, e.attributes, e.kind, e.ingested_at LIMIT $limit",
+                 e.summary, e.attributes, e.kind, e.ingested_at, e.aliases LIMIT $limit",
                 serde_json::json!({ "uuids": uuids, "limit": limit as i64 }),
             ),
         };
@@ -4591,6 +4610,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: value_as_kind(&row[7]),
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             });
         }
@@ -4731,7 +4751,7 @@ impl<'db> Conn<'db> {
             // `get_entity_embeddings_by_uuids_kind`. A NULL kind is a default-kind row.
             "MATCH (e:Entity) WHERE e.group_id = $gid AND (e.kind = $kind OR ((e.kind IS NULL OR e.kind = '') AND $kind = 'Entity')) \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.name_embedding, e.summary, e.attributes, e.kind, e.ingested_at",
+             e.name_embedding, e.summary, e.attributes, e.kind, e.ingested_at, e.aliases",
             serde_json::json!({ "gid": group_id, "kind": kind }),
         )?;
         let mut ranked: Vec<(f32, EntityRow)> = Vec::new();
@@ -4756,6 +4776,7 @@ impl<'db> Conn<'db> {
                         attributes: value_as_string(&row[7]),
                         kind: value_as_kind(&row[8]),
                         ingested_at: value_as_timestamp_str(&row[9]),
+                        aliases: value_as_str_list(&row[10]),
                         episode_uuids: vec![],
                         source_descriptions: vec![],
                         ..Default::default()
@@ -4979,7 +5000,7 @@ impl<'db> Conn<'db> {
         let rows = self.query_params(
             "MATCH (e:Entity) WHERE e.name = $name AND e.group_id = $gid \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.summary, e.attributes, e.kind, e.ingested_at LIMIT 1",
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases LIMIT 1",
             serde_json::json!({ "name": name, "gid": group_id }),
         )?;
         if let Some(row) = rows.into_iter().next() {
@@ -4993,6 +5014,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: value_as_kind(&row[7]),
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             }))
         } else {
@@ -5033,7 +5055,7 @@ impl<'db> Conn<'db> {
         let rows = self.query_params(
             "MATCH (e:Entity) WHERE e.lookup_key = $key \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.name_embedding, e.summary, e.attributes, e.kind, e.ingested_at \
+             e.name_embedding, e.summary, e.attributes, e.kind, e.ingested_at, e.aliases \
              ORDER BY e.created_at ASC, e.uuid ASC LIMIT 1",
             serde_json::json!({ "key": key }),
         )?;
@@ -5048,6 +5070,7 @@ impl<'db> Conn<'db> {
             attributes: value_as_string(&row[7]),
             kind: value_as_kind(&row[8]),
             ingested_at: value_as_timestamp_str(&row[9]),
+            aliases: value_as_str_list(&row[10]),
             episode_uuids: vec![],
             source_descriptions: vec![],
             ..Default::default()
@@ -5440,12 +5463,71 @@ impl<'db> Conn<'db> {
             .count())
     }
 
+    /// `(name, aliases)` of one entity (issue #959), or `None` when it does not exist; a NULL
+    /// `aliases` column reads as empty. Read fresh by every alias writer so a union is computed
+    /// against the stored set, never a stale in-memory copy.
+    pub fn get_entity_alias_state(
+        &self,
+        uuid: &str,
+    ) -> Result<Option<(String, Vec<String>)>, Error> {
+        let rows = self.query_params(
+            "MATCH (e:Entity {uuid: $uuid}) RETURN e.name, e.aliases",
+            serde_json::json!({ "uuid": uuid }),
+        )?;
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(|r| (value_as_string(&r[0]), value_as_str_list(&r[1]))))
+    }
+
+    /// Replaces `aliases` on one entity with the given final list (issue #959). Logged as the
+    /// final list, never a read-modify-write, so WAL replay in order reproduces the live set.
+    /// Deliberately its own statement: `aliases` is not indexed, but the entity's embedding
+    /// columns are, and lbug rejects a plain `SET` that mixes them.
+    pub fn update_entity_aliases(&self, uuid: &str, aliases: &[String]) -> Result<(), Error> {
+        self.exec_params(
+            "MATCH (e:Entity {uuid: $uuid}) SET e.aliases = $aliases",
+            serde_json::json!({ "uuid": uuid, "aliases": aliases }),
+        )
+    }
+
+    /// Every alias-bearing entity in `group_id` (issue #959), full rows including `aliases`.
+    /// Backs the Phase B alias lookup: lbug has no index over list elements and Cypher `lower()`
+    /// is avoided for Unicode consistency, so matching happens Rust-side over this (small) set.
+    /// Includes `Merged` tombstones — the caller filters them.
+    pub fn entities_with_aliases(&self, group_id: &str) -> Result<Vec<EntityRow>, Error> {
+        let result = self.query_params(
+            "MATCH (e:Entity) WHERE e.group_id = $gid AND e.aliases IS NOT NULL \
+             AND size(e.aliases) > 0 \
+             RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases",
+            serde_json::json!({ "gid": group_id }),
+        )?;
+        let mut rows = Vec::new();
+        for row in result {
+            rows.push(EntityRow {
+                uuid: value_as_string(&row[0]),
+                name: value_as_string(&row[1]),
+                group_id: value_as_string(&row[2]),
+                labels: value_as_str_list(&row[3]),
+                created_at: value_as_timestamp_str(&row[4]),
+                summary: value_as_string(&row[5]),
+                attributes: value_as_string(&row[6]),
+                kind: value_as_kind(&row[7]),
+                ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
+                ..Default::default()
+            });
+        }
+        Ok(rows)
+    }
+
     /// Returns a full EntityRow by UUID.
     pub fn get_entity_by_uuid(&self, uuid: &str) -> Result<Option<EntityRow>, Error> {
         let rows = self.query_params(
             "MATCH (e:Entity {uuid: $uuid}) \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.name_embedding, e.summary, e.attributes, e.kind, e.ingested_at",
+             e.name_embedding, e.summary, e.attributes, e.kind, e.ingested_at, e.aliases",
             serde_json::json!({ "uuid": uuid }),
         )?;
         if let Some(row) = rows.into_iter().next() {
@@ -5460,6 +5542,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[7]),
                 kind: value_as_kind(&row[8]),
                 ingested_at: value_as_timestamp_str(&row[9]),
+                aliases: value_as_str_list(&row[10]),
                 episode_uuids: vec![],
                 source_descriptions: vec![],
                 ..Default::default()
@@ -5490,7 +5573,7 @@ impl<'db> Conn<'db> {
         let result = self.query_params(
             "MATCH (e:Entity) WHERE e.uuid IN $uuids \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.summary, e.attributes, e.kind, e.ingested_at",
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases",
             serde_json::json!({ "uuids": uuids }),
         )?;
         let mut rows = Vec::new();
@@ -5505,6 +5588,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: value_as_kind(&row[7]),
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             });
         }
@@ -5527,7 +5611,7 @@ impl<'db> Conn<'db> {
         let rows = self.query_params(
             "MATCH (e:Entity) WHERE e.name = $name AND e.group_id = $gid \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.summary, e.attributes, e.kind, e.ingested_at \
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases \
              ORDER BY e.created_at ASC, e.uuid ASC",
             serde_json::json!({ "name": name, "gid": group_id }),
         )?;
@@ -5547,6 +5631,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: row_kind,
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             });
         }
@@ -6257,7 +6342,7 @@ impl<'db> Conn<'db> {
         let result = self.query_params(
             "MATCH (e:Entity) WHERE e.group_id = $gid AND size(e.labels) = 1 AND 'Entity' IN e.labels \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.summary, e.attributes, e.kind, e.ingested_at ORDER BY e.uuid SKIP $offset LIMIT $limit",
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases ORDER BY e.uuid SKIP $offset LIMIT $limit",
             serde_json::json!({ "gid": group_id, "offset": offset as i64, "limit": limit as i64 }),
         )?;
         let mut rows = Vec::new();
@@ -6272,6 +6357,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: value_as_kind(&row[7]),
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             });
         }
@@ -6291,7 +6377,7 @@ impl<'db> Conn<'db> {
         let result = self.query_params(
             "MATCH (e:Entity) WHERE e.group_id = $gid AND size(e.labels) >= 2 AND 'Entity' IN e.labels \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
-             e.summary, e.attributes, e.kind, e.ingested_at ORDER BY e.uuid SKIP $offset LIMIT $limit",
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases ORDER BY e.uuid SKIP $offset LIMIT $limit",
             serde_json::json!({ "gid": group_id, "offset": offset as i64, "limit": limit as i64 }),
         )?;
         let mut rows = Vec::new();
@@ -6306,6 +6392,7 @@ impl<'db> Conn<'db> {
                 attributes: value_as_string(&row[6]),
                 kind: value_as_kind(&row[7]),
                 ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
                 ..Default::default()
             });
         }
@@ -6320,7 +6407,7 @@ impl<'db> Conn<'db> {
 
     /// Page of Entity rows for dump.
     /// Columns: [uuid, name, group_id, labels, created_at, name_embedding, summary, attributes,
-    /// summary_embedding] — `summary_embedding` (issue #470) is appended last so the two existing
+    /// summary_embedding, kind, ingested_at, aliases] — `summary_embedding` (issue #470) is appended last so the two existing
     /// callers (`dump.rs`, `backfill_summary_embeddings.rs`) that index by position into the first
     /// 8 columns are unaffected.
     pub(crate) fn dump_entities_page(
@@ -6333,7 +6420,7 @@ impl<'db> Conn<'db> {
             self.query_params(
                 "MATCH (n:Entity) WHERE n.group_id = $gid \
                  RETURN n.uuid, n.name, n.group_id, n.labels, n.created_at, \
-                 n.name_embedding, n.summary, n.attributes, n.summary_embedding, n.kind, n.ingested_at \
+                 n.name_embedding, n.summary, n.attributes, n.summary_embedding, n.kind, n.ingested_at, n.aliases \
                  ORDER BY n.uuid SKIP $offset LIMIT $limit",
                 serde_json::json!({ "gid": gid, "offset": offset as i64, "limit": limit as i64 }),
             )
@@ -6341,7 +6428,7 @@ impl<'db> Conn<'db> {
             self.query_params(
                 "MATCH (n:Entity) \
                  RETURN n.uuid, n.name, n.group_id, n.labels, n.created_at, \
-                 n.name_embedding, n.summary, n.attributes, n.summary_embedding, n.kind, n.ingested_at \
+                 n.name_embedding, n.summary, n.attributes, n.summary_embedding, n.kind, n.ingested_at, n.aliases \
                  ORDER BY n.uuid SKIP $offset LIMIT $limit",
                 serde_json::json!({ "offset": offset as i64, "limit": limit as i64 }),
             )

@@ -7,6 +7,13 @@
       "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
       "type": "boolean"
     },
+    "aliases": {
+      "description": "Optional alternative names for the entity (for example a person page's `aliases:`). Later extractions of an alias resolve to this entity within the same group and kind; an alias held by several entities merges nothing. Added to the entity's existing aliases — never replaces them; blank entries and the entity's own name are ignored.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "attributes": {
       "description": "Arbitrary JSON object, stored JSON-serialized. Fully replaces the prior value on update.",
       "type": "object"

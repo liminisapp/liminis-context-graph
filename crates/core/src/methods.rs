@@ -431,6 +431,7 @@ pub const METHODS: &[MethodSpec] = &[
     MethodSpec {
         name: "knowledge_assert_entity",
         params: &[
+            "aliases",
             "attributes",
             "entity_uuid",
             "group_id",
