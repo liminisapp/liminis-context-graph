@@ -1132,8 +1132,8 @@ pub fn registry() -> Vec<ToolSpec> {
                            `partial: true` and the `phase` reached; the units extracted so far \
                            are left pending (never believed, not reused by a retry), nothing is \
                            retired, the previous revision (if any) stays believed, and a retry \
-                           starts again from the last committed revision. A deadline that passes once the \
-                           revision commit has started does not stop it, and the result carries \
+                           starts again from the last committed revision. A deadline that passes \
+                           once the revision commit has started does not stop it, and the result carries \
                            `deadline_exceeded: true`. A request line over `LCG_REQUEST_MAX_BYTES` \
                            (default 16 MiB) is refused by the transport with error `-32005` \
                            before it is parsed. \
