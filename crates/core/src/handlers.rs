@@ -184,7 +184,11 @@ async fn dispatch_inner(
                         false,
                     ),
                     // The request's `deadline_ms` passed before commit (issue #914, ADR-0914).
-                    Error::DeadlineExceeded { phase, document } => {
+                    Error::DeadlineExceeded {
+                        phase,
+                        document,
+                        units,
+                    } => {
                         let mut data = json!({
                             "reason": "deadline_exceeded",
                             "phase": phase,
@@ -192,6 +196,11 @@ async fn dispatch_inner(
                         });
                         if *document {
                             data["partial"] = json!(true);
+                            // Issue #998: lets a client see whether a retry makes progress.
+                            if let Some((done, remaining)) = units {
+                                data["units_done"] = json!(done);
+                                data["units_remaining"] = json!(remaining);
+                            }
                         }
                         (
                             IpcResponse::err_with_data(req.id, -32006, e.to_string(), data),
@@ -1832,10 +1841,12 @@ async fn handle_knowledge_process_document(
         .as_str()
         .unwrap_or(DEFAULT_GROUP_ID)
         .to_string();
-    let reference_time = optional_rfc3339_param(p, "reference_time")?
-        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    let explicit_reference_time = optional_rfc3339_param(p, "reference_time")?;
+    let reference_time_explicit = explicit_reference_time.is_some();
+    let reference_time = explicit_reference_time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
     let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
     let phase = crate::deadline::PhaseCell::new("chunked");
+    let unit_counts = crate::deadline::UnitCountsCell::new();
     let request = crate::document::DocumentRequest {
         doc_id,
         group_id,
@@ -1847,10 +1858,21 @@ async fn handle_knowledge_process_document(
         reference_time,
         attributes: attributes_param_to_string(&p["attributes"]),
         phase: Some(phase.clone()),
+        reference_time_explicit,
+        unit_counts: Some(unit_counts.clone()),
     };
     let result = crate::document::process_document(state, request, progress_tx, deadline.token())
         .await
-        .map_err(|e| deadline.classify(e, phase.get(), true))?;
+        .map_err(|e| match deadline.classify(e, phase.get(), true) {
+            Error::DeadlineExceeded {
+                phase, document, ..
+            } => Error::DeadlineExceeded {
+                phase,
+                document,
+                units: unit_counts.get(),
+            },
+            other => other,
+        })?;
     // The revision's commit step is never interrupted: a deadline that passed after it began
     // leaves a completed write, which the response says (issue #914).
     let mut result = result;

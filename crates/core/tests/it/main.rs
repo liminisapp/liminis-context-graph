@@ -39,6 +39,7 @@ mod default_group_warning;
 mod degraded_startup;
 mod document_counters;
 mod document_mode;
+mod document_resume;
 mod document_supersession;
 mod edge_direction;
 mod edge_direction_repair;

@@ -418,6 +418,20 @@ impl Extractor for LlmRouter {
     fn is_test_provider(&self) -> bool {
         self.primary.is_test_provider()
     }
+
+    /// `primary|fallback` as configured (issue #998). The runtime latch (`primary_failed`) is not
+    /// part of it: a retry under the same configuration has the same chance of being served by
+    /// the fallback, so a unit the fallback extracted is adoptable (ADR-0998 records the caveat).
+    /// `None` when the primary has no identity of its own, so nothing is adopted.
+    fn extraction_identity(&self) -> Option<String> {
+        let primary = self.primary.extraction_identity()?;
+        let fallback = self
+            .fallback
+            .as_ref()
+            .and_then(|f| f.extraction_identity())
+            .unwrap_or_default();
+        Some(format!("router:{primary}|{fallback}"))
+    }
 }
 
 #[cfg(test)]

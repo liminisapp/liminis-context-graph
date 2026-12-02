@@ -43,6 +43,36 @@ impl PhaseCell {
     }
 }
 
+/// Progress of a `knowledge_process_document` call, shared like [`PhaseCell`] so a
+/// `deadline_exceeded` error can report it (issue #998, ADR-0998): `done` is the units now in the
+/// graph on behalf of this call (adopted plus extracted — all pending, and adoptable by a retry);
+/// `remaining` is the units still to extract. Unset until the ingest has planned its units.
+#[derive(Debug, Clone, Default)]
+pub struct UnitCountsCell(Arc<Mutex<Option<(usize, usize)>>>);
+
+impl UnitCountsCell {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records the plan: `done` units already adopted, `remaining` still to extract.
+    pub fn set(&self, done: usize, remaining: usize) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((done, remaining));
+    }
+
+    /// One more unit extracted: `done + 1`, `remaining - 1`.
+    pub fn unit_extracted(&self) {
+        if let Some((done, remaining)) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            *done += 1;
+            *remaining = remaining.saturating_sub(1);
+        }
+    }
+
+    pub fn get(&self) -> Option<(usize, usize)> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Parses the optional `deadline_ms` param: absent/null is `None`; anything but a positive
 /// integer is a validation error (FR-001), raised before any work or registration.
 pub fn parse_deadline_ms(params: &serde_json::Value) -> Result<Option<u64>, Error> {
@@ -121,7 +151,11 @@ impl RequestDeadline {
             Error::Cancelled
                 if self.fired.load(Ordering::SeqCst) && !self.parent.is_cancelled() =>
             {
-                Error::DeadlineExceeded { phase, document }
+                Error::DeadlineExceeded {
+                    phase,
+                    document,
+                    units: None,
+                }
             }
             other => other,
         }
@@ -200,7 +234,9 @@ mod tests {
         );
         assert!(d.exceeded());
         match d.classify(Error::Cancelled, "awaiting_write_lock", false) {
-            Error::DeadlineExceeded { phase, document } => {
+            Error::DeadlineExceeded {
+                phase, document, ..
+            } => {
                 assert_eq!(phase, "awaiting_write_lock");
                 assert!(!document);
             }
@@ -245,6 +281,21 @@ mod tests {
         drop(d);
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!token.is_cancelled(), "a dropped deadline must not fire");
+    }
+
+    #[test]
+    fn unit_counts_cell_tracks_the_plan_and_each_extraction() {
+        let c = UnitCountsCell::new();
+        assert_eq!(c.get(), None);
+        c.unit_extracted(); // before the plan: nothing to move
+        assert_eq!(c.get(), None);
+        c.set(3, 2);
+        let c2 = c.clone();
+        c2.unit_extracted();
+        assert_eq!(c.get(), Some((4, 1)));
+        c2.unit_extracted();
+        c2.unit_extracted(); // never underflows
+        assert_eq!(c.get(), Some((6, 0)));
     }
 
     #[test]

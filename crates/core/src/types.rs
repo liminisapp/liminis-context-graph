@@ -235,6 +235,14 @@ pub struct EpisodicRow {
     /// `name` where it is set. `None` on a legacy row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunk_id: Option<String>,
+    /// Document-mode extraction fingerprint (issue #998, ADR-0998): a hash of every input besides
+    /// the unit text that shaped this unit's extraction (rendered context, ontology, extraction
+    /// and embedding identity, release, attributes, explicit reference time). A resubmission
+    /// adopts a pending unit only when its freshly computed fingerprint equals this one. `None`
+    /// on every non-document episode and on a pending row written before #998, which is never
+    /// adopted. Nullable, no backfill (the ADR-0959 pattern).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_fingerprint: Option<String>,
 }
 
 /// `Episodic.write_path` value stamped by `knowledge_process_chunk` (issue #292, ADR-0292).

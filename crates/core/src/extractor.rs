@@ -136,6 +136,15 @@ pub trait Extractor: Send + Sync {
     fn is_test_provider(&self) -> bool {
         false
     }
+
+    /// Identity of the model(s) behind [`Extractor::extract`], folded into the document-mode
+    /// extraction fingerprint (issue #998, ADR-0998): a pending unit is adopted by a resubmission
+    /// only when the same identity extracted it. `None` — the default — means "unknown", so no
+    /// unit this extractor produced is ever adopted; that is the safe answer for a test double or
+    /// a provider that cannot name its model.
+    fn extraction_identity(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Builds the `extract_edges` tool schema for the Anthropic tool-use call.
@@ -1233,6 +1242,10 @@ impl AnthropicExtractor {
 }
 
 impl Extractor for AnthropicExtractor {
+    fn extraction_identity(&self) -> Option<String> {
+        Some(format!("anthropic:{}", self.model))
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,
@@ -2503,6 +2516,10 @@ impl OaiExtractor {
 }
 
 impl Extractor for OaiExtractor {
+    fn extraction_identity(&self) -> Option<String> {
+        Some(format!("oai:{}", self.model))
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,
