@@ -47,6 +47,12 @@ This ADR settles two of them.
 - **Error shape.** Code `-32006`, `error.data = {"reason": "deadline_exceeded", "phase": …,
   "committed": false}`. `process_document` adds `"partial": true` (units already committed stay,
   nothing is retired, [ADR-0785](0785-document-mode-revisions-and-commit-boundary.md)).
+  *Clarification (#996, #997):* "committed" in that parenthetical was loose wording. In document
+  mode the units written before the deadline are **pending** rows: their revision never commits,
+  belief never sees them and a retry does not reuse them (ADR-0785, "Abandoned attempts are not
+  cleaned up"). The previous revision, if any, stays believed, and a retry starts again from the
+  last committed revision. The decision itself is unchanged; the error message and tool
+  descriptions now say this.
 - **Phase vocabulary.** Chunk: `embed`, `extract` (everything through resolution and dedup, up to the
   lock wait), `awaiting_write_lock` (the lock wait, still before commit) and, for a joined request,
   `awaiting_inflight`. Progress frames are unchanged: `awaiting_write_lock` and `awaiting_inflight`

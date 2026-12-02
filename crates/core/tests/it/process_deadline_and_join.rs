@@ -539,7 +539,8 @@ async fn shutdown_with_deadline_is_counted_as_shutdown() {
 const TWO_SECTION_DOC: &str = "# Alpha\n\nAlpha section body text about Ada Lovelace.\n\n# Beta\n\nBeta section body text about Grace Hopper.\n";
 
 /// A document whose deadline passes before the revision commits returns `deadline_exceeded` with
-/// `partial`, retires nothing and commits no revision; units already extracted stay.
+/// `partial`, retires nothing and commits no revision; units already extracted are left pending
+/// (never believed, not reused by a retry).
 #[tokio::test]
 async fn document_deadline_is_partial_and_commits_no_revision() {
     // Call 0 (first unit) is quick; every later call is slow.
@@ -561,13 +562,20 @@ async fn document_deadline_is_partial_and_commits_no_revision() {
     assert_eq!(v["error"]["data"]["reason"], "deadline_exceeded", "{v}");
     assert_eq!(v["error"]["data"]["partial"], true, "{v}");
     assert_eq!(v["error"]["data"]["phase"], "extracting", "{v}");
-    assert!(v["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("did not complete"));
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("did not complete"), "{message}");
+    assert!(message.contains("pending"), "{message}");
+    assert!(message.contains("not reused"), "{message}");
+    assert!(!message.contains("stay in place"), "{message}");
+    assert!(!message.contains("already committed"), "{message}");
     assert_eq!(fx.state.cancelled_chunks.load(Ordering::Relaxed), 0);
-    // The first unit committed and stays; the second was abandoned.
-    assert_eq!(episode_count(&fx.state), 1, "committed unit stays in place");
+    // The first unit was written but stays pending (its revision never commits); the second was
+    // abandoned.
+    assert_eq!(
+        episode_count(&fx.state),
+        1,
+        "the extracted unit is left pending"
+    );
     assert_eq!(fx.calls.load(Ordering::SeqCst), 2);
     let db = fx.state.db.load_full().unwrap();
     let conn = db.connect().unwrap();

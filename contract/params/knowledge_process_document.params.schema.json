@@ -24,7 +24,7 @@
       "type": "string"
     },
     "deadline_ms": {
-      "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true); units already committed stay and nothing is retired. A commit that has started finishes and the result carries deadline_exceeded: true.",
+      "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true); the units extracted so far are left pending (never believed, not reused by a retry), nothing is retired, and a retry starts again from the last committed revision. A commit that has started finishes and the result carries deadline_exceeded: true.",
       "minimum": 1,
       "type": "integer"
     },
