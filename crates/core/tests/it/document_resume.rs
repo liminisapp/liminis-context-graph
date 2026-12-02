@@ -924,7 +924,14 @@ async fn chunked_frame_reports_adopted_and_to_extract() {
 
 /// AC2 and SC-008, with real deadlines: every attempt reports `units_done` and `units_remaining`
 /// in its `-32006` data, `units_done` strictly grows from attempt to attempt, the document finally
-/// commits, and across all attempts each unit was extracted exactly once.
+/// commits, and no unit an earlier attempt wrote is extracted again.
+///
+/// A real deadline usually fires while an extractor call is in flight. That call is not
+/// interrupted (ADR-0914, "known late notice"): it returns, and the next cancellation point drops
+/// the unit before its episode is written, so the next attempt extracts it again. Each timed-out
+/// attempt can therefore waste at most one extraction, and the bound below allows exactly that.
+/// The exact "each unit extracted once" guarantee is pinned by the deterministic `abort_at` tests,
+/// where the cut point is controlled.
 #[tokio::test]
 async fn retries_under_a_real_deadline_converge_with_growing_units_done() {
     let sections: String = (1..=8)
@@ -937,6 +944,7 @@ async fn retries_under_a_real_deadline_converge_with_growing_units_done() {
     let mut last_done: Option<u64> = None;
     let mut total: Option<u64> = None;
     let mut committed = None;
+    let mut partial_attempts = 0usize;
     for attempt in 0..10 {
         let mut params = doc_params(DOC, &doc);
         params["deadline_ms"] = json!(500);
@@ -963,16 +971,24 @@ async fn retries_under_a_real_deadline_converge_with_growing_units_done() {
             );
         }
         last_done = Some(done);
+        partial_attempts += 1;
     }
     let result = committed.expect("the document must commit within the retries");
     assert_eq!(result["status"], "committed");
     assert!(last_done.is_some(), "the first attempt was partial");
     let total = total.expect("a partial attempt") as usize;
-    assert_eq!(
-        f.ex.completed_count(),
-        total,
-        "across every attempt each unit was extracted exactly once"
+    // At most one wasted (in-flight, dropped) extraction per timed-out attempt. Re-extracting
+    // units an earlier attempt had written would exceed this bound by far.
+    let completed = f.ex.completed();
+    assert!(
+        completed.len() <= total + partial_attempts,
+        "{} extractions for {total} units over {partial_attempts} partial attempts: a retry \
+         re-extracted units an earlier attempt wrote",
+        completed.len()
     );
+    // Every unit was extracted at least once.
+    let distinct: std::collections::HashSet<&String> = completed.iter().collect();
+    assert_eq!(distinct.len(), total, "every unit extracted at least once");
     let (pending, committed_rows) = pending_and_committed(&f.db);
     assert!(pending.is_empty());
     assert_eq!(committed_rows.len(), total);
