@@ -9,6 +9,32 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-02
+
+**A minor release: document ingest resumes after a deadline (#996).** A `knowledge_process_document` call that runs out of `deadline_ms` used to leave its work behind as pending rows that no retry ever used, so a document too big for one deadline never committed. A retry now adopts those units and only extracts the rest, and the commit cleans up what it didn't adopt. It is a minor release because of a storage migration (one nullable column). `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no MCP tool is added or removed. Full release notes: [`docs/releases/0.23.0.md`](docs/releases/0.23.0.md).
+
+### Upgrading
+
+- **A storage migration runs on first start.** It adds a nullable `Episodic.extraction_fingerprint` column, with no backfill and nothing to do. A 0.22.x database opens as it is, and a 0.22.x WAL replays unchanged.
+- **Pending rows left by 0.22.x are cleaned up, not reused.** They have no fingerprint, so the next commit of that document extracts its units again and deletes the old pending rows.
+- **Clients can now retry a `partial: true` deadline.** Check for the `document_resume_partial` feature string, then keep retrying while `units_done` in the `-32006` data grows, and stop when it doesn't.
+
+### Added
+
+- **`knowledge_process_document` resumes after a deadline (#996).** A retry adopts the units an abandoned attempt already extracted, and reclaims the rest at commit.
+  - A unit is adopted, with no extractor call, only when its text, rendered context, the ontology in force, the extraction model, the embedding identity, the `attributes`, a client-supplied `reference_time` and the service release all match; otherwise it is extracted again. A pending row written by an earlier release is never adopted.
+  - The commit step hard-deletes the pending rows of earlier attempts it did not adopt, with the edges and entities only they supported, so `knowledge_status` counts match a clean single-attempt ingest. Reclaim and adoption are WAL-replayable ([ADR-0998](docs/adr/0998-resume-partial-document-ingest.md)).
+  - The success result gains `units_adopted` and `units_reclaimed` (`0` on `unchanged`). The `-32006` `error.data` of a document ingest gains `units_done` and `units_remaining`, so a client can retry while `units_done` grows and stop when it does not. The `chunked` progress frame's `units_to_extract` now excludes adopted units and gains `units_adopted`.
+  - Raw-socket clients: additive only. New feature string `document_resume_partial` in `knowledge_capabilities`. New nullable `Episodic.extraction_fingerprint` column, added on open with no backfill (the ADR-0959 pattern); a rebuild from an older WAL leaves it NULL.
+
+### Fixed
+
+- **Deadline error wording for `knowledge_process_document` (#996, #997).** The `-32006` error and the `deadline_ms` descriptions no longer say the units written before the deadline were committed. They are left pending, never believed, and in 0.23.0 a retry of the same document adopts them (see Added).
+
+### Response schemas
+
+- `contract/knowledge_process_document.schema.json` gains `units_adopted` and `units_reclaimed`; `contract/progress/knowledge_process_document.progress.schema.json`'s `chunked` frame gains `units_adopted` (#998).
+
 ## [0.22.1] - 2026-12-01
 
 **A patch release for Claude 5-family models.** It stops consolidation, the dedup judge and classification from running out of output tokens on models that think by default, such as Haiku 5.5 (#991). No storage migration, `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no MCP tool or feature string is added. Full release notes: [`docs/releases/0.22.1.md`](docs/releases/0.22.1.md).
