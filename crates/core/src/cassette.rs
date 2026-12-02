@@ -453,6 +453,10 @@ impl Extractor for RecordingExtractor {
     fn is_test_provider(&self) -> bool {
         self.inner.is_test_provider()
     }
+
+    fn extraction_identity(&self) -> Option<String> {
+        self.inner.extraction_identity()
+    }
 }
 
 // ── ReplayingExtractor ───────────────────────────────────────────────────────
@@ -494,6 +498,11 @@ impl ReplayingExtractor {
 }
 
 impl Extractor for ReplayingExtractor {
+    /// A recorded response is a pure function of its request key (issue #998).
+    fn extraction_identity(&self) -> Option<String> {
+        Some("cassette-replay".to_string())
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,

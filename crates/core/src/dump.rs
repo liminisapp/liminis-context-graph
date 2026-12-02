@@ -58,7 +58,8 @@ const EPISODIC_CYPHER: &str = "\
     n.revision_committed_at = CASE WHEN $revision_committed_at IS NULL THEN NULL \
     ELSE timestamp($revision_committed_at) END, \
     n.byte_start = $byte_start, n.byte_end = $byte_end, n.heading_path = $heading_path, \
-    n.chunk_hash = $chunk_hash, n.source_file = $source_file, n.chunk_id = $chunk_id";
+    n.chunk_hash = $chunk_hash, n.source_file = $source_file, n.chunk_id = $chunk_id, \
+    n.extraction_fingerprint = $extraction_fingerprint";
 
 const DOC_REVISION_CYPHER: &str = "\
     MERGE (n:DocRevision {uuid: $uuid}) \
@@ -357,6 +358,8 @@ fn dump_episodic_nodes(
                     // turn it into an empty-string identity.
                     let source_file = null_or_str(&row[25]);
                     let chunk_id = null_or_str(&row[26]);
+                    // Extraction fingerprint (issue #998), appended last; NULL round-trips as NULL.
+                    let extraction_fingerprint = null_or_str(&row[27]);
                     let params = serde_json::json!({
                         "uuid": uuid,
                         "name": name,
@@ -385,6 +388,7 @@ fn dump_episodic_nodes(
                         "chunk_hash": chunk_hash,
                         "source_file": source_file,
                         "chunk_id": chunk_id,
+                        "extraction_fingerprint": extraction_fingerprint,
                     });
                     w.log_mutation(EPISODIC_CYPHER, params, "")?;
                 }

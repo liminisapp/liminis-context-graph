@@ -245,8 +245,11 @@ pub struct DocumentChunkedFrame {
     pub phase: String,
     /// Chunks in the new revision.
     pub chunk_count: u64,
-    /// Units (episodes) the ingest will extract: those of every chunk not `unchanged`.
+    /// Units (episodes) the ingest will actually extract: those of every chunk not `unchanged`,
+    /// less the ones adopted from an earlier attempt (issue #998).
     pub units_to_extract: u64,
+    /// Units taken over from an earlier abandoned attempt's pending episodes: no extractor call.
+    pub units_adopted: u64,
 }
 
 /// Sent after each extracted unit. A chunk is cut into one or more units; `extracted` counts

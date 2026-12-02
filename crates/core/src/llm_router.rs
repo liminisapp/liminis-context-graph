@@ -418,6 +418,20 @@ impl Extractor for LlmRouter {
     fn is_test_provider(&self) -> bool {
         self.primary.is_test_provider()
     }
+
+    /// `primary|fallback` as configured (issue #998). The runtime latch (`primary_failed`) is not
+    /// part of it: a retry under the same configuration has the same chance of being served by
+    /// the fallback, so a unit the fallback extracted is adoptable (ADR-0998 records the caveat).
+    /// `None` when the primary has no identity of its own, so nothing is adopted.
+    fn extraction_identity(&self) -> Option<String> {
+        let primary = self.primary.extraction_identity()?;
+        let fallback = self
+            .fallback
+            .as_ref()
+            .and_then(|f| f.extraction_identity())
+            .unwrap_or_default();
+        Some(format!("router:{primary}|{fallback}"))
+    }
 }
 
 #[cfg(test)]
@@ -815,5 +829,50 @@ mod tests {
         assert!(router.primary_failed.load(Ordering::SeqCst));
         assert_eq!(primary.calls.load(Ordering::SeqCst), 1);
         let _ = fallback;
+    }
+
+    /// Issue #998: the router's identity is its configured `primary|fallback`, and is `None` — so
+    /// nothing is adopted — when the primary cannot name its model.
+    #[test]
+    fn extraction_identity_is_the_configured_primary_and_fallback() {
+        let sink: Arc<dyn TelemetrySink> = Arc::new(CaptureSink::new());
+        let anthropic = |m: &str| -> Arc<dyn Extractor> {
+            Arc::new(AnthropicExtractor::with_model(
+                m.to_string(),
+                String::new(),
+                Arc::clone(&sink),
+            ))
+        };
+        let both = LlmRouter::new(
+            anthropic("m1"),
+            "m1".to_string(),
+            Some(anthropic("m2")),
+            "m2".to_string(),
+            Arc::clone(&sink),
+        );
+        assert_eq!(
+            both.extraction_identity().as_deref(),
+            Some("router:anthropic:m1|anthropic:m2")
+        );
+        let alone = LlmRouter::new(
+            anthropic("m1"),
+            "m1".to_string(),
+            None,
+            String::new(),
+            Arc::clone(&sink),
+        );
+        assert_eq!(
+            alone.extraction_identity().as_deref(),
+            Some("router:anthropic:m1|")
+        );
+        assert_ne!(both.extraction_identity(), alone.extraction_identity());
+        let nameless = LlmRouter::new(
+            Arc::new(FailingExtractor::new("x")),
+            "p".to_string(),
+            None,
+            String::new(),
+            sink,
+        );
+        assert_eq!(nameless.extraction_identity(), None);
     }
 }

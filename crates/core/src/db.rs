@@ -977,7 +977,8 @@ impl<'db> Conn<'db> {
              write_path: $write_path, revision_id: $revision_id, \
              revision_committed_at: $revision_committed_at, byte_start: $byte_start, \
              byte_end: $byte_end, heading_path: $heading_path, chunk_hash: $chunk_hash, \
-             source_file: $source_file, chunk_id: $chunk_id})",
+             source_file: $source_file, chunk_id: $chunk_id, \
+             extraction_fingerprint: $extraction_fingerprint})",
             serde_json::json!({
                 "uuid": row.uuid,
                 "name": row.name,
@@ -1006,6 +1007,7 @@ impl<'db> Conn<'db> {
                 "chunk_hash": row.chunk_hash,
                 "source_file": row.source_file,
                 "chunk_id": row.chunk_id,
+                "extraction_fingerprint": row.extraction_fingerprint,
             }),
         )
     }
@@ -1542,7 +1544,7 @@ impl<'db> Conn<'db> {
              ep.ingested_at, ep.superseded_at, ep.superseded_by, ep.superseded_by_kind, \
              ep.supersession_reason, ep.doc_id, ep.origin, ep.revision_id, \
              ep.revision_committed_at, ep.byte_start, ep.byte_end, ep.heading_path, ep.chunk_hash, \
-             ep.source_file, ep.chunk_id \
+             ep.source_file, ep.chunk_id, ep.extraction_fingerprint \
              ORDER BY ep.created_at DESC, ep.uuid DESC LIMIT $limit"
         );
         let result = self.query_params(&cypher, params)?;
@@ -1582,6 +1584,8 @@ impl<'db> Conn<'db> {
                     // Source identity (issue #853): absent on a legacy row.
                     source_file: value_as_optional_string(&row[23]),
                     chunk_id: value_as_optional_string(&row[24]),
+                    extraction_fingerprint: value_as_optional_string(&row[25])
+                        .filter(|f| !f.is_empty()),
                     ..Default::default()
                 },
                 created_us,
@@ -1764,35 +1768,7 @@ impl<'db> Conn<'db> {
                 if uuids.is_empty() {
                     continue;
                 }
-                let candidates = self.entities_mentioned_by_episodes(gid, &uuids)?;
-                let edge_candidates = if prune_orphans {
-                    self.edges_citing_episodes(gid, &uuids)?
-                } else {
-                    Vec::new()
-                };
-                self.exec_params(
-                    "MATCH (ep:Episodic) WHERE ep.uuid IN $uuids DETACH DELETE ep",
-                    serde_json::json!({ "uuids": uuids }),
-                )?;
-                self.drain_mutations_into(&mut out.grouped, gid);
-
-                let still_mentioned = self.entities_with_any_mention(&candidates)?;
-                let unmentioned: Vec<String> = candidates
-                    .into_iter()
-                    .filter(|u| !still_mentioned.contains(u))
-                    .collect();
-                let (orphans, orphan_edges) = self.split_supported(gid, unmentioned)?;
-                if prune_orphans {
-                    self.prune_after_delete(
-                        gid,
-                        &orphans,
-                        &orphan_edges,
-                        &edge_candidates,
-                        &mut out,
-                    )?;
-                }
-                out.uuids.extend(uuids);
-                out.orphaned_entity_uuids.extend(orphans);
+                self.delete_episodes_in_group(gid, uuids, prune_orphans, false, &mut out)?;
             }
             Ok(())
         })();
@@ -1803,6 +1779,89 @@ impl<'db> Conn<'db> {
                 let _ = self.exec_transaction_control("ROLLBACK");
                 return Err(e);
             }
+        }
+        Ok(out)
+    }
+
+    /// The transaction-less per-group body of [`Self::delete_episodes_per_group`] (issue #998
+    /// extracted it so a document commit can reclaim abandoned episodes inside its own
+    /// transaction). The caller owns the `BEGIN`/`COMMIT`.
+    ///
+    /// **Drains this connection's whole mutation buffer** into `out.grouped[gid]` right after the
+    /// delete, so statements the caller recorded earlier on the same connection land in `gid`'s
+    /// bucket first, in order. `strip_surviving_edges` additionally rewrites the `episodes` of
+    /// every edge that cited a deleted episode but is kept (it still cites a surviving one) so it
+    /// no longer names an episode that no longer exists.
+    fn delete_episodes_in_group(
+        &self,
+        gid: &str,
+        uuids: Vec<String>,
+        prune_orphans: bool,
+        strip_surviving_edges: bool,
+        out: &mut DeleteOutcome,
+    ) -> Result<(), Error> {
+        let candidates = self.entities_mentioned_by_episodes(gid, &uuids)?;
+        let edge_candidates = if prune_orphans || strip_surviving_edges {
+            self.edges_citing_episodes(gid, &uuids)?
+        } else {
+            Vec::new()
+        };
+        self.exec_params(
+            "MATCH (ep:Episodic) WHERE ep.uuid IN $uuids DETACH DELETE ep",
+            serde_json::json!({ "uuids": uuids }),
+        )?;
+        self.drain_mutations_into(&mut out.grouped, gid);
+
+        let still_mentioned = self.entities_with_any_mention(&candidates)?;
+        let unmentioned: Vec<String> = candidates
+            .into_iter()
+            .filter(|u| !still_mentioned.contains(u))
+            .collect();
+        let (orphans, orphan_edges) = self.split_supported(gid, unmentioned)?;
+        if prune_orphans {
+            self.prune_after_delete(gid, &orphans, &orphan_edges, &edge_candidates, out)?;
+        }
+        if strip_surviving_edges {
+            let doomed: std::collections::HashSet<&String> = uuids.iter().collect();
+            let cited: Vec<String> = edge_candidates
+                .iter()
+                .flat_map(|(_, eps)| eps.iter().cloned())
+                .collect();
+            let surviving = self.existing_episode_uuids(&cited)?;
+            for (edge, eps) in &edge_candidates {
+                if !eps.iter().any(|e| surviving.contains(e)) {
+                    continue; // deleted by the prune above
+                }
+                let kept: Vec<String> = eps
+                    .iter()
+                    .filter(|e| !doomed.contains(e))
+                    .cloned()
+                    .collect();
+                // Fixed value keyed by uuid, so a replayed statement is idempotent.
+                self.exec_params(
+                    "MATCH (rn:RelatesToNode_) WHERE rn.uuid = $uuid SET rn.episodes = $episodes",
+                    serde_json::json!({ "uuid": edge, "episodes": kept }),
+                )?;
+            }
+            self.drain_mutations_into(&mut out.grouped, gid);
+        }
+        out.uuids.extend(uuids);
+        out.orphaned_entity_uuids.extend(orphans);
+        Ok(())
+    }
+
+    /// Reclaims abandoned pending document episodes (issue #998, ADR-0998): hard-deletes `uuids`
+    /// of `group_id`, prunes the entities and edges only they supported (the ADR-0859 rule), and
+    /// strips the deleted uuids from the `episodes` of any surviving edge. Runs inside the
+    /// caller's transaction; see [`Self::delete_episodes_in_group`] for the buffer-drain contract.
+    pub fn reclaim_abandoned_episodes(
+        &self,
+        group_id: &str,
+        uuids: &[String],
+    ) -> Result<DeleteOutcome, Error> {
+        let mut out = DeleteOutcome::default();
+        if !uuids.is_empty() {
+            self.delete_episodes_in_group(group_id, uuids.to_vec(), true, true, &mut out)?;
         }
         Ok(out)
     }
@@ -2484,6 +2543,77 @@ impl<'db> Conn<'db> {
                 content: value_as_string(&r[8]),
             })
             .collect())
+    }
+
+    /// The pending (uncommitted) document unit episodes of `(group_id, doc_id)` left by earlier
+    /// attempts (issue #998): written by the document path, stamped with a revision, never
+    /// committed, not superseded. The adoption pool and the reclaim set.
+    pub fn document_pending_episodes(
+        &self,
+        group_id: &str,
+        doc_id: &str,
+    ) -> Result<Vec<crate::document::adopt::PendingEpisode>, Error> {
+        let rows = self.query_params(
+            "MATCH (ep:Episodic) WHERE ep.group_id = $gid AND ep.doc_id = $doc_id \
+             AND ep.write_path = $write_path AND ep.revision_id IS NOT NULL \
+             AND ep.revision_committed_at IS NULL AND ep.superseded_at IS NULL \
+             RETURN ep.uuid, ep.content, ep.chunk_hash, ep.extraction_fingerprint, ep.ingested_at",
+            serde_json::json!({
+                "gid": group_id,
+                "doc_id": doc_id,
+                "write_path": crate::types::WRITE_PATH_DOCUMENT,
+            }),
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|r| crate::document::adopt::PendingEpisode {
+                uuid: value_as_string(&r[0]),
+                content: value_as_string(&r[1]),
+                chunk_hash: value_as_optional_string(&r[2]).unwrap_or_default(),
+                fingerprint: value_as_optional_string(&r[3]).filter(|f| !f.is_empty()),
+                ingested_at_us: match &r[4] {
+                    lbug::Value::Null(_) => 0,
+                    other => value_as_timestamp_micros(other),
+                },
+            })
+            .collect())
+    }
+
+    /// Re-stamps one pending episode an ingest **adopted** from an earlier abandoned attempt
+    /// (issue #998): everything a freshly extracted unit of the committing revision would carry
+    /// that differs from the earlier attempt — the revision, its span and heading path in this
+    /// revision, and the name-derived columns (an `added` chunk is minted a new name every
+    /// attempt). The text, graph rows, fingerprint and `ingested_at` stay. Fixed values keyed by
+    /// uuid, so a replayed statement is idempotent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restamp_adopted_episode(
+        &self,
+        uuid: &str,
+        revision_id: &str,
+        name: &str,
+        byte_start: i64,
+        byte_end: i64,
+        heading_path: &[String],
+        source_description: &str,
+        source_file: &str,
+    ) -> Result<(), Error> {
+        self.exec_params(
+            "MATCH (ep:Episodic) WHERE ep.uuid = $uuid AND ep.superseded_at IS NULL \
+             SET ep.revision_id = $revision_id, ep.name = $name, ep.chunk_id = $name, \
+             ep.byte_start = $byte_start, ep.byte_end = $byte_end, \
+             ep.heading_path = $heading_path, ep.source_description = $source_description, \
+             ep.source_file = $source_file",
+            serde_json::json!({
+                "uuid": uuid,
+                "revision_id": revision_id,
+                "name": name,
+                "byte_start": byte_start,
+                "byte_end": byte_end,
+                "heading_path": heading_path,
+                "source_description": source_description,
+                "source_file": source_file,
+            }),
+        )
     }
 
     /// Re-stamps one live episode of an **unchanged** chunk with the committing revision's id,
@@ -6483,7 +6613,7 @@ impl<'db> Conn<'db> {
     ///            content_embedding, valid_at, entity_edges, attributes, ingested_at,
     ///            superseded_at, superseded_by, superseded_by_kind, supersession_reason, doc_id, origin,
     ///            write_path, revision_id, revision_committed_at, byte_start, byte_end,
-    ///            heading_path, chunk_hash, source_file, chunk_id]
+    ///            heading_path, chunk_hash, source_file, chunk_id, extraction_fingerprint]
     pub(crate) fn dump_episodics_page(
         &self,
         group_id: Option<&str>,
@@ -6498,7 +6628,8 @@ impl<'db> Conn<'db> {
                  n.attributes, n.ingested_at, n.superseded_at, n.superseded_by, \
                  n.superseded_by_kind, n.supersession_reason, n.doc_id, n.origin, n.write_path, \
                  n.revision_id, n.revision_committed_at, n.byte_start, n.byte_end, \
-                 n.heading_path, n.chunk_hash, n.source_file, n.chunk_id \
+                 n.heading_path, n.chunk_hash, n.source_file, n.chunk_id, \
+                 n.extraction_fingerprint \
                  ORDER BY n.uuid SKIP $offset LIMIT $limit",
                 serde_json::json!({ "gid": gid, "offset": offset as i64, "limit": limit as i64 }),
             )
@@ -6510,7 +6641,8 @@ impl<'db> Conn<'db> {
                  n.attributes, n.ingested_at, n.superseded_at, n.superseded_by, \
                  n.superseded_by_kind, n.supersession_reason, n.doc_id, n.origin, n.write_path, \
                  n.revision_id, n.revision_committed_at, n.byte_start, n.byte_end, \
-                 n.heading_path, n.chunk_hash, n.source_file, n.chunk_id \
+                 n.heading_path, n.chunk_hash, n.source_file, n.chunk_id, \
+                 n.extraction_fingerprint \
                  ORDER BY n.uuid SKIP $offset LIMIT $limit",
                 serde_json::json!({ "offset": offset as i64, "limit": limit as i64 }),
             )

@@ -116,7 +116,8 @@ fn create_node_tables(conn: &Conn<'_>, dim: usize) -> Result<(), Error> {
          heading_path STRING[], \
          chunk_hash STRING, \
          source_file STRING, \
-         chunk_id STRING\
+         chunk_id STRING, \
+         extraction_fingerprint STRING\
          )"
     ))?;
     conn.raw_query(&format!(
@@ -500,6 +501,9 @@ pub fn migrate(conn: &Conn<'_>, dim: usize) {
         // Source identity (issue #853, ADR-0853). NULL = legacy row; no backfill.
         ("Episodic", "source_file", "STRING"),
         ("Episodic", "chunk_id", "STRING"),
+        // Document-mode extraction fingerprint (issue #998, ADR-0998). NULL = never adopted; no
+        // backfill.
+        ("Episodic", "extraction_fingerprint", "STRING"),
         ("RelatesToNode_", "warrant", "STRING"),
         ("RelatesToNode_", "valid_at_source", "STRING"),
         // Entity aliases (issue #959, ADR-0959). NULL reads as empty; no backfill.

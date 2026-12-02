@@ -42,10 +42,15 @@ pub enum Error {
 
     /// The request's `deadline_ms` passed before its commit started (issue #914, ADR-0914). Nothing
     /// was written for a chunk request. `phase` is the last phase reached; `document` is true for
-    /// `knowledge_process_document`, where the units extracted so far are left pending (their
-    /// revision never commits, belief never sees them and a retry does not reuse them; ADR-0785).
+    /// `knowledge_process_document`, where the units it extracted stay in the graph, pending, for
+    /// a resubmission of the same document to adopt (issue #998). `units` is, for a document
+    /// request, `(units_done, units_remaining)` — `None` before the ingest planned its units.
     #[error("{}", deadline_message(.phase, *.document))]
-    DeadlineExceeded { phase: &'static str, document: bool },
+    DeadlineExceeded {
+        phase: &'static str,
+        document: bool,
+        units: Option<(usize, usize)>,
+    },
 
     /// Strict mode (`_strict: true`, issue #937, ADR-0937): the request carried top-level params
     /// the method does not read. Rejected before any side effect, as JSON-RPC `-32602`.
@@ -181,9 +186,10 @@ fn deadline_message(phase: &str, document: bool) -> String {
     if document {
         format!(
             "deadline exceeded before the document revision committed (phase: {phase}); the call \
-             did not complete: the units extracted so far are left pending (never believed, not \
-             reused by a retry), nothing was retired, and the previous revision (if any) stays \
-             believed; a retry starts again from the last committed revision"
+             did not complete and nothing was superseded or retired: the units it already \
+             extracted are kept as pending, and resubmitting the same document adopts them \
+             instead of extracting them again (error.data.units_done / units_remaining report \
+             the progress)"
         )
     } else {
         format!("deadline exceeded before commit (phase: {phase}); nothing was written")

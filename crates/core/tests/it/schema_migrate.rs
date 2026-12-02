@@ -455,6 +455,44 @@ fn migrate_adds_source_identity_episodic_columns_on_existing_db() {
     );
 }
 
+/// Issue #998: a pre-fingerprint `Episodic` table gains the nullable `extraction_fingerprint`
+/// column (no backfill: an existing row reads it back NULL, which is never adopted), the column is
+/// writable, and a second migrate is a no-op.
+#[test]
+fn migrate_adds_extraction_fingerprint_episodic_column_on_existing_db() {
+    let dir = TempDir::new().unwrap();
+    let db = Db::open(dir.path().join("t.db").to_str().unwrap()).unwrap();
+    let conn = db.connect().unwrap();
+    conn.run_cypher("CREATE NODE TABLE Episodic (uuid STRING PRIMARY KEY, name STRING)")
+        .unwrap();
+    conn.run_cypher("CREATE (:Episodic {uuid:'ep1', name:'c1'})")
+        .unwrap();
+    let probe = "MATCH (n:Episodic) RETURN n.extraction_fingerprint LIMIT 0";
+    assert!(
+        conn.run_cypher(probe).is_err(),
+        "precondition: column absent"
+    );
+
+    schema::migrate(&conn, 4);
+    conn.run_cypher(probe)
+        .expect("extraction_fingerprint must bind after migrate");
+    let rows = conn
+        .cypher_query("MATCH (n:Episodic {uuid:'ep1'}) RETURN n.extraction_fingerprint IS NULL")
+        .unwrap();
+    assert_eq!(rows[0], vec!["True"], "no backfill");
+    conn.run_cypher("MATCH (n:Episodic {uuid:'ep1'}) SET n.extraction_fingerprint = 'abc'")
+        .expect("the new column is writable");
+
+    schema::migrate(&conn, 4);
+    let rows = conn
+        .cypher_query("MATCH (n:Episodic {uuid:'ep1'}) RETURN n.extraction_fingerprint")
+        .unwrap();
+    assert_eq!(
+        rows[0][0], "abc",
+        "a second migrate must not disturb values"
+    );
+}
+
 /// Issue #959: a pre-alias `Entity` table gains the nullable `aliases` list (no backfill: an
 /// existing row reads it back NULL, i.e. empty), the column is writable and not clobbered by a
 /// second migrate.

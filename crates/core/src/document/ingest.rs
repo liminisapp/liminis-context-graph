@@ -15,6 +15,12 @@
 //! a failure or crash before the commit step leaves only pending rows, which are never believed,
 //! and the previous revision untouched. Unchanged chunks are skipped by content hash before any
 //! extraction, and a byte-identical resubmission writes nothing at all.
+//!
+//! A call that hits its deadline leaves its extracted units pending (issue #998, ADR-0998). A
+//! retry of the same document **adopts** each pending unit whose every extraction input still
+//! matches ([`super::adopt`]) instead of extracting it again, and its commit step **reclaims** the
+//! pending rows of earlier attempts it did not adopt, so a document too big for one deadline
+//! converges and leaves no abandoned rows behind.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,6 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::adopt::{base_fingerprint, finalize, PendingEpisode, PendingPool, UnitInputs};
 use super::chunker::{chunk_document, ChunkedDocument};
 use super::context::{render, ContextInput};
 use super::diff::{diff, Baseline, Classification};
@@ -115,6 +122,13 @@ pub struct DocumentRequest {
     /// Records the last document phase reached — `chunked`, `extracting`, `committing` — so a
     /// `deadline_exceeded` error can name it (issue #914). `None` records nothing.
     pub phase: Option<crate::deadline::PhaseCell>,
+    /// True when the client supplied `reference_time` (issue #998). Only then is it part of a
+    /// unit's extraction fingerprint: a defaulted "now" differs on every call, so folding it in
+    /// would stop a retry that omits it from ever adopting.
+    pub reference_time_explicit: bool,
+    /// Receives `(units_done, units_remaining)` so a `deadline_exceeded` error can report them
+    /// (issue #998). `None` records nothing.
+    pub unit_counts: Option<crate::deadline::UnitCountsCell>,
 }
 
 // ── Per-document serialization (FR-022) ─────────────────────────────────────
@@ -204,6 +218,25 @@ struct ChunkOutcome {
     previous_episode_uuids: Vec<String>,
 }
 
+/// One unit's pre-write plan (issue #998): its rendered context, the graph-independent half of
+/// its extraction fingerprint, and the pending episode it adopts when one matched.
+struct UnitPlan {
+    context: String,
+    fingerprint_base: String,
+    adopted: Option<PendingEpisode>,
+}
+
+/// What the commit step stamps onto an adopted episode so it reads as a unit of the new revision.
+struct AdoptedRestamp {
+    uuid: String,
+    name: String,
+    byte_start: i64,
+    byte_end: i64,
+    heading_path: Vec<String>,
+    source_description: String,
+    source_file: String,
+}
+
 /// Runs one `knowledge_process_document` call and returns its report (FR-020).
 pub async fn process_document(
     state: Arc<AppState>,
@@ -230,7 +263,7 @@ pub async fn process_document(
     // Baseline: origin guard (FR-018) plus the previous committed revision and live episodes.
     let db = load_db(&state)?;
     let (gid, did) = (req.group_id.clone(), req.doc_id.clone());
-    let (previous, baseline) = tokio::task::spawn_blocking(move || {
+    let (previous, baseline, pending) = tokio::task::spawn_blocking(move || {
         let conn = db.connect()?;
         if let Some(other) = conn
             .origins_for_doc(&gid, &did)?
@@ -250,13 +283,22 @@ pub async fn process_document(
             .map(|p| p.chunk_names.clone())
             .unwrap_or_default();
         let episodes = conn.document_baseline_episodes(&gid, &did)?;
-        Ok::<_, Error>((previous, Baseline::from_episodes(episodes, &manifest)))
+        // Earlier attempts' pending units (issue #998): the adoption pool and the reclaim set.
+        // Read under the document lock, so none is an in-flight attempt's.
+        let pending = conn.document_pending_episodes(&gid, &did)?;
+        Ok::<_, Error>((
+            previous,
+            Baseline::from_episodes(episodes, &manifest),
+            pending,
+        ))
     })
     .await??;
+    let mut pool = PendingPool::new(pending);
 
     let doc_id = req.doc_id.clone();
     let d = diff(&baseline, &chunked, &mut || mint_name(&doc_id));
-    let to_extract: usize = d
+    // Every unit of every added/changed chunk, adopted or not.
+    let total_units: usize = d
         .matches
         .iter()
         .zip(&chunked.chunks)
@@ -266,6 +308,62 @@ pub async fn process_document(
     let nothing_to_retire = d.removed.is_empty()
         && baseline.stale_uuids.is_empty()
         && baseline.mode_transition_uuids.is_empty();
+
+    // ── Adoption plan (issue #998): per unit, its context, fingerprint inputs and — when a
+    // pending unit of an earlier attempt matches every input — the episode to adopt. Planned
+    // before anything is written, so the counts below are fixed for the whole call.
+    let explicit_reference_time = req
+        .reference_time_explicit
+        .then_some(req.reference_time.as_str());
+    let plan_ontology = state.resolve_ontology(&req.group_id);
+    let mut plans: Vec<Vec<UnitPlan>> = Vec::with_capacity(chunked.chunks.len());
+    for (m, chunk) in d.matches.iter().zip(&chunked.chunks) {
+        let n_units = chunk.units.len();
+        let mut chunk_plans = Vec::new();
+        if m.classification != Classification::Unchanged {
+            for (k, unit) in chunk.units.iter().enumerate() {
+                let context = render(&ContextInput {
+                    title: req.title.as_deref(),
+                    source_path: req.source_path.as_deref(),
+                    origin: origin.as_str(),
+                    heading_path: &chunk.heading_path,
+                    map: &chunked.map,
+                    chunk_byte_start: chunk.byte_start,
+                    part: (n_units > 1).then_some((k + 1, n_units)),
+                    table_header: unit.table_header.as_deref(),
+                });
+                let fingerprint_base = base_fingerprint(&UnitInputs {
+                    context: &context,
+                    attributes: &req.attributes,
+                    explicit_reference_time,
+                });
+                let adopted = finalize(&state, &fingerprint_base, plan_ontology.as_deref())
+                    .and_then(|fp| {
+                        pool.take(
+                            &chunk.chunk_hash,
+                            &req.content[unit.byte_start..unit.byte_end],
+                            &fp,
+                        )
+                    });
+                chunk_plans.push(UnitPlan {
+                    context,
+                    fingerprint_base,
+                    adopted,
+                });
+            }
+        }
+        plans.push(chunk_plans);
+    }
+    let units_adopted: usize = plans
+        .iter()
+        .flatten()
+        .filter(|u| u.adopted.is_some())
+        .count();
+    // Units that will actually be extracted (excludes the adopted ones).
+    let to_extract = total_units - units_adopted;
+    if let Some(cell) = &req.unit_counts {
+        cell.set(units_adopted, to_extract);
+    }
     progress(
         &progress_tx,
         json!({
@@ -273,6 +371,7 @@ pub async fn process_document(
             "phase": "chunked",
             "chunk_count": chunked.chunks.len(),
             "units_to_extract": to_extract,
+            "units_adopted": units_adopted,
         }),
     );
 
@@ -287,7 +386,9 @@ pub async fn process_document(
     // hold an older revision's spans. Falling through to the zero-extraction commit re-stamps
     // them, so resending the same bytes repairs the document instead of returning `unchanged`
     // over spans that no longer slice it (SC-006).
-    if to_extract == 0
+    // Keyed on `total_units`, not `to_extract`: a document whose every unit is adoptable still
+    // has a revision to commit.
+    if total_units == 0
         && nothing_to_retire
         && previous.as_ref().is_some_and(|p| {
             p.content_hash == content_hash
@@ -321,6 +422,8 @@ pub async fn process_document(
             "previous_revision_id": prev.map(|p| p.revision_id.clone()),
             "chunker_version": chunked.chunker_version,
             "extraction_calls": 0,
+            "units_adopted": 0,
+            "units_reclaimed": 0,
             "chunks": chunks,
             "removed": [],
             "superseded_episode_uuids": [],
@@ -371,6 +474,8 @@ pub async fn process_document(
     let mut counters = ExtractionCounters::default();
     let mut new_episode_uuids: Vec<String> = Vec::new();
     let mut extracted_so_far = 0usize;
+    // Adopted episodes the commit step re-stamps into this revision.
+    let mut adopted_restamps: Vec<AdoptedRestamp> = Vec::new();
     for (i, (m, chunk)) in d.matches.iter().zip(&chunked.chunks).enumerate() {
         let previous_episode_uuids = m
             .previous
@@ -394,16 +499,27 @@ pub async fn process_document(
                 crate::episode::note_cancelled(&state);
                 return Err(Error::Cancelled);
             }
-            let context = render(&ContextInput {
-                title: req.title.as_deref(),
-                source_path: req.source_path.as_deref(),
-                origin: origin.as_str(),
-                heading_path: &chunk.heading_path,
-                map: &chunked.map,
-                chunk_byte_start: chunk.byte_start,
-                part: (n_units > 1).then_some((k + 1, n_units)),
-                table_header: unit.table_header.as_deref(),
-            });
+            let plan = &mut plans[i][k];
+            // Adoption (issue #998): the unit's pending episode, its entities and edges are
+            // already in the graph — later units resolve against them exactly as they would had
+            // this call extracted it — so taking it over needs no extractor call. It stays
+            // pending under its old revision until the commit step re-stamps it, so a crash
+            // before then leaves it adoptable again.
+            if let Some(pe) = plan.adopted.take() {
+                adopted_restamps.push(AdoptedRestamp {
+                    uuid: pe.uuid.clone(),
+                    name: m.name.clone(),
+                    byte_start: unit.byte_start as i64,
+                    byte_end: unit.byte_end as i64,
+                    heading_path: chunk.heading_path.clone(),
+                    source_description: format!("{source_path_or_doc}:{}", m.name),
+                    source_file: source_path_or_doc.clone(),
+                });
+                unit_uuids.push(pe.uuid);
+                continue;
+            }
+            let context = std::mem::take(&mut plan.context);
+            let fingerprint_base = std::mem::take(&mut plan.fingerprint_base);
             let body = &req.content[unit.byte_start..unit.byte_end];
             let opts = EpisodeOpts {
                 // All supersession is deferred to the commit step, which supersedes the old
@@ -421,6 +537,7 @@ pub async fn process_document(
                     heading_path: chunk.heading_path.clone(),
                     chunk_hash: chunk.chunk_hash.clone(),
                     context,
+                    fingerprint_base,
                 }),
                 // Issue #853: the same source file the display value is composed from.
                 source_file: Some(source_path_or_doc.clone()),
@@ -468,6 +585,9 @@ pub async fn process_document(
             counters += ExtractionCounters::from_result(&result);
             unit_uuids.push(result.episode_uuid);
             extracted_so_far += 1;
+            if let Some(cell) = &req.unit_counts {
+                cell.unit_extracted();
+            }
             progress(
                 &progress_tx,
                 json!({
@@ -573,7 +693,21 @@ pub async fn process_document(
     let db_c = load_db(&state)?;
     let state_c = Arc::clone(&state);
     let gid_c = req.group_id.clone();
-    let new_c = new_episode_uuids.clone();
+    // Extracted and adopted units alike are stamped committed together (issue #998).
+    let adopted_uuids: Vec<String> = adopted_restamps.iter().map(|a| a.uuid.clone()).collect();
+    let mut new_c = new_episode_uuids.clone();
+    new_c.extend(adopted_uuids.iter().cloned());
+    // Pending rows of earlier attempts this revision did not adopt (issue #998). The pool was
+    // read under the document lock, before this call wrote anything, so it holds no row of an
+    // in-flight attempt and none of this call's own.
+    let adopted_set: std::collections::HashSet<&String> = adopted_uuids.iter().collect();
+    let reclaim_c: Vec<String> = pool
+        .all_uuids()
+        .iter()
+        .filter(|u| !adopted_set.contains(u))
+        .cloned()
+        .collect();
+    let units_reclaimed = reclaim_c.len();
     let rid_c = revision_id.clone();
     let (removed_c, stale_c, transition_c) =
         (removed_uuids.clone(), stale.clone(), transition.clone());
@@ -588,8 +722,25 @@ pub async fn process_document(
         record.committed_at = committed_at_c.clone();
         let t = committed_at_c.as_str();
         conn.exec_transaction_control("BEGIN TRANSACTION")?;
+        // Mutations of groups other than the document's (pruning a reclaimed entity can re-check
+        // another group's cross-group pointers); the document group's are drained last.
+        let mut reclaimed_grouped = crate::db::GroupedMutations::new();
         let result = (|| -> Result<(), Error> {
             conn.insert_doc_revision(&record)?;
+            // Adopted rows take on this revision's identity *before* they are stamped committed,
+            // so a torn tail never leaves a believed row carrying an old revision's span.
+            for a in &adopted_restamps {
+                conn.restamp_adopted_episode(
+                    &a.uuid,
+                    &rid_c,
+                    &a.name,
+                    a.byte_start,
+                    a.byte_end,
+                    &a.heading_path,
+                    &a.source_description,
+                    &a.source_file,
+                )?;
+            }
             conn.mark_revision_committed(&new_c, t)?;
             for (old, by) in &changed {
                 conn.supersede_episodes_by_uuids(old, t, Some(by), "revision")?;
@@ -598,6 +749,13 @@ pub async fn process_document(
             let mut replaced = stale_c.clone();
             replaced.extend(transition_c.iter().cloned());
             conn.supersede_episodes_by_uuids(&replaced, t, None, "revision")?;
+            // Reclaim the abandoned pending rows (issue #998): a hard delete with the ADR-0859
+            // orphan rule, so `knowledge_status` counts match a clean single-attempt ingest. After
+            // the commit stamps, so a torn tail leaves at worst un-reclaimed pending rows, which
+            // the document's next commit reclaims.
+            if !reclaim_c.is_empty() {
+                reclaimed_grouped = conn.reclaim_abandoned_episodes(&gid_c, &reclaim_c)?.grouped;
+            }
             // Last, so a torn tail can only cut re-stamps (Baseline groups by commit instant, so
             // a partly re-stamped chunk stays one chunk; the next commit re-stamps the rest).
             for (uuid, start, end, heading_path) in &carried {
@@ -613,8 +771,21 @@ pub async fn process_document(
             return Err(e);
         }
         conn.exec_transaction_control("COMMIT")?;
-        // One WAL chunk for the whole commit step; replay reproduces the commit as data.
-        let flushed = crate::wal_exec::wal_flush_chunk(&state_c, &gid_c, conn.drain_mutations());
+        // One WAL chunk per group for the whole commit step; replay reproduces the commit as data.
+        // The document's own group is one chunk, in statement order: what the reclaim already
+        // drained, then the tail recorded after it.
+        let mut grouped = reclaimed_grouped;
+        grouped
+            .entry(gid_c.clone())
+            .or_default()
+            .extend(conn.drain_mutations());
+        let mut flushed = None;
+        for (group, mutations) in grouped {
+            let f = crate::wal_exec::wal_flush_chunk(&state_c, &group, mutations);
+            if group == gid_c {
+                flushed = f;
+            }
+        }
         if let Some((seq, generation)) = flushed {
             // Same identity and live setter as Phase C (`episode.rs`): a document commit is a
             // live write, so it never silently re-stamps a recorded, different document prefix
@@ -686,6 +857,8 @@ pub async fn process_document(
         "committed_at": committed_at,
         "chunker_version": chunked.chunker_version,
         "extraction_calls": extraction_calls,
+        "units_adopted": units_adopted,
+        "units_reclaimed": units_reclaimed,
         "chunks": chunks,
         "removed": removed,
         "superseded_episode_uuids": superseded,

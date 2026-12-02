@@ -528,6 +528,10 @@ pub struct DocumentEpisode {
     pub chunk_hash: String,
     /// The rendered `<DOCUMENT_CONTEXT>` block handed to the extractor (FR-011).
     pub context: String,
+    /// [`crate::document::adopt::base_fingerprint`] of this unit's graph-independent inputs
+    /// (issue #998). Completed with the ontology and extractor in force at extraction time and
+    /// stored as `Episodic.extraction_fingerprint`. Empty stores no fingerprint.
+    pub fingerprint_base: String,
 }
 
 /// Optional behaviours of [`add_episode_with_opts`]; `add_episode` uses the default.
@@ -1243,6 +1247,13 @@ pub async fn add_episode_with_opts(
     // literal-object form (kept, stored as a self-loop) or an error (dropped, as before).
     let literal_object_mode = crate::prompts::literal_object_edges_enabled(ontology_ref);
     let document_context = opts.document.as_ref().map(|d| d.context.clone());
+    // Issue #998: completed here, against the very ontology and extractor this call extracts
+    // with, so a reload landing mid-ingest cannot stamp a fingerprint the unit was not made under.
+    let extraction_fingerprint: Option<String> = opts
+        .document
+        .as_ref()
+        .filter(|d| !d.fingerprint_base.is_empty())
+        .and_then(|d| crate::document::adopt::finalize(&state, &d.fingerprint_base, ontology_ref));
     let extract_opts = ExtractOptions {
         episode_body: body,
         group_id,
@@ -2277,6 +2288,7 @@ pub async fn add_episode_with_opts(
     let chunk_guard = opts.guard_chunk_collision;
     let write_path_stamp = opts.write_path.as_str();
     let document_stamp = opts.document;
+    let extraction_fingerprint_stamp = extraction_fingerprint;
     let source_file_stamp = opts.source_file.filter(|s| !s.is_empty());
     // Source identity (issue #853): the chunk ID is this episode's name.
     let chunk_id_stamp = source_file_stamp.as_ref().map(|_| name.to_string());
@@ -2801,6 +2813,7 @@ pub async fn add_episode_with_opts(
             chunk_hash: document_stamp.as_ref().map(|d| d.chunk_hash.clone()),
             source_file: source_file_stamp,
             chunk_id: chunk_id_stamp,
+            extraction_fingerprint: extraction_fingerprint_stamp,
             ..Default::default()
         })?;
 

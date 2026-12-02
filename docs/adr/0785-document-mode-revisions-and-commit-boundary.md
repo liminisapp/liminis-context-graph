@@ -158,6 +158,12 @@ document ingest is still pending, a concurrent chunk-mode write to the same `doc
 origin is not refused. The corroboration reads in `origin.rs` / `origin_reads.rs` do not yet consult
 the commit stamp. Garbage collection of abandoned rows is a follow-up.
 
+> **Amended by [ADR-0998](0998-resume-partial-document-ingest.md) (#998).** For a document that is
+> resubmitted, abandoned pending rows are no longer left behind: a retry adopts the units whose
+> extraction inputs still match and the commit reclaims (hard-deletes) the rest. The failure table
+> above gains the rows in that ADR. Pending rows of a document that is never resubmitted are still
+> left as they are.
+
 Rejected: supersede-at-the-end without gating (a failure leaves old and new both believed); one
 lock-held transaction for the whole document (Phase B makes LLM calls, readers would block for
 minutes, and within-batch entity resolution does not exist); a compensating abort (does not survive a

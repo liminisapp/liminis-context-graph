@@ -2,6 +2,7 @@
 //! under a completeness claim, chunks it server-side, diffs it against the previous committed
 //! revision and applies ADR-0705's supersession operations itself.
 
+pub mod adopt;
 pub mod chunker;
 pub mod context;
 pub mod diff;

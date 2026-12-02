@@ -306,6 +306,11 @@ fn dedup_key(name: &str) -> String {
 }
 
 impl Extractor for TestExtractor {
+    /// Deterministic and offline (issue #998): the same body always extracts the same facts.
+    fn extraction_identity(&self) -> Option<String> {
+        Some("test".to_string())
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,

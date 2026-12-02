@@ -134,6 +134,12 @@ pub struct ProcessDocumentResult {
     /// Number of extractor calls made (one per unit of every added or changed chunk); `0` when
     /// nothing needed extracting.
     pub extraction_calls: u64,
+    /// Units this call took over from an earlier abandoned attempt's pending episodes instead of
+    /// extracting them (issue #998). Always `0` on `unchanged`.
+    pub units_adopted: u64,
+    /// Pending episodes of earlier abandoned attempts that this call's commit reclaimed (issue
+    /// #998): deleted with the edges and entities only they supported. Always `0` on `unchanged`.
+    pub units_reclaimed: u64,
     /// Every chunk of the submitted document, in document order.
     pub chunks: Vec<DocumentChunk>,
     /// Chunks of the previous revision that the submitted document no longer contains.
