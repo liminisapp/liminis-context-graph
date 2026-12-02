@@ -565,9 +565,11 @@ async fn document_deadline_is_partial_and_commits_no_revision() {
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains("did not complete"), "{message}");
     assert!(message.contains("pending"), "{message}");
-    assert!(message.contains("not reused"), "{message}");
     assert!(!message.contains("stay in place"), "{message}");
     assert!(!message.contains("already committed"), "{message}");
+    // Issue #998: the first unit is done (pending, adoptable by a retry), the second is not.
+    assert_eq!(v["error"]["data"]["units_done"], 1, "{v}");
+    assert_eq!(v["error"]["data"]["units_remaining"], 1, "{v}");
     assert_eq!(fx.state.cancelled_chunks.load(Ordering::Relaxed), 0);
     // The first unit was written but stays pending (its revision never commits); the second was
     // abandoned.

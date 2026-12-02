@@ -990,7 +990,7 @@ fn snapshot(db: &Db) -> Vec<String> {
         .map(|(e, _)| {
             let s = &sup[&e.uuid];
             format!(
-                "{} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                "{} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
                 e.uuid,
                 e.name,
                 e.revision_id,
@@ -1000,7 +1000,8 @@ fn snapshot(db: &Db) -> Vec<String> {
                 e.heading_path,
                 e.chunk_hash,
                 s.superseded_at_us,
-                e.source_description
+                e.source_description,
+                e.extraction_fingerprint
             )
         })
         .collect();

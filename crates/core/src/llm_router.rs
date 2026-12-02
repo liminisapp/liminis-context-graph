@@ -830,4 +830,49 @@ mod tests {
         assert_eq!(primary.calls.load(Ordering::SeqCst), 1);
         let _ = fallback;
     }
+
+    /// Issue #998: the router's identity is its configured `primary|fallback`, and is `None` — so
+    /// nothing is adopted — when the primary cannot name its model.
+    #[test]
+    fn extraction_identity_is_the_configured_primary_and_fallback() {
+        let sink: Arc<dyn TelemetrySink> = Arc::new(CaptureSink::new());
+        let anthropic = |m: &str| -> Arc<dyn Extractor> {
+            Arc::new(AnthropicExtractor::with_model(
+                m.to_string(),
+                String::new(),
+                Arc::clone(&sink),
+            ))
+        };
+        let both = LlmRouter::new(
+            anthropic("m1"),
+            "m1".to_string(),
+            Some(anthropic("m2")),
+            "m2".to_string(),
+            Arc::clone(&sink),
+        );
+        assert_eq!(
+            both.extraction_identity().as_deref(),
+            Some("router:anthropic:m1|anthropic:m2")
+        );
+        let alone = LlmRouter::new(
+            anthropic("m1"),
+            "m1".to_string(),
+            None,
+            String::new(),
+            Arc::clone(&sink),
+        );
+        assert_eq!(
+            alone.extraction_identity().as_deref(),
+            Some("router:anthropic:m1|")
+        );
+        assert_ne!(both.extraction_identity(), alone.extraction_identity());
+        let nameless = LlmRouter::new(
+            Arc::new(FailingExtractor::new("x")),
+            "p".to_string(),
+            None,
+            String::new(),
+            sink,
+        );
+        assert_eq!(nameless.extraction_identity(), None);
+    }
 }
