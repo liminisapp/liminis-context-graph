@@ -10,7 +10,7 @@ HNSW vector search, and full-text search in a single embedded service, built on
 search cluster: everything runs in one process, on your machine, against files in your
 workspace.
 
-This page documents **v0.22.0**, built directly from that release tag's `docs/`
+This page documents **v0.22.1**, built directly from that release tag's `docs/`
 tree — not from `main`. Unreleased changes merged to `main` since this tag are not reflected
 here; use the version switcher in the footer to browse other published releases.
 
@@ -672,6 +672,7 @@ Source: https://docs.liminis.app/liminis-context-graph/configuration
 | `LCG_EXTRACTION_MODEL` | No | Model name sent in local extraction requests (default `local`) — decorative against the bundled sidecar (which ignores the request's `model` field), but meaningful for real OpenAI-compatible servers reached via `--extractor-http`. |
 | `LCG_EXTRACTION_API_KEY` | No | Bearer token sent as `Authorization: Bearer <key>` on the HTTP extraction transport (`--extractor-http`/`LCG_EXTRACTION_URL`), for authenticated OpenAI-compatible proxies such as a corporate LLM gateway. Unset sends no header. Never applies to `--extractor-uds`. |
 | `LCG_EXTRACTION_MAX_TOKENS_CEILING` | No | Uniform ceiling (in tokens) on the per-call `max_tokens` budget for entity/edge extraction, across both the hosted Anthropic path and self-hosted/OAI-compatible models (default `32768`). The per-call initial budget scales with input chunk size up to this ceiling; it exists to stop genuine non-termination (a model that never stops generating), not to optimize spend, so it is intentionally generous. An invalid value (non-numeric, or below the compiled-in 4096-token floor) logs a warning to stderr and falls back to the default. Setting it near the floor is valid but self-defeating: since the per-call budget is `clamp(chunk_len_bytes * ratio, 4096, ceiling)`, a ceiling close to 4096 collapses that range and every call effectively gets the same floor-sized budget regardless of chunk size — silently disabling proportional scaling, not just narrowing the runaway guard. |
+| `LCG_SHORT_CALL_EFFORT` | No | Effort for the four short-answer Anthropic calls — summary consolidation, the LLM dedup judge, entity classification and relation classification — **on Claude 5-family models only** (Haiku 5.5, Sonnet 5 / 5.5, Opus 5 / 5.5, Fable; Bedrock `us.anthropic.claude-…-5-…` and Vertex `claude-…-5-…@…` ids included; matched case-insensitively). Those models think by default and thinking counts toward `max_tokens`, so the historical 512/1024-token caps were often spent before any answer was written (#991). On these models the first request raises the cap to `max(2048, <call's own cap>)` (clamped to `LCG_EXTRACTION_MAX_TOKENS_CEILING`), sends `output_config: {"effort": "low"}`, and leaves `thinking` unset. Values: `low` (default), `medium`, `high`, or `default` (send no `output_config`, keep the larger cap). Case and surrounding whitespace are ignored; an invalid value logs one warning per process and uses `low`. Requests to every other model are unchanged. The one-shot cap retries (#975, #936) remain as a backstop. |
 | `LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS` | No | Advisory threshold, in **characters** (not bytes), above which `knowledge_process_chunk`'s `chunk_text` is considered oversized (default `8000`). Ingestion is unaffected below the hard `LCG_CHUNK_TEXT_MAX_BYTES` cap (no truncation or internal splitting), but a call whose `chunk_text` exceeds this threshold gains a `warning` field in its result naming the actual character count and the recommended maximum, and emits a `chunk_text_oversized` telemetry event (see [Telemetry](telemetry.md)). Extraction quality degrades well before any context-window limit is reached, so for a whole document or a long page, send it to `knowledge_process_document` instead (the server chunks it by section; see the [integrator guide](integrator-guide.md)). An invalid value (non-numeric, zero, or negative) logs a warning to stderr and falls back to the default. |
 | `LCG_DOCUMENT_MAX_BYTES` | No | Document-size cap for `knowledge_process_document` and `knowledge_preview_chunks`, in **UTF-8 bytes** (default `2097152`, **2 MiB**). A larger document is refused with `document_too_large` before any extraction or write, never truncated, and the error names the cap and this variable. Accepts a plain byte count or a count with a `KiB` or `MiB` suffix (`4MiB`, `1024KiB`, `4194304`); surrounding whitespace is ignored. Nothing else is accepted: zero, signs, decimals, `_`, inner whitespace, `KB`/`MB`, lower-case or `GiB` units, and any value above **256 MiB** are errors. Like `LCG_SEARCH_MIN_SCORE` it is validated **once at startup**, and an invalid value **fails startup** with an error naming the variable and the value (a stray `0` or typo stops the service rather than silently using the default; fix or unset it). The effective cap is logged at startup. Advertised by the `document_max_bytes_env` capability feature. See [ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md). |
 | `LCG_REQUEST_MAX_BYTES` | No | Longest IPC request line the socket / named-pipe transport will buffer, in **bytes** of the line before its `\n` (default `16777216`, **16 MiB**; at most **2 GiB**). A longer line is refused with JSON-RPC error `-32005` (`id: null`, `error.data.reason: "request_too_large"`) before it is parsed, and the same connection then serves the next line; the error names the limit and this variable. Same grammar as `LCG_DOCUMENT_MAX_BYTES` (plain byte count or `KiB`/`MiB`/`GiB` suffix); zero, signs, decimals, other units, an empty value and anything above 2 GiB are errors. Validated **once at startup**: an invalid value fails startup naming the variable and value. It must also be able to carry a maximal document: startup is **refused** unless `LCG_REQUEST_MAX_BYTES >= 6 × LCG_DOCUMENT_MAX_BYTES + 64 KiB` (a JSON string can spend six bytes on one body byte), so raising `LCG_DOCUMENT_MAX_BYTES` above about 2.7 MiB means raising this too (the error gives the minimum). The effective value is logged at startup. Applies to every method on the socket / named pipe, including `--connect` attached clients; not to `--mcp-stdio`. Advertised by the `request_size_limits` capability feature. See [ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md). |
@@ -3762,7 +3763,7 @@ group from source.
 to both its dry-run plan and its result.
 **Failed classification batches (issue #936).** Both reprocess methods classify in batches of 50.
 A batch whose LLM call is cut off by the output-token limit is first retried once with a larger
-limit (still within `LCG_EXTRACTION_MAX_TOKENS_CEILING`); if that also fails — or the call fails for
+limit (still within `LCG_EXTRACTION_MAX_TOKENS_CEILING`; on Claude 5-family models the first attempt already starts at `max(2048, …)` with `output_config.effort` set by `LCG_SHORT_CALL_EFFORT`, #991); if that also fails — or the call fails for
 any other reason — only that batch fails. Its entities/relations are left exactly as they were, the
 other batches' results are kept (in a dry run they appear in `plan`; in a real run they are applied
 and WAL-durable), and the run continues. Every success-shaped response carries two additive
@@ -4556,7 +4557,7 @@ Emitted after every successful Anthropic API call from `extractor.rs`. This is a
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `role` | string | Which LLM use-case produced these tokens (`"extraction"`, `"dedup"` — the LLM dedup check, #652) |
+| `role` | string | Which LLM use-case produced these tokens: `"extraction"`, `"dedup"` (the LLM dedup judge, #652), `"classify"` (entity/relation classification, #936) or `"consolidate"` (entity-summary consolidation, #991) |
 | `model` | string | Anthropic model identifier (e.g. `claude-haiku-4-5-20251001`) |
 | `input_tokens` | u64 | Input tokens billed by the API |
 | `output_tokens` | u64 | Output tokens billed by the API |
@@ -4567,6 +4568,22 @@ Emitted after every successful Anthropic API call from `extractor.rs`. This is a
 Example:
 ```json
 {"type":"token_usage","ts_ms":1716100000001,"role":"extraction","model":"claude-haiku-4-5-20251001","input_tokens":512,"output_tokens":128,"cache_read_tokens":384,"cache_creation_tokens":0,"estimated_cost_usd":0.000512}
+```
+
+### `short_call_cap_hit`
+
+Emitted when the **first** request of a short-answer Anthropic call (summary consolidation, the LLM dedup judge, entity or relation classification) stops on the output-token limit and so triggers the one-shot cap retry (#975, #936). One event per call, first attempt only — a second-attempt hit is not counted. Emitted for every Anthropic model, so a non-thinking model gives a before/after baseline (#991). For consolidation and the judge the trigger is a `max_tokens` stop with no `text` block (thinking spent the budget); for classification it is any `max_tokens` stop, matching the retry.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `call` | string | `"consolidate_summary"`, `"judge_duplicates"`, `"classify_entities"` or `"classify_relations"` |
+| `model` | string | Model identifier |
+| `max_tokens` | u32 | The first-attempt cap that was hit |
+| `thinking_default` | bool | `true` when the model thinks by default (the larger cap and `LCG_SHORT_CALL_EFFORT` applied) |
+
+Example:
+```json
+{"type":"short_call_cap_hit","ts_ms":1716100000003,"call":"consolidate_summary","model":"claude-haiku-5-5","max_tokens":2048,"thinking_default":true}
 ```
 
 ### `extraction_truncated`
@@ -10400,6 +10417,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0961](0961-prompt-caching-all-models-stable-edge-tool.md) | Prompt Caching for Every Anthropic Model; Stable Edge Tool Behind an Opt-in Switch | 2026-11-30 |
 | [0970](0970-recreate-rewrites-drift-records.md) | Recreate Rewrites the Ontology Drift Records | 2026-12-01 |
 | [0973](0973-document-scoped-short-name-resolution.md) | Document-Scoped Short-Name Resolution as a Phase B Decision | 2026-12-01 |
+| [0991](0991-short-call-effort-and-cap-for-thinking-models.md) | Short-Answer Calls — Low Effort and a Thinking-Sized Cap on Claude 5-Family Models | 2026-12-01 |
 
 ## Historical numbering
 
