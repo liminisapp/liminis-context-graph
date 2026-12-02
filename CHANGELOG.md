@@ -9,6 +9,18 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-01
+
+**A patch release for Claude 5-family models.** It stops consolidation, the dedup judge and classification from running out of output tokens on models that think by default, such as Haiku 5.5 (#991). No storage migration, `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no MCP tool or feature string is added. Full release notes: [`docs/releases/0.22.1.md`](docs/releases/0.22.1.md).
+
+### Upgrading
+
+- **Drop-in from 0.22.0.** Nothing to migrate or configure. Requests to models outside the Claude 5 family are byte-identical to 0.22.0. If a gateway in front of the Anthropic API rejects `output_config`, set `LCG_SHORT_CALL_EFFORT=default`: the larger cap is kept and no `output_config` is sent.
+
+### Fixed
+
+- **Short-answer calls no longer run out of output tokens on Claude 5-family models (#991, [ADR-0991](docs/adr/0991-short-call-effort-and-cap-for-thinking-models.md)).** These models think by default and thinking counts toward `max_tokens`, so the old 512/1024-token first-attempt caps were often spent before any answer text was written. On those models only, the first request now uses a cap of at least 2048 and sends `output_config: {"effort": "low"}` (thinking is left unset). `LCG_SHORT_CALL_EFFORT` (`low` default, `medium`, `high`, `default`) tunes it. Requests to every other model are byte-identical. Consolidation `token_usage` events now carry role `consolidate`, and a new `short_call_cap_hit` telemetry event counts first-attempt cap hits per call. No storage migration, no feature string.
+
 ## [0.22.0] - 2026-12-01
 
 **A minor release focused on graph quality under an ontology**, built from community reports against real workspaces (#948, #949, #951, #952, #953, #955, #971, #974). It is a minor release because of a storage migration (#959). lbug stays 0.21.2, `PROTOCOL_VERSION` stays 1, and no MCP tool is added or removed. Full release notes: [`docs/releases/0.22.0.md`](docs/releases/0.22.0.md).
