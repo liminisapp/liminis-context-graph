@@ -1129,9 +1129,11 @@ pub fn registry() -> Vec<ToolSpec> {
                            revision cannot commit within that many milliseconds of the service \
                            starting to handle it (queue time on the connection is not counted) \
                            the call returns error code -32006 with `reason: \"deadline_exceeded\"`, \
-                           `partial: true` and the `phase` reached; units already committed stay \
-                           in place and nothing is retired. A deadline that passes once the \
-                           revision commit has started does not stop it, and the result carries \
+                           `partial: true` and the `phase` reached; the units extracted so far \
+                           are left pending (never believed, not reused by a retry), nothing is \
+                           retired, the previous revision (if any) stays believed, and a retry \
+                           starts again from the last committed revision. A deadline that passes \
+                           once the revision commit has started does not stop it, and the result carries \
                            `deadline_exceeded: true`. A request line over `LCG_REQUEST_MAX_BYTES` \
                            (default 16 MiB) is refused by the transport with error `-32005` \
                            before it is parsed. \
@@ -1150,7 +1152,7 @@ pub fn registry() -> Vec<ToolSpec> {
                         "effective_at": {"type": "string", "format": "date-time", "description": "When this revision took effect; recorded on the revision only (never valid_at, never belief time)."},
                         "reference_time": {"type": "string", "format": "date-time", "description": "Extraction reference time, as for knowledge_process_chunk; defaults to now."},
                         "attributes": {"type": "object", "description": "Arbitrary JSON object, stored on every episode of this revision and on the revision record."},
-                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true); units already committed stay and nothing is retired. A commit that has started finishes and the result carries deadline_exceeded: true."}
+                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true); the units extracted so far are left pending (never believed, not reused by a retry), nothing is retired, and a retry starts again from the last committed revision. A commit that has started finishes and the result carries deadline_exceeded: true."}
                     },
                     "required": ["doc_id", "content"]
                 })

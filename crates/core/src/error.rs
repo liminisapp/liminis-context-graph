@@ -42,7 +42,8 @@ pub enum Error {
 
     /// The request's `deadline_ms` passed before its commit started (issue #914, ADR-0914). Nothing
     /// was written for a chunk request. `phase` is the last phase reached; `document` is true for
-    /// `knowledge_process_document`, where units already committed stay in place.
+    /// `knowledge_process_document`, where the units extracted so far are left pending (their
+    /// revision never commits, belief never sees them and a retry does not reuse them; ADR-0785).
     #[error("{}", deadline_message(.phase, *.document))]
     DeadlineExceeded { phase: &'static str, document: bool },
 
@@ -180,7 +181,9 @@ fn deadline_message(phase: &str, document: bool) -> String {
     if document {
         format!(
             "deadline exceeded before the document revision committed (phase: {phase}); the call \
-             did not complete: units already committed stay in place and nothing was retired"
+             did not complete: the units extracted so far are left pending (never believed, not \
+             reused by a retry), nothing was retired, and the previous revision (if any) stays \
+             believed; a retry starts again from the last committed revision"
         )
     } else {
         format!("deadline exceeded before commit (phase: {phase}); nothing was written")

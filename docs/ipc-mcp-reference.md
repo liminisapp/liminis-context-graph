@@ -71,7 +71,8 @@ its connection. If the client disconnects (the socket closes, errors, or a progr
 the request is cancelled at its next cancellation point **before commit** and the service logs
 `client disconnected; cancelling in-flight <method> (cause=client_disconnect)`. A cancelled
 `knowledge_process_chunk` writes no episode, entity, edge or WAL record; a cancelled
-`knowledge_process_document` leaves the units it had already committed in place (see below). Either
+`knowledge_process_document` leaves the units it had already extracted as pending rows, never
+believed and not reused by a retry (see below). Either
 way the request releases its locks and leaves the service healthy.
 **Once the commit has started it finishes**, whether or not the client is still there: the commit
 is never interrupted. This applies to streaming (`_progress_token`) and plain requests alike, and
@@ -1316,8 +1317,12 @@ another on the same connection), so client and service clocks do not matter.
   error. For `knowledge_process_document`, `data` also has `"partial": true` and `phase` is
   `chunked` or `extracting` (the `committing` progress frame is only sent once the revision commit
   has begun, after the last cancellation check, so it never appears here): the call did not
-  complete, units already committed stay in place and nothing is retired (as for any cancelled
-  document ingest); resubmit it to finish.
+  complete. The units extracted so far are left as **pending** rows: their revision never commits,
+  belief never sees them, and a retry does not reuse them ([ADR-0785](adr/0785-document-mode-revisions-and-commit-boundary.md),
+  "Abandoned attempts are not cleaned up"). Nothing is retired (as for any cancelled document
+  ingest) and the previous revision, if any, stays believed. A retry starts again from the last
+  committed revision and re-extracts every new or changed chunk, so raise `deadline_ms` or split the
+  document rather than resubmitting it in a loop.
 - **Deadline passes once the commit has started:** the commit finishes (it is never interrupted)
   and the success result carries `"deadline_exceeded": true`: the write is complete, but later than
   you asked. The key is absent when the deadline was met, and on an `unchanged` no-op, which returns
