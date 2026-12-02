@@ -33,8 +33,13 @@
           "description": "Always `progress`.",
           "type": "string"
         },
+        "units_adopted": {
+          "description": "Units taken over from an earlier abandoned attempt's pending episodes: no extractor call.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "units_to_extract": {
-          "description": "Units (episodes) the ingest will extract: those of every chunk not `unchanged`.",
+          "description": "Units (episodes) the ingest will actually extract: those of every chunk not `unchanged`,\nless the ones adopted from an earlier attempt (issue #998).",
           "minimum": 0,
           "type": "integer"
         }
@@ -43,7 +48,8 @@
         "type",
         "phase",
         "chunk_count",
-        "units_to_extract"
+        "units_to_extract",
+        "units_adopted"
       ],
       "type": "object"
     },

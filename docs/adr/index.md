@@ -212,6 +212,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0970](0970-recreate-rewrites-drift-records.md) | Recreate Rewrites the Ontology Drift Records | 2026-12-01 |
 | [0973](0973-document-scoped-short-name-resolution.md) | Document-Scoped Short-Name Resolution as a Phase B Decision | 2026-12-01 |
 | [0991](0991-short-call-effort-and-cap-for-thinking-models.md) | Short-Answer Calls — Low Effort and a Thinking-Sized Cap on Claude 5-Family Models | 2026-12-01 |
+| [0998](0998-resume-partial-document-ingest.md) | Resuming a Partial Document Ingest — Adopt Matching Pending Units, Reclaim the Rest at Commit | 2026-12-02 |
 
 ## Historical numbering
 

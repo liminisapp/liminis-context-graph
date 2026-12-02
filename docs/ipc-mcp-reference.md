@@ -244,7 +244,8 @@ during a rebuild and under any `--writable-groups` policy.
 {"server_version": "0.20.0", "protocol_version": 1,
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
-              "document_max_bytes_env", "edge_provenance_descriptions", "embedding_profiles",
+              "document_max_bytes_env", "document_resume_partial", "edge_provenance_descriptions",
+              "embedding_profiles",
               "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
@@ -285,6 +286,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `chunk_supersede` | closest known origin: #785 ([ADR-0292](adr/0292-chunk-ingest-never-supersedes-unattributed-episodes.md)); seeded by #854 | Chunk ingest can supersede earlier episodes of the same document. |
 | `delete_orphan_prune` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_delete_by_source` and `knowledge_delete_chunk_episode` report `orphaned_entity_uuids`, `orphaned_entity_count`, `pruned_entity_count` and `pruned_edge_count`, and accept `prune_orphans: true`. |
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
+| `document_resume_partial` | #998 ([ADR-0998](adr/0998-resume-partial-document-ingest.md)) | A `partial: true` `deadline_exceeded` from `knowledge_process_document` is resumable: resubmitting the same document adopts the units the abandoned attempt already extracted (no extractor call) and the commit reclaims the pending rows it did not adopt. The success result carries `units_adopted` and `units_reclaimed`; the `-32006` `error.data` carries `units_done` and `units_remaining`; the `chunked` progress frame carries `units_adopted`. Nullable `Episodic.extraction_fingerprint` column, no backfill. |
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
 | `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; `knowledge_merge_entities` and `same_as` corrections record the merged-away name (a short-name merge records no alias); the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
@@ -1317,12 +1319,21 @@ another on the same connection), so client and service clocks do not matter.
   error. For `knowledge_process_document`, `data` also has `"partial": true` and `phase` is
   `chunked` or `extracting` (the `committing` progress frame is only sent once the revision commit
   has begun, after the last cancellation check, so it never appears here): the call did not
-  complete. The units extracted so far are left as **pending** rows: their revision never commits,
-  belief never sees them, and a retry does not reuse them ([ADR-0785](adr/0785-document-mode-revisions-and-commit-boundary.md),
-  "Abandoned attempts are not cleaned up"). Nothing is retired (as for any cancelled document
-  ingest) and the previous revision, if any, stays believed. A retry starts again from the last
-  committed revision and re-extracts every new or changed chunk, so raise `deadline_ms` or split the
-  document rather than resubmitting it in a loop.
+  complete and nothing is superseded or retired. The units it already extracted stay in the graph as
+  **pending** rows (never believed), and **resubmitting the same document resumes** (feature
+  `document_resume_partial`, [ADR-0998](adr/0998-resume-partial-document-ingest.md)): `data` also
+  carries `units_done` (units now in the graph on behalf of this call, adopted plus extracted, all of
+  which a retry can adopt) and `units_remaining` (units still to extract). Keep retrying while
+  `units_done` grows between attempts; a retry whose `units_done` did not grow made no progress, and
+  more retries will not help. A retry **adopts** a pending unit, with no extractor call, only when the
+  unit text and chunk hash, its rendered context (title, source path, origin, heading path, document
+  map), the ontology in force, the extraction model, the embedding identity, the `attributes`, a
+  client-supplied `reference_time` and the service release are all unchanged; anything else is
+  extracted again. The commit then **reclaims** the pending rows of earlier attempts it did not adopt
+  (deleted with the edges and entities only they supported), so `knowledge_status` counts match a
+  single clean ingest. The success result reports `units_adopted` and `units_reclaimed`, and the
+  `chunked` progress frame's `units_to_extract` counts only units that will actually be extracted,
+  with `units_adopted` beside it.
 - **Deadline passes once the commit has started:** the commit finishes (it is never interrupted)
   and the success result carries `"deadline_exceeded": true`: the write is complete, but later than
   you asked. The key is absent when the deadline was met, and on an `unchanged` no-op, which returns
@@ -1592,7 +1603,10 @@ succeeded does one commit step supersede the changed sections' old episodes (rea
 retire the sections that are gone (reason `chunk_removed`); you never send removals. **A failed or
 cancelled call retires nothing**: the previous revision stays fully believed, and its pending
 episodes are never believed (they read `not_yet_ingested` on belief reads). Retry with the same
-content and the diff runs against the last *committed* revision. The first document-mode ingest of a
+content and the diff runs against the last *committed* revision, **and the retry resumes**: it
+adopts the pending units the abandoned attempt already extracted instead of extracting them again,
+and the commit reclaims the pending rows it did not adopt (feature `document_resume_partial`, see
+[Deadline](#deadline-deadline_ms-issue-914), [ADR-0998](adr/0998-resume-partial-document-ingest.md)). The first document-mode ingest of a
 `doc_id` also supersedes that document's live chunk-mode episodes. Concurrent calls for one
 document are serialized.
 
@@ -1602,7 +1616,9 @@ document are serialized.
 |---|---|
 | `status` | `committed`, or `unchanged` for a byte-identical resubmission with the same `title`, `source_path`, `effective_at` and `attributes`. Identical content with different metadata commits a new revision with zero extraction calls, which records the new metadata and changes no belief. So does identical content whose stored spans are behind the latest revision (a crash cut the previous commit's re-stamps): the resend re-stamps them. |
 | `revision_id`, `previous_revision_id`, `committed_at`, `chunker_version` | The server-minted revision and its predecessor. |
-| `extraction_calls` | Units extracted by this call (0 when nothing changed). |
+| `extraction_calls` | Units extracted by this call (0 when nothing changed; adopted units are not extracted). |
+| `units_adopted` | Units taken over from an earlier abandoned attempt's pending episodes, with no extractor call (#998). `0` on a first-time ingest and on `unchanged`. |
+| `units_reclaimed` | Pending episodes of earlier abandoned attempts that this commit reclaimed: deleted with the edges and entities only they supported (#998). `0` when there were none and on `unchanged`. |
 | `chunks[]` | Per section: `index`, `name` (stable across revisions), `heading_path`, `byte_start`, `byte_end`, `content_hash`, `classification` (`added` / `changed` / `unchanged`), `units`, `episode_uuids`, `previous_episode_uuids`. |
 | `removed[]` | Sections gone from the document: `name`, `heading_path`, `episode_uuids`. |
 | `superseded_episode_uuids`, `retired_episode_uuids` | Superseded with `revision`, retired with `chunk_removed`. |
@@ -1620,7 +1636,8 @@ Disconnecting cancels the call before its commit step
 (see [Connections, concurrency and timeouts](#connections-concurrency-and-timeouts-issue-861)).
 With `_progress_token`, progress lines stream before the result: `{"type":"progress","phase":
 "chunked"|"extracting"|"committing", "chunk_index", "chunk_count", "classification", "unit",
-"units", "extracted", "total"}`. While a call that sent a token is otherwise silent (an extraction
+"units", "extracted", "total"}`. The `chunked` frame also carries `units_to_extract` (the units that
+will actually be extracted) and `units_adopted` (those taken from an earlier attempt). While a call that sent a token is otherwise silent (an extraction
 slower than about 10 s), the service also writes `{"type":"progress","phase":"heartbeat"}` about
 every 10 s, a frame without the document fields above; ignore unknown `phase` values. Without the
 token no frame is sent.

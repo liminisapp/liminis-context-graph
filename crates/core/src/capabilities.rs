@@ -50,6 +50,7 @@ pub const FEATURES: &[&str] = &[
     "chunk_supersede",
     "delete_orphan_prune",
     "document_max_bytes_env",
+    "document_resume_partial",
     "edge_provenance_descriptions",
     "embedding_profiles",
     "entity_aliases",

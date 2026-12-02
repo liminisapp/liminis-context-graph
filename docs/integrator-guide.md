@@ -106,7 +106,11 @@ seconds, then the terminal result. Better still, pass the same budget as **`dead
 `knowledge_capabilities` lists `process_deadline`): a request that cannot reach commit in time
 returns a structured error, code `-32006` with `reason: "deadline_exceeded"` and the `phase`
 reached, and **writes nothing**, so you know the retry is safe; if the deadline passes after commit
-has begun, the commit finishes and the result says `"deadline_exceeded": true`. Retrying a chunk
+has begun, the commit finishes and the result says `"deadline_exceeded": true`. A
+`knowledge_process_document` that hits its deadline is **resumable** (feature
+`document_resume_partial`): its `-32006` carries `partial: true`, `units_done` and `units_remaining`;
+resubmit the same document and the retry adopts the units already extracted instead of extracting
+them again. Keep retrying while `units_done` grows; stop when it does not. Retrying a chunk
 that is still in flight is cheap: an identical `knowledge_process_chunk` on another connection
 **joins** the running one instead of extracting again and returns the same result with
 `"joined": true` (feature `chunk_join_inflight`). If a call times out client-side instead,
