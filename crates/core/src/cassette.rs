@@ -479,9 +479,9 @@ pub struct ReplayingExtractor {
 }
 
 /// Cassette misses by call type (issue #1006, ADR-1006). The dedup adapter and
-/// `merged_summary_for` swallow a [`Error::CassetteMiss`] into "not a duplicate" / the summary
-/// fallback, so without a counter a graph divergence caused by a miss is silent (ADR-0900). The
-/// count is taken where the miss is created, before anything can swallow it.
+/// `consolidation::finish_consolidation` swallow a [`Error::CassetteMiss`] into "not a duplicate"
+/// / the summary fallback, so without a counter a graph divergence caused by a miss is silent
+/// (ADR-0900). The count is taken where the miss is created, before anything can swallow it.
 #[derive(Debug, Default)]
 pub struct MissCounters {
     extract: AtomicU64,

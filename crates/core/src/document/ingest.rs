@@ -279,24 +279,30 @@ pub struct DocumentJob {
     req: DocumentRequest,
     progress_tx: Option<UnboundedSender<Value>>,
     cancel: tokio_util::sync::CancellationToken,
+    /// `LCG_CONSOLIDATION_CONCURRENCY`, resolved once per request (issue #1012) and set on every
+    /// unit's [`EpisodeOpts`].
+    consolidation_concurrency: usize,
     /// Set when the engine plans the job, so a batch item's `duration_seconds` measures its own
     /// work rather than the time it spent queued behind earlier items.
     started: std::sync::OnceLock<std::time::Instant>,
     planned: Mutex<Option<Planned>>,
 }
 
-/// Builds the job for one document request. `cancel` is the request's (deadline's) token.
+/// Builds the job for one document request. `cancel` is the request's (deadline's) token;
+/// `consolidation_concurrency` is the request's resolved consolidation limit (issue #1012).
 pub fn document_job(
     state: Arc<AppState>,
     req: DocumentRequest,
     progress_tx: Option<UnboundedSender<Value>>,
     cancel: tokio_util::sync::CancellationToken,
+    consolidation_concurrency: usize,
 ) -> Arc<DocumentJob> {
     Arc::new(DocumentJob {
         state,
         req,
         progress_tx,
         cancel,
+        consolidation_concurrency,
         started: std::sync::OnceLock::new(),
         planned: Mutex::new(None),
     })
@@ -315,7 +321,14 @@ pub async fn process_document(
     // Tracks a write in flight for the whole call — extraction included, which now runs outside
     // `resolve_and_commit_episode`'s own guard — so `rebuild_from_wal` gates on it.
     let _active = crate::episode::active_write_guard(&state);
-    let job = document_job(state, req, progress_tx, cancel.clone());
+    let consolidation_concurrency = crate::summary_merge::resolve_consolidation_concurrency(None);
+    let job = document_job(
+        state,
+        req,
+        progress_tx,
+        cancel.clone(),
+        consolidation_concurrency,
+    );
     let mut out = crate::ordered::run(vec![job], n, cancel, |_, _| {}).await;
     match out.pop() {
         Some(ItemOutcome::Ok(v)) => Ok(v),
@@ -387,6 +400,7 @@ impl DocumentJob {
             progress: None,
             phase: None,
             retiring_episode_uuids: p.retiring_episode_uuids.clone(),
+            consolidation_concurrency: Some(self.consolidation_concurrency),
         }
     }
 
