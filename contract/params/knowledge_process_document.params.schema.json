@@ -37,6 +37,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "extraction_concurrency": {
+      "description": "Units extracted at once (issue #1006). Units still resolve and commit one at a time in document order, so the graph is the one a serial run builds. Default LCG_EXTRACTION_CONCURRENCY, else 4 (the sidecar pool size); values below 1 mean 1, the maximum is 32. Extractions that finish after the deadline but before commit are discarded and redone on retry.",
+      "type": "integer"
+    },
     "group_id": {
       "default": "liminis",
       "type": "string"

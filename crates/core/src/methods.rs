@@ -79,12 +79,18 @@ pub const METHODS: &[MethodSpec] = &[
             "deadline_ms",
             "doc_id",
             "effective_at",
+            "extraction_concurrency",
             "group_id",
             "origin",
             "reference_time",
             "source_path",
             "title",
         ],
+        streams: true,
+    },
+    MethodSpec {
+        name: "knowledge_process_batch",
+        params: &["deadline_ms", "extraction_concurrency", "items"],
         streams: true,
     },
     MethodSpec {

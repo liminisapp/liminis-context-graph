@@ -42,6 +42,14 @@ pub(super) fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "knowledge_process_batch",
+            progress_schema_of::<ProcessBatchProgress>(
+                "knowledge_process_batch",
+                "Progress frames streamed by knowledge_process_batch: one `item` frame per item \
+                 as it reaches its outcome, plus the transport heartbeat.",
+            ),
+        ),
+        (
             "knowledge_rebuild_from_wal",
             progress_schema_of::<RebuildProgress>(
                 "knowledge_rebuild_from_wal",
@@ -121,6 +129,7 @@ const_str! {
     phase_chunked => "chunked",
     phase_extracting => "extracting",
     phase_committing => "committing",
+    phase_item => "item",
 }
 
 /// `phase` of a `knowledge_process_chunk` frame.
@@ -304,6 +313,42 @@ pub enum ProcessDocumentProgress {
     Chunked(DocumentChunkedFrame),
     Extracting(DocumentExtractingFrame),
     Committing(DocumentCommittingFrame),
+    Heartbeat(HeartbeatFrame),
+}
+
+// ── knowledge_process_batch ──────────────────────────────────────────────────────────────────
+
+/// Sent once per batch item as it reaches its outcome. Items finish in list order except that a
+/// failed or blocked item may be reported earlier than slower earlier items.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct BatchItemFrame {
+    /// Always `progress`.
+    #[serde(rename = "type")]
+    #[schemars(schema_with = "type_progress")]
+    pub kind: String,
+    /// Always `item`.
+    #[schemars(schema_with = "phase_item")]
+    pub phase: String,
+    /// Position in the request's `items`.
+    pub index: u64,
+    /// The item's `kind`.
+    #[serde(rename = "kind")]
+    pub item_kind: String,
+    /// `ok`, `error`, `blocked` or `not_run`.
+    pub status: String,
+    /// Items with an outcome so far.
+    pub done: u64,
+    /// Items in the batch.
+    pub total: u64,
+}
+
+/// A `knowledge_process_batch` frame.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+pub enum ProcessBatchProgress {
+    Item(BatchItemFrame),
     Heartbeat(HeartbeatFrame),
 }
 

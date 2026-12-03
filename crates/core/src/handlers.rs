@@ -326,6 +326,9 @@ async fn handle(
         "knowledge_process_document" => {
             handle_knowledge_process_document(req, state, progress_tx, cancel).await
         }
+        "knowledge_process_batch" => {
+            batch::handle_knowledge_process_batch(req, state, progress_tx, cancel).await
+        }
         "knowledge_preview_chunks" => handle_knowledge_preview_chunks(req).await,
         "knowledge_add_episode" => handle_add_episode(req, state).await,
         "knowledge_find_entities" => handle_find_entities(req, state).await,
@@ -1405,6 +1408,7 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
         .unwrap_or(CHUNK_TEXT_ADVISORY_MAX_CHARS_DEFAULT)
 }
 
+mod batch;
 mod chunk_ingest;
 
 async fn handle_knowledge_process_chunk(
@@ -1577,8 +1581,16 @@ fn finish_chunk_response(
     if deadline.exceeded() {
         body["deadline_exceeded"] = json!(true);
     }
-    if chunk_text_chars > threshold_chars {
-        body["warning"] = json!({
+    if let Some(w) = oversize_warning(chunk_text_chars, threshold_chars) {
+        body["warning"] = w;
+    }
+    body
+}
+
+/// The `warning` block of an oversized `chunk_text` (#407), or `None` at or under the threshold.
+fn oversize_warning(chunk_text_chars: usize, threshold_chars: usize) -> Option<Value> {
+    (chunk_text_chars > threshold_chars).then(|| {
+        json!({
             "type": "chunk_text_oversized",
             "chunk_text_chars": chunk_text_chars,
             "recommended_max_chars": threshold_chars,
@@ -1589,9 +1601,8 @@ fn finish_chunk_response(
                  knowledge_process_document instead: the server chunks it by section, \
                  extracts only what changed and handles updates and removed sections."
             ),
-        });
-    }
-    body
+        })
+    })
 }
 
 /// Parses an optional RFC 3339 timestamp param; a present non-string or unparsable value is an
@@ -1617,20 +1628,13 @@ fn optional_string_param(p: &Value, key: &str) -> Result<Option<String>, Error> 
     }
 }
 
-/// `knowledge_process_document` (issue #785, ADR-0785): ingests one whole document under a
-/// completeness claim. The server chunks it, diffs it against the document's previous committed
-/// revision, extracts only added/changed chunks (with document context) and, once every chunk
-/// has succeeded, commits the revision — superseding changed chunks and retiring removed ones in
-/// one step. A failed call retires nothing. `_progress_token` streams per-chunk progress.
-async fn handle_knowledge_process_document(
-    req: &IpcRequest,
-    state: Arc<AppState>,
-    progress_tx: Option<UnboundedSender<Value>>,
-    cancel: tokio_util::sync::CancellationToken,
-) -> Result<Value, Error> {
-    let p = &req.params;
-    // Issue #914: validated before any work.
-    let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
+/// Parses a `knowledge_process_document` request's params (everything but `deadline_ms`); shared
+/// with the ordered batch method's document items (issue #1006).
+fn document_request_from_params(
+    p: &Value,
+    phase: Option<crate::deadline::PhaseCell>,
+    unit_counts: Option<crate::deadline::UnitCountsCell>,
+) -> Result<crate::document::DocumentRequest, Error> {
     let doc_id = optional_doc_id_param(&p["doc_id"])?.ok_or_else(|| {
         Error::Ipc(
             "doc_id is required: a document-mode ingest is a completeness claim about one document"
@@ -1649,10 +1653,7 @@ async fn handle_knowledge_process_document(
     let explicit_reference_time = optional_rfc3339_param(p, "reference_time")?;
     let reference_time_explicit = explicit_reference_time.is_some();
     let reference_time = explicit_reference_time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
-    let phase = crate::deadline::PhaseCell::new("chunked");
-    let unit_counts = crate::deadline::UnitCountsCell::new();
-    let request = crate::document::DocumentRequest {
+    Ok(crate::document::DocumentRequest {
         doc_id,
         group_id,
         content,
@@ -1662,11 +1663,31 @@ async fn handle_knowledge_process_document(
         effective_at: optional_rfc3339_param(p, "effective_at")?,
         reference_time,
         attributes: attributes_param_to_string(&p["attributes"]),
-        phase: Some(phase.clone()),
+        phase,
         reference_time_explicit,
-        unit_counts: Some(unit_counts.clone()),
+        unit_counts,
         extraction_concurrency: parse_extraction_concurrency_param(&p["extraction_concurrency"])?,
-    };
+    })
+}
+
+/// `knowledge_process_document` (issue #785, ADR-0785): ingests one whole document under a
+/// completeness claim. The server chunks it, diffs it against the document's previous committed
+/// revision, extracts only added/changed chunks (with document context) and, once every chunk
+/// has succeeded, commits the revision — superseding changed chunks and retiring removed ones in
+/// one step. A failed call retires nothing. `_progress_token` streams per-chunk progress.
+async fn handle_knowledge_process_document(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+    progress_tx: Option<UnboundedSender<Value>>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<Value, Error> {
+    let p = &req.params;
+    // Issue #914: validated before any work.
+    let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
+    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
+    let phase = crate::deadline::PhaseCell::new("chunked");
+    let unit_counts = crate::deadline::UnitCountsCell::new();
+    let request = document_request_from_params(p, Some(phase.clone()), Some(unit_counts.clone()))?;
     let result = crate::document::process_document(state, request, progress_tx, deadline.token())
         .await
         .map_err(|e| match deadline.classify(e, phase.get(), true) {

@@ -129,6 +129,9 @@ pub enum WriteClass {
     GroupRequired,
     /// `params.group_ids`, required non-empty array.
     GroupsRequired,
+    /// `knowledge_process_batch` (issue #1006): every item's `params.group_id` (omitted → default
+    /// group); one refused group refuses the whole call before anything is written.
+    BatchItems,
     /// `knowledge_rebuild_from_wal`: `group_id` (empty maps to default) plus foreign pointer owners.
     RebuildFromWal,
     /// `knowledge_delete_episode`: the group is looked up from the episode uuid.
@@ -191,6 +194,7 @@ pub const CLASSIFICATION: &[(&str, WriteClass)] = &[
     ("knowledge_add_episode", WriteClass::GroupParam),
     ("knowledge_process_chunk", WriteClass::GroupParam),
     ("knowledge_process_document", WriteClass::GroupParam),
+    ("knowledge_process_batch", WriteClass::BatchItems),
     ("knowledge_assert_entity", WriteClass::GroupParam),
     ("knowledge_assert_relationship", WriteClass::GroupParam),
     ("knowledge_merge_entities", WriteClass::GroupParam),
@@ -363,6 +367,25 @@ pub async fn check_write_allowed(
                 Ok(gid) => require_all(policy, method, [gid]),
                 Err(_) => Ok(()),
             }
+        }
+        WriteClass::BatchItems => {
+            let mut gids: Vec<String> = p["items"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|it| {
+                            it["params"]["group_id"]
+                                .as_str()
+                                .unwrap_or(DEFAULT_GROUP_ID)
+                                .to_string()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            gids.sort();
+            gids.dedup();
+            require_all(policy, method, gids)
         }
         WriteClass::GroupsRequired => match extract_required_group_ids(&p["group_ids"]) {
             Ok(gids) => require_all(policy, method, gids),

@@ -22,8 +22,11 @@ use tokio_util::sync::CancellationToken;
 
 /// Methods whose in-flight request is cancelled when the client disconnects. Everything else
 /// keeps the pre-#861 behaviour: run to completion with no socket watching.
-pub const COOPERATIVE_CANCEL_METHODS: &[&str] =
-    &["knowledge_process_chunk", "knowledge_process_document"];
+pub const COOPERATIVE_CANCEL_METHODS: &[&str] = &[
+    "knowledge_process_chunk",
+    "knowledge_process_document",
+    "knowledge_process_batch",
+];
 
 /// Lines read off the socket while a cooperative request runs (pipelined requests). Once this
 /// many are buffered the reader is no longer polled, which also pauses disconnect detection;

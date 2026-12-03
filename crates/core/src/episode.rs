@@ -632,7 +632,16 @@ type PhaseCOutcome = (
     usize,
 );
 
-struct ActiveWriteGuard(Arc<std::sync::atomic::AtomicUsize>);
+/// Counts a write in flight until dropped, so `rebuild_from_wal` can gate on it.
+pub struct ActiveWriteGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+/// Registers a write in flight for as long as the returned guard lives (issue #1006: the ordered
+/// batch holds one across the whole run, between the guards of its individual commits).
+pub fn active_write_guard(state: &AppState) -> ActiveWriteGuard {
+    state.active_writes.fetch_add(1, Ordering::Relaxed);
+    ActiveWriteGuard(Arc::clone(&state.active_writes))
+}
+
 impl Drop for ActiveWriteGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);

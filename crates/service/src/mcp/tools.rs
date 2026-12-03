@@ -167,7 +167,7 @@ fn prune_orphans_prop() -> Value {
     })
 }
 
-/// The full, ordered registry — one entry per `knowledge_*` dispatch method (60 total),
+/// The full, ordered registry — one entry per `knowledge_*` dispatch method (61 total),
 /// matching FR-004's scope table exactly.
 pub fn registry() -> Vec<ToolSpec> {
     vec![
@@ -1156,9 +1156,65 @@ pub fn registry() -> Vec<ToolSpec> {
                         "effective_at": {"type": "string", "format": "date-time", "description": "When this revision took effect; recorded on the revision only (never valid_at, never belief time)."},
                         "reference_time": {"type": "string", "format": "date-time", "description": "Extraction reference time, as for knowledge_process_chunk; defaults to now."},
                         "attributes": {"type": "object", "description": "Arbitrary JSON object, stored on every episode of this revision and on the revision record."},
-                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true, with units_done and units_remaining); nothing is retired, the units already extracted stay pending, and resubmitting the same document adopts them instead of extracting them again, so keep retrying while units_done grows. A commit that has started finishes and the result carries deadline_exceeded: true."}
+                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true, with units_done and units_remaining); nothing is retired, the units already extracted stay pending, and resubmitting the same document adopts them instead of extracting them again, so keep retrying while units_done grows. A commit that has started finishes and the result carries deadline_exceeded: true."},
+                        "extraction_concurrency": {"type": "integer", "description": "Units extracted at once (issue #1006). Units still resolve and commit one at a time in document order, so the graph is the one a serial run builds. Default LCG_EXTRACTION_CONCURRENCY, else 4 (the sidecar pool size); values below 1 mean 1, the maximum is 32. Extractions that finish after the deadline but before commit are discarded and redone on retry."}
                     },
                     "required": ["doc_id", "content"]
+                })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_process_batch",
+            description: "Ordered batch ingest (issue #1006, feature `ordered_ingest`): submit an \
+                           ordered list of `knowledge_process_document` and \
+                           `knowledge_process_chunk` requests as `items` (each \
+                           `{kind: \"document\"|\"chunk\", params: {...}}` with exactly that \
+                           method's params). Extraction (embedding and the LLM call) runs for up \
+                           to `extraction_concurrency` units at once (default \
+                           `LCG_EXTRACTION_CONCURRENCY`, else 4; the sidecar pool is 4); \
+                           resolution and commit run one unit at a time in LIST ORDER, so the \
+                           graph is the one the same list builds serially (N = 1) — same \
+                           entities, canonical names, summaries and supersessions — whatever the \
+                           completion order. Safe at N > 1: items for different documents and \
+                           different `chunk_id`s. Keep serial (put them in one call in the order \
+                           you want, never on separate connections): operations on the same \
+                           document or `chunk_id`, supersession, unlink and \
+                           `knowledge_mark_chunk_removed`. N separate connections do not give the \
+                           N = 1 graph: with #1005 they create no exact-name duplicates, but \
+                           resolution follows completion order. The N = 1 graph also assumes no \
+                           other writer commits meanwhile. Results and errors are per item \
+                           (`status`: ok / error / blocked / not_run); one failing item does not \
+                           stop the others, except that later items for the same document or \
+                           `chunk_id` are `blocked` rather than committed out of order. \
+                           `deadline_ms` bounds the whole batch: extractions that finished but \
+                           were not yet committed are discarded and redone on retry, so give a \
+                           batch roughly (items x per-extraction time) / N plus slack. \
+                           `deadline_ms` and `extraction_concurrency` are batch-level only. \
+                           Streams one `item` progress frame per item when `_progress_token` is \
+                           given. At most 1000 items per call.",
+            scope: Scope::Write,
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 1000,
+                            "description": "The ordered ingest requests; commit order is list order.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type": "string", "enum": ["document", "chunk"]},
+                                    "params": {"type": "object", "description": "Exactly the params of knowledge_process_document or knowledge_process_chunk (without deadline_ms / extraction_concurrency)."}
+                                },
+                                "required": ["kind", "params"]
+                            }
+                        },
+                        "extraction_concurrency": {"type": "integer", "description": "Extractions in flight at once across the whole batch (default LCG_EXTRACTION_CONCURRENCY, else 4; values below 1 mean 1, the maximum is 32)."},
+                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget for the whole batch in milliseconds. Unfinished items come back as error (started) or not_run; extractions not yet committed are discarded."}
+                    },
+                    "required": ["items"]
                 })
             },
         },
@@ -2390,11 +2446,11 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn registry_has_60_unique_tools() {
+    fn registry_has_61_unique_tools() {
         let r = registry();
-        assert_eq!(r.len(), 60);
+        assert_eq!(r.len(), 61);
         let names: HashSet<&str> = r.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 60, "tool names must be unique");
+        assert_eq!(names.len(), 61, "tool names must be unique");
     }
 
     #[test]
@@ -2402,7 +2458,7 @@ mod tests {
         let r = registry();
         let count = |s: Scope| r.iter().filter(|t| t.scope == s).count();
         assert_eq!(count(Scope::Read), 22);
-        assert_eq!(count(Scope::Write), 20);
+        assert_eq!(count(Scope::Write), 21);
         assert_eq!(count(Scope::Cypher), 1);
         assert_eq!(count(Scope::Admin), 17);
     }

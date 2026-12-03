@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/BatchItemFrame"
+    },
+    {
+      "$ref": "#/definitions/HeartbeatFrame"
+    }
+  ],
+  "definitions": {
+    "BatchItemFrame": {
+      "description": "Sent once per batch item as it reaches its outcome. Items finish in list order except that a\nfailed or blocked item may be reported earlier than slower earlier items.",
+      "properties": {
+        "done": {
+          "description": "Items with an outcome so far.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "index": {
+          "description": "Position in the request's `items`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "The item's `kind`.",
+          "type": "string"
+        },
+        "phase": {
+          "const": "item",
+          "description": "Always `item`.",
+          "type": "string"
+        },
+        "status": {
+          "description": "`ok`, `error`, `blocked` or `not_run`.",
+          "type": "string"
+        },
+        "total": {
+          "description": "Items in the batch.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "index",
+        "kind",
+        "status",
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
+    "HeartbeatFrame": {
+      "description": "Keep-alive written by the **transport** (`lcg-service` `connection.rs`), not by the handler,\nevery 10 seconds while a streaming request is in flight, so an idle client socket does not\ntime out during a slow phase. Exactly `{\"type\":\"progress\",\"phase\":\"heartbeat\"}`; it carries\nno counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the\ncooperative methods, `knowledge_process_chunk` and `knowledge_process_document`, get one.",
+      "properties": {
+        "phase": {
+          "const": "heartbeat",
+          "description": "Always `heartbeat`.",
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_process_batch: one `item` frame per item as it reaches its outcome, plus the transport heartbeat.",
+  "title": "knowledge_process_batch progress frame"
+}

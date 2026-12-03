@@ -66,6 +66,7 @@ pub const FEATURES: &[&str] = &[
     "move_document",
     "ontology_edge_direction",
     "ontology_hash",
+    "ordered_ingest",
     "origin",
     "passage_expansion",
     "passage_legs",
