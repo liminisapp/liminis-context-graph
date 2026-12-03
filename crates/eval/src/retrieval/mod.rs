@@ -660,7 +660,7 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
         ingest_concurrency_requested: ingest_concurrency_note
             .as_ref()
             .map(|_| a.ingest_concurrency),
-        ordered: None,
+        ordered: Vec::new(),
     };
     let mut ingest_cost = IngestCost::default();
     let mut lcg_slots: BTreeMap<String, Slot> = BTreeMap::new();
@@ -781,10 +781,12 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
                         a.ordered_batch_size,
                         a.out.as_deref(),
                         profile.as_deref(),
+                        a.replay_cassette.is_some(),
                     )
                     .await
                     .map(|od| {
-                        meta.ordered = Some(od);
+                        // One entry per embedding profile run, so no profile's graph is lost.
+                        meta.ordered.push(od);
                         m
                     }),
                     Err(e) => Err(e),
@@ -1194,6 +1196,26 @@ pub fn graph_fingerprint_file(profile: Option<&str>) -> String {
     }
 }
 
+/// The ordered path's miss gate (#1006): any miss fails the run, and so does a replay whose service
+/// reports no `cassette_misses` at all (an older build, or `--connect` to another service), since
+/// a zero count is the evidence the replay was complete and a missing one proves nothing.
+fn check_replay_misses(misses: Option<u64>, replaying: bool) -> Result<(), String> {
+    match misses {
+        Some(n) if n > 0 => Err(format!(
+            "ordered ingest replay had {n} cassette miss(es) (knowledge_status.cassette_misses): \
+             the replay did not reproduce the recorded run, so its graph is not the recorded \
+             graph"
+        )),
+        None if replaying => Err(
+            "ordered ingest replay: the service reports no knowledge_status.cassette_misses, so \
+             the replay cannot be shown complete (is it a build without #1006, or not replaying \
+             the cassette?)"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// After an ordered ingest (#1006, ADR-1006): fails the run on any cassette miss under replay (the
 /// machine-checked half of the equivalence claim), then reads the graph's snapshot, writes it
 /// beside `report.json` and returns what the report states.
@@ -1203,15 +1225,10 @@ async fn ordered_ingest_checks(
     batch_size: usize,
     out: Option<&Path>,
     profile: Option<&str>,
+    replaying: bool,
 ) -> Result<report::OrderedIngestMeta, String> {
     let misses = lcg::cassette_misses_total(t).await?;
-    if let Some(n) = misses.filter(|&n| n > 0) {
-        return Err(format!(
-            "ordered ingest replay had {n} cassette miss(es) (knowledge_status.cassette_misses): \
-             the replay did not reproduce the recorded run, so its graph is not the recorded \
-             graph"
-        ));
-    }
+    check_replay_misses(misses, replaying)?;
     let snap = lcg::graph_snapshot(t, map.chunks).await?;
     let (entities, edges, exact_name_duplicates) = snap.summary_counts();
     let graph_fingerprint = snap.fingerprint();
@@ -1236,6 +1253,7 @@ async fn ordered_ingest_checks(
          entities, {edges} edges, {exact_name_duplicates} exact-name duplicates)"
     );
     Ok(report::OrderedIngestMeta {
+        profile: profile.map(str::to_string),
         batch_size,
         graph_fingerprint,
         entities,
@@ -1337,6 +1355,20 @@ mod tests {
 
     // #790: several profiles expand each LCG configuration into side-by-side `<id>@<profile>`
     // rows; qmd (no embedding profile) stays a single row.
+    /// The ordered path's miss gate (#1006): a miss fails, and under replay so does a service that
+    /// reports no counter at all; a live run (not replaying) has no counter and passes.
+    #[test]
+    fn replay_miss_gate_requires_a_reported_zero() {
+        assert!(check_replay_misses(Some(0), true).is_ok());
+        assert!(check_replay_misses(Some(2), true)
+            .unwrap_err()
+            .contains("2 cassette miss"));
+        assert!(check_replay_misses(None, true)
+            .unwrap_err()
+            .contains("reports no knowledge_status.cassette_misses"));
+        assert!(check_replay_misses(None, false).is_ok());
+    }
+
     #[test]
     fn several_profiles_expand_lcg_rows_only() {
         let p = plan_with(
