@@ -289,6 +289,11 @@
         "connected": {
           "type": "boolean"
         },
+        "consolidation_concurrency": {
+          "description": "Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation\ncalls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "context_graph_initialized": {
           "type": "boolean"
         },
@@ -422,7 +427,8 @@
         "fts_last_repair_unix_ms",
         "cross_group_pointers",
         "providers",
-        "search_min_score_default"
+        "search_min_score_default",
+        "consolidation_concurrency"
       ],
       "type": "object"
     },
@@ -434,6 +440,11 @@
         },
         "connected": {
           "type": "boolean"
+        },
+        "consolidation_concurrency": {
+          "description": "Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation\ncalls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.",
+          "minimum": 0,
+          "type": "integer"
         },
         "context_graph_initialized": {
           "type": "boolean"
@@ -605,7 +616,8 @@
         "group_identity_refusals",
         "dedup_mode",
         "providers",
-        "search_min_score_default"
+        "search_min_score_default",
+        "consolidation_concurrency"
       ],
       "type": "object"
     },
@@ -617,6 +629,11 @@
         },
         "connected": {
           "type": "boolean"
+        },
+        "consolidation_concurrency": {
+          "description": "Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation\ncalls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.",
+          "minimum": 0,
+          "type": "integer"
         },
         "context_graph_initialized": {
           "type": "boolean"
@@ -776,7 +793,8 @@
         "group_identity_refusals",
         "dedup_mode",
         "providers",
-        "search_min_score_default"
+        "search_min_score_default",
+        "consolidation_concurrency"
       ],
       "type": "object"
     },

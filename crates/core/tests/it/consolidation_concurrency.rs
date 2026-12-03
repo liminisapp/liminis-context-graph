@@ -692,3 +692,23 @@ async fn replay_at_limit_1_and_8_builds_the_recorded_graph_with_zero_misses() {
         assert_eq!(recorded.fingerprint(), snap.fingerprint(), "limit {limit}");
     }
 }
+
+// ── FR-014: the effective limit is reported ───────────────────────────────────
+
+#[tokio::test]
+async fn knowledge_status_reports_the_effective_consolidation_concurrency() {
+    let env = exact_env(Arc::new(Stub::default()));
+    let req = IpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: json!(1),
+        method: "knowledge_status".to_string(),
+        params: json!({}),
+    };
+    let v =
+        serde_json::to_value(handlers::dispatch(req, Arc::clone(&env.state), None).await).unwrap();
+    let n = v["result"]["consolidation_concurrency"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("consolidation_concurrency is an integer: {v}"));
+    // Not asserted to be 4: the variable may be set in the environment running the suite.
+    assert!((1..=32).contains(&n), "{n}");
+}
