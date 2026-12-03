@@ -1192,14 +1192,16 @@ pub fn registry() -> Vec<ToolSpec> {
                            resolution follows completion order. The N = 1 graph also assumes no \
                            other writer commits meanwhile. Results and errors are per item \
                            (`status`: ok / error / blocked / not_run); one failing item does not \
-                           stop the others, except that later items for the same document or \
-                           `chunk_id` are `blocked` rather than committed out of order. \
+                           stop the others, except that later items it conflicts with are \
+                           `blocked` rather than committed out of order: the same `chunk_id`, a \
+                           document item and any item with its `doc_id`, but not two chunk items \
+                           that only share a `doc_id`. \
                            `deadline_ms` bounds the whole batch: extractions that finished but \
                            were not yet committed are discarded and redone on retry, so give a \
                            batch roughly (items x per-extraction time) / N plus slack. \
                            `deadline_ms` and `extraction_concurrency` are batch-level only. \
-                           Streams one `item` progress frame per item when `_progress_token` is \
-                           given. At most 1000 items per call.",
+                           Over the raw socket (not MCP), `_progress_token` streams one `item` \
+                           progress frame per item, in list order. At most 1000 items per call.",
             scope: Scope::Write,
             input_schema: || {
                 json!({

@@ -293,8 +293,10 @@ one item at a time in order ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)
 - **Keep same-key work serial.** Never run two operations on the same document or `chunk_id` at
   once: ingest, `knowledge_supersede_document`, unlink (`knowledge_delete_by_source`,
   `knowledge_delete_chunk_episode`) and `knowledge_mark_chunk_removed`. Inside one batch, list
-  order handles it: a later item for the same `doc_id` or `chunk_id` waits for the earlier one and
-  is `blocked` if it failed.
+  order handles it: a later item it conflicts with waits for the earlier one and is `blocked` if
+  it failed. Items conflict on the same `chunk_id`, and a document item conflicts with every item
+  of its `doc_id`; two chunk items that only share a `doc_id` do not conflict, so they extract in
+  parallel and a failed one does not block its siblings.
 - **Choosing N and the deadline.** N = 4 matches the sidecar pools (ADR-0039/0042); for an HTTP
   extraction endpoint use its concurrency limit. A call at N extracts roughly N times as many units
   in the same `deadline_ms`, up to that limit. At a deadline, finished-but-uncommitted extractions

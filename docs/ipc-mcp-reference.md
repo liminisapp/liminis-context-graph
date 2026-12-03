@@ -1691,8 +1691,10 @@ the one a serial run builds ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)
   - The result has one entry per item, in order: `{index, kind, status, result?, error?,
     blocked_by_item?}` with `status` `ok`, `error`, `blocked` or `not_run`, plus `counts`,
     `success` (every item `ok`), `extraction_concurrency` and `duration_seconds`.
-  - A failing item does not stop the others, except that a later item targeting the same
-    document (`doc_id`) or `chunk_id` is `blocked` (nothing of it is written, transitively).
+  - A failing item does not stop the others, except that a later item it conflicts with is
+    `blocked` (nothing of it is written, transitively). Items conflict on the same `chunk_id`, and
+    a document item conflicts with every item of its `doc_id`; two chunk items that only share a
+    `doc_id` do not.
   - A deadline is reported in the result (`deadline_exceeded: true`), not as an error: committed
     items are `ok`, the item in progress is `error` (its committed document units stay pending
     for adoption), unstarted items are `not_run`.

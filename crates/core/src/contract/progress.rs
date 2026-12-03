@@ -155,7 +155,8 @@ fn cancelled_false(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 /// every 10 seconds while a streaming request is in flight, so an idle client socket does not
 /// time out during a slow phase. Exactly `{"type":"progress","phase":"heartbeat"}`; it carries
 /// no counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the
-/// cooperative methods, `knowledge_process_chunk` and `knowledge_process_document`, get one.
+/// cooperative methods, `knowledge_process_chunk`, `knowledge_process_document` and
+/// `knowledge_process_batch`, get one.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub struct HeartbeatFrame {
@@ -319,8 +320,8 @@ pub enum ProcessDocumentProgress {
 
 // ── knowledge_process_batch ──────────────────────────────────────────────────────────────────
 
-/// Sent once per batch item as it reaches its outcome. Items finish in list order except that a
-/// failed or blocked item may be reported earlier than slower earlier items.
+/// Sent once per batch item, strictly in list order: an item that reaches its outcome early (a
+/// validation failure, a blocked item) is held back until every earlier item has been reported.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub struct BatchItemFrame {
