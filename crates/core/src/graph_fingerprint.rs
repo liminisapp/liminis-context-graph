@@ -56,6 +56,30 @@ fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// Document-mode chunk names are minted as `<doc_id>::<12 hex>` per ingest (`mint_name`), so they
+/// differ between two runs of the same input exactly like a uuid does: blank the suffix.
+fn blank_minted(text: &str, doc_id: &str) -> String {
+    if doc_id.is_empty() {
+        return text.to_string();
+    }
+    let prefix = format!("{doc_id}::");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(&prefix) {
+        out.push_str(&rest[..i + prefix.len()]);
+        let after = &rest[i + prefix.len()..];
+        let hex = after.chars().take_while(|c| c.is_ascii_hexdigit()).count();
+        if hex == 12 {
+            out.push_str("<minted>");
+            rest = &after[hex..];
+        } else {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn list<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
     v.get(key)
         .and_then(Value::as_array)
@@ -110,11 +134,12 @@ impl GraphSnapshot {
         }
         let mut out_eps = Vec::new();
         for e in list(episodes, "episodes")? {
+            let doc_id = s(e, "doc_id");
             out_eps.push(EpisodeFp {
-                name: s(e, "name"),
+                name: blank_minted(&s(e, "name"), &doc_id),
                 content: s(e, "content"),
-                source_description: s(e, "source_description"),
-                doc_id: s(e, "doc_id"),
+                source_description: blank_minted(&s(e, "source_description"), &doc_id),
+                doc_id,
                 origin: s(e, "origin"),
                 superseded: e
                     .get("superseded_at")
@@ -224,6 +249,21 @@ mod tests {
         assert_ne!(a.fingerprint(), b.fingerprint());
         let d = a.diff(&b).unwrap();
         assert!(d.contains("edges") && d.contains("Dana left Acme"), "{d}");
+    }
+
+    #[test]
+    fn minted_document_chunk_names_are_blanked() {
+        assert_eq!(
+            blank_minted("doc-1::2529681bf028", "doc-1"),
+            "doc-1::<minted>"
+        );
+        assert_eq!(
+            blank_minted("notes/doc.md:doc-1::0b50063ea37d", "doc-1"),
+            "notes/doc.md:doc-1::<minted>"
+        );
+        // not a minted suffix: left alone
+        assert_eq!(blank_minted("doc-1::short", "doc-1"), "doc-1::short");
+        assert_eq!(blank_minted("note-0#0", ""), "note-0#0");
     }
 
     #[test]
