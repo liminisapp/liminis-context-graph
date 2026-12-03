@@ -145,6 +145,12 @@ pub trait Extractor: Send + Sync {
     fn extraction_identity(&self) -> Option<String> {
         None
     }
+
+    /// Cassette misses so far, by call type (issue #1006, ADR-1006): `Some` only for a cassette
+    /// replay, which reports them on `knowledge_status`. The default is `None`.
+    fn cassette_miss_counts(&self) -> Option<crate::cassette::MissCounts> {
+        None
+    }
 }
 
 /// Builds the `extract_edges` tool schema for the Anthropic tool-use call.

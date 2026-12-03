@@ -287,7 +287,7 @@ async fn call(method: &str, params: Value, state: &Arc<AppState>) -> Value {
 }
 
 fn doc_params(doc_id: &str, content: &str) -> Value {
-    json!({
+    json!({ "extraction_concurrency": 1,
         "doc_id": doc_id,
         "group_id": G,
         "content": content,
@@ -900,7 +900,7 @@ async fn chunked_frame_reports_adopted_and_to_extract() {
     let resp = handlers::dispatch(
         request(
             "knowledge_process_document",
-            json!({
+            json!({ "extraction_concurrency": 1,
                 "doc_id": DOC, "group_id": G, "content": NOTE, "title": "Design note",
                 "source_path": "notes/design.md", "reference_time": "2026-11-01T00:00:00Z",
                 "_progress_token": "t",

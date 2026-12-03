@@ -70,6 +70,21 @@ the replay; the service degrades it silently, so the harness marks the cassette'
 [ADR-0900](adr/0900-ingest-concurrency-connection-pool-and-cassette-rule.md) and
 [Ingest concurrency](retrieval-quality-evaluation.md#ingest-concurrency).
 
+### The ordered path: replay at N > 1 (issue #1006)
+
+`lcg-eval retrieval --ordered-ingest --ingest-concurrency N` sends the same chunk calls through
+`knowledge_process_batch` (batches of `--ordered-batch-size`, default 128). The service extracts up
+to N chunks at once but resolves and commits them in manifest order, so every
+`consolidate_summary` and `judge_duplicates` key sees the recorded state: this path **keeps N
+under `--replay-cassette`** (the pool path is still forced to 1), and a cassette it records is the
+N = 1 cassette. After ingest the run reads `knowledge_status.cassette_misses` and **fails on any
+miss**, then writes `graph_fingerprint.json` (the `lcg_core::graph_fingerprint` snapshot: entity
+names, kinds, aliases and summaries; edges by source, relation, target and fact; episodes) beside
+`report.json` and records its hash in the report. Two runs built the same graph exactly when their
+fingerprints match. `crates/core/tests/it/ordered_equivalence.rs` is the in-process version: it
+records at N = 1 and replays through the batch at N = 4 and 8 with zero misses and an equal
+fingerprint. See [ADR-1006](adr/1006-ordered-extraction-pipeline.md).
+
 ### Format
 
 A cassette is plain, uncompressed JSONL — one JSON object per line, no envelope. Each record

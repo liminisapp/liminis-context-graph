@@ -81,6 +81,116 @@ pub async fn dispatch_cancellable(
     .await
 }
 
+/// The JSON-RPC error a method's failure is reported as: its code, message and structured data.
+/// Shared by the dispatcher and by `knowledge_process_batch`'s per-item errors (issue #1006), so
+/// a batch item fails with exactly the error its own method would have returned.
+pub(crate) fn ipc_error_for(
+    e: &crate::error::Error,
+    policy: Option<&crate::write_policy::WritableGroups>,
+) -> crate::ipc::IpcError {
+    use crate::error::Error;
+    fn mk(code: i32, message: impl Into<String>, data: Value) -> crate::ipc::IpcError {
+        crate::ipc::IpcError {
+            code,
+            message: message.into(),
+            data: Some(data),
+        }
+    }
+    // A failure shared with joined requests (#914) keeps its own structured code.
+    let e = e.peeled();
+    match e {
+        Error::DbUnavailable(reason) => mk(
+            -32001,
+            "DB unavailable, recovery required",
+            json!({"reason": reason}),
+        ),
+        // A name-only resolution that matched several kinds (issue #615, D2/FR-006): a distinct
+        // code with the candidates as structured data, so a caller can retry with an explicit
+        // `kind` instead of parsing the message.
+        Error::AmbiguousEntity {
+            name,
+            group_id,
+            candidates,
+        } => mk(
+            -32002,
+            e.to_string(),
+            json!({
+                "reason": "ambiguous_entity",
+                "name": name,
+                "group_id": group_id,
+                "candidates": candidates,
+            }),
+        ),
+        // A group's identity-bearing set changed in a way that would reinterpret existing
+        // entities (issue #616, D1). Structured so a client can name the label.
+        Error::IdentitySetChangeRefused {
+            group_id,
+            label,
+            count,
+            ..
+        } => mk(
+            -32003,
+            e.to_string(),
+            json!({
+                "reason": "identity_set_change_refused",
+                "group_id": group_id,
+                "label": label,
+                "entity_count": count,
+            }),
+        ),
+        // `knowledge_move_document` refusals (issue #903): code `-32000` as before, now with
+        // every refused move's index and stable code as structured data.
+        Error::MoveRefused { refusals, .. } => mk(
+            -32000,
+            e.to_string(),
+            json!({"reason": "move_refused", "refusals": refusals}),
+        ),
+        // A write refused by the daemon-wide `--writable-groups` allow-list (issue #742).
+        Error::WriteRefused {
+            reason, group_ids, ..
+        } => mk(
+            -32004,
+            e.to_string(),
+            crate::write_policy::refusal_data(reason, group_ids, policy),
+        ),
+        // The request's `deadline_ms` passed before commit (issue #914, ADR-0914).
+        Error::DeadlineExceeded {
+            phase,
+            document,
+            units,
+        } => {
+            let mut data = json!({
+                "reason": "deadline_exceeded",
+                "phase": phase,
+                "committed": false,
+            });
+            if *document {
+                data["partial"] = json!(true);
+                // Issue #998: lets a client see whether a retry makes progress.
+                if let Some((done, remaining)) = units {
+                    data["units_done"] = json!(done);
+                    data["units_remaining"] = json!(remaining);
+                }
+            }
+            mk(-32006, e.to_string(), data)
+        }
+        // Strict mode (`_strict: true`) refused unknown top-level params (issue #937).
+        Error::InvalidParams { params, .. } => mk(
+            -32602,
+            e.to_string(),
+            json!({"reason": "unknown_params", "params": params}),
+        ),
+        Error::InvalidStrict { .. } => {
+            mk(-32602, e.to_string(), json!({"reason": "invalid_strict"}))
+        }
+        _ => crate::ipc::IpcError {
+            code: -32000,
+            message: e.to_string(),
+            data: None,
+        },
+    }
+}
+
 async fn dispatch_inner(
     req: IpcRequest,
     state: Arc<AppState>,
@@ -104,131 +214,14 @@ async fn dispatch_inner(
                 let result = crate::methods::merge_warnings(&method, &unknown_params, result);
                 (IpcResponse::ok(req.id, result), true)
             }
-            Err(e) => {
-                use crate::error::Error;
-                // A failure shared with joined requests (#914) keeps its own structured code.
-                let e = e.peeled();
-                match e {
-                    Error::DbUnavailable(reason) => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32001,
-                            "DB unavailable, recovery required",
-                            json!({"reason": reason}),
-                        ),
-                        false,
-                    ),
-                    // A name-only resolution that matched several kinds (issue #615, D2/FR-006): a
-                    // distinct code with the candidates as structured data, so a caller can retry
-                    // with an explicit `kind` instead of parsing the message.
-                    Error::AmbiguousEntity {
-                        name,
-                        group_id,
-                        candidates,
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32002,
-                            e.to_string(),
-                            json!({
-                                "reason": "ambiguous_entity",
-                                "name": name,
-                                "group_id": group_id,
-                                "candidates": candidates,
-                            }),
-                        ),
-                        false,
-                    ),
-                    // A group's identity-bearing set changed in a way that would reinterpret existing
-                    // entities (issue #616, D1). Structured so a client can name the label.
-                    Error::IdentitySetChangeRefused {
-                        group_id,
-                        label,
-                        count,
-                        ..
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32003,
-                            e.to_string(),
-                            json!({
-                                "reason": "identity_set_change_refused",
-                                "group_id": group_id,
-                                "label": label,
-                                "entity_count": count,
-                            }),
-                        ),
-                        false,
-                    ),
-                    // `knowledge_move_document` refusals (issue #903): code `-32000` as before, now
-                    // with every refused move's index and stable code as structured data.
-                    Error::MoveRefused { refusals, .. } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32000,
-                            e.to_string(),
-                            json!({"reason": "move_refused", "refusals": refusals}),
-                        ),
-                        false,
-                    ),
-                    // A write refused by the daemon-wide `--writable-groups` allow-list (issue #742).
-                    Error::WriteRefused {
-                        reason, group_ids, ..
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32004,
-                            e.to_string(),
-                            crate::write_policy::refusal_data(reason, group_ids, policy),
-                        ),
-                        false,
-                    ),
-                    // The request's `deadline_ms` passed before commit (issue #914, ADR-0914).
-                    Error::DeadlineExceeded {
-                        phase,
-                        document,
-                        units,
-                    } => {
-                        let mut data = json!({
-                            "reason": "deadline_exceeded",
-                            "phase": phase,
-                            "committed": false,
-                        });
-                        if *document {
-                            data["partial"] = json!(true);
-                            // Issue #998: lets a client see whether a retry makes progress.
-                            if let Some((done, remaining)) = units {
-                                data["units_done"] = json!(done);
-                                data["units_remaining"] = json!(remaining);
-                            }
-                        }
-                        (
-                            IpcResponse::err_with_data(req.id, -32006, e.to_string(), data),
-                            false,
-                        )
-                    }
-                    // Strict mode (`_strict: true`) refused unknown top-level params (issue #937).
-                    Error::InvalidParams { params, .. } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32602,
-                            e.to_string(),
-                            json!({"reason": "unknown_params", "params": params}),
-                        ),
-                        false,
-                    ),
-                    Error::InvalidStrict { .. } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32602,
-                            e.to_string(),
-                            json!({"reason": "invalid_strict"}),
-                        ),
-                        false,
-                    ),
-                    _ => (IpcResponse::err(req.id, -32000, e.to_string()), false),
-                }
-            }
+            Err(e) => (
+                IpcResponse::Err {
+                    jsonrpc: "2.0".to_string(),
+                    id: req.id,
+                    error: ipc_error_for(&e, policy),
+                },
+                false,
+            ),
         };
 
     state.sink.emit(TelemetryEvent::IpcCall {
@@ -325,6 +318,9 @@ async fn handle(
         }
         "knowledge_process_document" => {
             handle_knowledge_process_document(req, state, progress_tx, cancel).await
+        }
+        "knowledge_process_batch" => {
+            batch::handle_knowledge_process_batch(req, state, progress_tx, cancel).await
         }
         "knowledge_preview_chunks" => handle_knowledge_preview_chunks(req).await,
         "knowledge_add_episode" => handle_add_episode(req, state).await,
@@ -668,6 +664,11 @@ async fn handle_knowledge_status(state: Arc<AppState>, params: &Value) -> Result
     }
     if let Some(obj) = result.as_object_mut() {
         obj.insert("providers".to_string(), providers);
+        // Cassette replay only (issue #1006): misses by call type, which replay otherwise
+        // swallows (a `consolidate_summary` / `judge_duplicates` miss degrades silently).
+        if let Some(m) = state.extractor.cassette_miss_counts() {
+            obj.insert("cassette_misses".to_string(), json!(m));
+        }
         obj.insert(
             "search_min_score_default".to_string(),
             serde_json::json!(crate::search_config::default_min_score()),
@@ -1400,6 +1401,9 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
         .unwrap_or(CHUNK_TEXT_ADVISORY_MAX_CHARS_DEFAULT)
 }
 
+mod batch;
+mod chunk_ingest;
+
 async fn handle_knowledge_process_chunk(
     req: &IpcRequest,
     state: Arc<AppState>,
@@ -1410,108 +1414,12 @@ async fn handle_knowledge_process_chunk(
     // Issue #914: validated before any registration or work.
     let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
 
-    let chunk_text = p["chunk_text"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("chunk_text is required and must be non-empty".to_string()))?
-        .to_string();
-
-    // #293 / ADR-0293: refuse an oversized chunk before any splitting, extraction or write.
-    // Byte length (O(1)), like the document cap; distinct from the character-based advisory
-    // warning below, which stays unchanged for anything at or under this cap.
-    let chunk_cap = crate::request_limits::chunk_text_max_bytes();
-    if chunk_text.len() > chunk_cap {
-        return Err(Error::Ipc(format!(
-            "chunk_text_too_large: chunk_text is {} bytes, over the LCG_CHUNK_TEXT_MAX_BYTES cap \
-             of {chunk_cap} bytes; split the text into smaller chunks, use \
-             knowledge_process_document for whole documents, or raise LCG_CHUNK_TEXT_MAX_BYTES \
-             (nothing was extracted or written)",
-            chunk_text.len()
-        )));
-    }
-
-    let chunk_id = p["chunk_id"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("chunk_id is required".to_string()))?
-        .to_string();
-
-    let source_file = p["source_file"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("source_file is required".to_string()))?
-        .to_string();
-
-    let group_id = p["group_id"]
-        .as_str()
-        .unwrap_or(DEFAULT_GROUP_ID)
-        .to_string();
-    let attributes = attributes_param_to_string(&p["attributes"]);
-    let origin = crate::origin::parse_origin_param(p)?;
-
-    // `explicit_reference_time_us` is the parsed instant of a caller-supplied `reference_time`
-    // (none when omitted, i.e. "now"); the unchanged check (#858) reuses it rather than re-parsing.
-    let (ref_time, explicit_reference_time_us) = match p["reference_time"].as_str() {
-        Some(s) => {
-            let t = chrono::DateTime::parse_from_rfc3339(s)
-                .map_err(|_| Error::Ipc(format!("reference_time is not valid ISO 8601: {s}")))?;
-            (s.to_string(), Some(t.timestamp_micros()))
-        }
-        None => (chrono::Utc::now().to_rfc3339(), None),
-    };
-
-    // #407 FR-001/FR-006: purely observational — character count (not bytes), computed
-    // independent of add_episode's outcome, changing nothing about its inputs or the
-    // episode/WAL/DB path (FR-004, SC-005).
-    let chunk_text_chars = chunk_text.chars().count();
-    let threshold_chars = resolve_chunk_text_advisory_max_chars();
-
+    let ing = chunk_ingest::ChunkIngest::parse(p)?;
+    let (chunk_id, group_id) = (ing.chunk_id.clone(), ing.group_id.clone());
+    let (chunk_text_chars, threshold_chars) = (ing.chunk_text_chars, ing.threshold_chars);
+    let supersede = ing.supersede;
+    let view = ing.view();
     let start = Instant::now();
-    let source_desc = format!("{}:{}", source_file, chunk_id);
-    let source_type = if source_file.to_lowercase().ends_with(".json") {
-        SourceType::Json
-    } else {
-        SourceType::Text
-    };
-    // Issue #705, FR-003: resubmitting a `chunk_id` supersedes that chunk's earlier live episodes in
-    // this group once this ingest has fully succeeded. A multi-unit revision (one chunk split into
-    // several calls under the same `chunk_id`) sends `supersede: false` on every non-final unit and
-    // passes the episode uuids those units returned as `same_revision_episode_uuids` on the final
-    // one, which are then kept live. Stateless: a unit that fails means the final call never
-    // happens and the old episodes stay live.
-    let supersede = match &p["supersede"] {
-        Value::Null => true,
-        Value::Bool(b) => *b,
-        _ => return Err(Error::Ipc("supersede must be a boolean".to_string())),
-    };
-    let keep: Vec<String> = match &p["same_revision_episode_uuids"] {
-        Value::Null => Vec::new(),
-        Value::Array(a) => a
-            .iter()
-            .map(|v| {
-                v.as_str().map(str::to_string).ok_or_else(|| {
-                    Error::Ipc("same_revision_episode_uuids must be an array of strings".into())
-                })
-            })
-            .collect::<Result<_, _>>()?,
-        _ => {
-            return Err(Error::Ipc(
-                "same_revision_episode_uuids must be an array of strings".to_string(),
-            ))
-        }
-    };
-    // Issue #707: never defaulted from `source_file` — omitted means none (FR-001, FR-010).
-    let doc_id = optional_doc_id_param(&p["doc_id"])?;
-
-    let view = crate::chunk_unchanged::ChunkRequestView {
-        chunk_text: &chunk_text,
-        chunk_id: &chunk_id,
-        attributes: &attributes,
-        origin: origin.unwrap_or(crate::origin::Origin::Primary),
-        source_file: &source_file,
-        doc_id: doc_id.as_deref(),
-        explicit_reference_time_us,
-    };
 
     // Issue #914 (ADR-0914): the optional deadline. The clock starts here, after validation; its
     // token replaces the request's own at every pre-commit cancellation point, so it adds none.
@@ -1529,7 +1437,7 @@ async fn handle_knowledge_process_chunk(
     // It waits for that request (the leader) and returns its result, marked `joined`. Only a plain
     // supersede (`supersede` true, no `same_revision_episode_uuids`) takes part; anything else, and
     // a request that differs from the in-flight one, registers independently as before.
-    let joinable = supersede && keep.is_empty();
+    let joinable = supersede && ing.keep.is_empty();
     let fingerprint = crate::chunk_join::ChunkFingerprint::from_view(&view);
     // A leader's own `chunk_inflight` registration lives inside its `LeaderHandle` (released before
     // followers are woken); every other path holds the guard here.
@@ -1586,135 +1494,28 @@ async fn handle_knowledge_process_chunk(
     };
 
     let work = async {
-        // A resubmission identical to the chunk's single live episode is a no-op — no embed, no
-        // extract, no write, no WAL record. Runs only after every validation above (FR-008) and
-        // never for a multi-unit revision (FR-007). Fails closed: anything but one
-        // chunk-attributable live episode that matches on every compared field takes the ordinary
-        // supersede path below.
-        if supersede && keep.is_empty() && alone {
-            // Refusals (#616 identity drift) apply to a no-op exactly as to an ingest.
-            state.check_identity(&group_id)?;
-            let db = load_db(&state)?;
-            let (gid, cid) = (group_id.clone(), chunk_id.clone());
-            // Read under the shared lock, like the other read handlers, so a rebuild or clear in
-            // progress cannot be observed half-applied. Released before the ingest below, which
-            // takes the exclusive lock itself.
-            let live = {
-                let _read = state.write_lock.read().await;
-                tokio::task::spawn_blocking(move || {
-                    let conn = db.connect()?;
-                    conn.live_chunk_snapshot_for_chunk(&cid, &gid, &chrono::Utc::now().to_rfc3339())
-                })
-                .await??
-            };
-            if let Some(existing) = crate::chunk_unchanged::unchanged_episode_uuid(&live, &view) {
-                let existing = existing.to_string();
-                // "One document has one origin": a no-op must be refused exactly where the ingest
-                // it replaces would be (the matched row has the request's origin, but the
-                // document's other chunks may not).
-                if doc_id.is_some() {
-                    let db = load_db(&state)?;
-                    let (gid, cid, did) = (group_id.clone(), chunk_id.clone(), doc_id.clone());
-                    let org = origin.unwrap_or(crate::origin::Origin::Primary);
-                    let _read = state.write_lock.read().await;
-                    tokio::task::spawn_blocking(move || {
-                        let conn = db.connect()?;
-                        episode::check_origin_guards(&conn, &cid, &gid, org, did.as_deref(), true)
-                    })
-                    .await??;
-                }
-                return Ok::<Value, Error>(json!({
-                    "success": true,
-                    "status": "unchanged",
-                    "chunk_id": chunk_id,
-                    "source_file": source_file,
-                    "episode_uuid": existing,
-                }));
+        // A resubmission identical to the chunk's single live episode is a no-op. Runs only after
+        // every validation above (FR-008) and never for a multi-unit revision (FR-007).
+        if ing.noop_eligible() && alone {
+            if let Some(body) = ing.check_unchanged(&state).await? {
+                return Ok::<Value, Error>(body);
             }
         }
-        let opts = episode::EpisodeOpts {
-            supersede: if supersede {
-                episode::SupersedePolicy::ReviseChunk { keep: keep.clone() }
-            } else {
-                episode::SupersedePolicy::None
-            },
-            doc_id: doc_id.clone(),
-            origin,
-            // `chunk_id` is a chunk identity here: a derived/answer unit may not revise a primary
-            // one.
-            guard_chunk_collision: true,
-            // Issue #292: only this handler stamps `chunk`, which is what makes its own prior
-            // writes recognisable to a later revise.
-            write_path: episode::WritePath::Chunk,
-            document: None,
-            // Issue #853: store the two halves of `source_description` separately.
-            source_file: Some(source_file.clone()),
-            // Issue #861: per-request cancel (client disconnect) and phase progress. Issue #914:
-            // the cancel token is the deadline's child, and the phase cell names where a deadline
-            // landed.
-            cancel: Some(token.clone()),
-            progress: progress_tx,
-            phase: Some(phase.clone()),
-            retiring_episode_uuids: Vec::new(),
-        };
         let result = episode::add_episode_with_opts(
             Arc::clone(&state),
-            &chunk_id,
-            &chunk_text,
+            &ing.chunk_id,
+            &ing.chunk_text,
             "text",
-            &source_desc,
-            &ref_time,
-            &group_id,
-            source_type,
+            &ing.source_desc,
+            &ing.ref_time,
+            &ing.group_id,
+            ing.source_type,
             None,
-            &attributes,
-            opts,
+            &ing.attributes,
+            ing.episode_opts(token.clone(), progress_tx, Some(phase.clone())),
         )
         .await?;
-
-        let mut body = json!({
-            "success": true,
-            "chunk_id": chunk_id,
-            "superseded_episode_uuids": result.superseded_episode_uuids,
-            "source_file": source_file,
-            "episode_uuid": result.episode_uuid,
-            "nodes_extracted": result.nodes_extracted,
-            "edges_extracted": result.edges_extracted,
-            "edges_dropped_unresolvable": result.edges_dropped_unresolvable,
-            "edges_dropped_self_loop": result.edges_dropped_self_loop,
-            "dropped_edges": result.dropped_edges,
-            "edges_reclassified_unclassified": result.edges_reclassified_unclassified,
-            "edges_swapped": result.edges_swapped,
-            "edges_signature_mismatch": result.edges_signature_mismatch,
-            "edges_literal_object": result.edges_literal_object,
-            "edges_literal_repointed": result.edges_literal_repointed,
-            "edges_literal_misattached": result.edges_literal_misattached,
-            "edges_group_collapsed": result.edges_group_collapsed,
-            "edges_group_flagged": result.edges_group_flagged,
-            "edges_suspected_misattachment": result.edges_suspected_misattachment,
-            "entities_reclassified_unclassified": result.entities_reclassified_unclassified,
-            "entities_dropped_malformed": result.entities_dropped_malformed,
-            "entities_dropped_source_id": result.entities_dropped_source_id,
-            "edges_dropped_malformed": result.edges_dropped_malformed,
-            "edges_endpoint_duplicate_tie": result.edges_endpoint_duplicate_tie,
-            "dedup_paths": result.dedup_paths,
-        });
-        // Issue #292: present only when a same-named episode written by another path was left
-        // alone, so an unambiguous call's response is unchanged.
-        if !result.left_alone_episode_uuids.is_empty() {
-            body["left_alone_episode_uuids"] = json!(result.left_alone_episode_uuids);
-        }
-        // #407: oversize telemetry is the leader's alone — a joined request adds no extraction.
-        if chunk_text_chars > threshold_chars {
-            state.sink.emit(TelemetryEvent::ChunkTextOversized {
-                ts_ms: now_ms(),
-                chunk_id: chunk_id.clone(),
-                source_file: source_file.clone(),
-                chunk_text_chars,
-                threshold_chars,
-            });
-        }
-        Ok(body)
+        Ok(ing.result_body(&state, &result))
     };
     let outcome = work.await;
 
@@ -1773,8 +1574,16 @@ fn finish_chunk_response(
     if deadline.exceeded() {
         body["deadline_exceeded"] = json!(true);
     }
-    if chunk_text_chars > threshold_chars {
-        body["warning"] = json!({
+    if let Some(w) = oversize_warning(chunk_text_chars, threshold_chars) {
+        body["warning"] = w;
+    }
+    body
+}
+
+/// The `warning` block of an oversized `chunk_text` (#407), or `None` at or under the threshold.
+fn oversize_warning(chunk_text_chars: usize, threshold_chars: usize) -> Option<Value> {
+    (chunk_text_chars > threshold_chars).then(|| {
+        json!({
             "type": "chunk_text_oversized",
             "chunk_text_chars": chunk_text_chars,
             "recommended_max_chars": threshold_chars,
@@ -1785,9 +1594,8 @@ fn finish_chunk_response(
                  knowledge_process_document instead: the server chunks it by section, \
                  extracts only what changed and handles updates and removed sections."
             ),
-        });
-    }
-    body
+        })
+    })
 }
 
 /// Parses an optional RFC 3339 timestamp param; a present non-string or unparsable value is an
@@ -1813,20 +1621,13 @@ fn optional_string_param(p: &Value, key: &str) -> Result<Option<String>, Error> 
     }
 }
 
-/// `knowledge_process_document` (issue #785, ADR-0785): ingests one whole document under a
-/// completeness claim. The server chunks it, diffs it against the document's previous committed
-/// revision, extracts only added/changed chunks (with document context) and, once every chunk
-/// has succeeded, commits the revision — superseding changed chunks and retiring removed ones in
-/// one step. A failed call retires nothing. `_progress_token` streams per-chunk progress.
-async fn handle_knowledge_process_document(
-    req: &IpcRequest,
-    state: Arc<AppState>,
-    progress_tx: Option<UnboundedSender<Value>>,
-    cancel: tokio_util::sync::CancellationToken,
-) -> Result<Value, Error> {
-    let p = &req.params;
-    // Issue #914: validated before any work.
-    let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
+/// Parses a `knowledge_process_document` request's params (everything but `deadline_ms`); shared
+/// with the ordered batch method's document items (issue #1006).
+fn document_request_from_params(
+    p: &Value,
+    phase: Option<crate::deadline::PhaseCell>,
+    unit_counts: Option<crate::deadline::UnitCountsCell>,
+) -> Result<crate::document::DocumentRequest, Error> {
     let doc_id = optional_doc_id_param(&p["doc_id"])?.ok_or_else(|| {
         Error::Ipc(
             "doc_id is required: a document-mode ingest is a completeness claim about one document"
@@ -1845,10 +1646,7 @@ async fn handle_knowledge_process_document(
     let explicit_reference_time = optional_rfc3339_param(p, "reference_time")?;
     let reference_time_explicit = explicit_reference_time.is_some();
     let reference_time = explicit_reference_time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
-    let phase = crate::deadline::PhaseCell::new("chunked");
-    let unit_counts = crate::deadline::UnitCountsCell::new();
-    let request = crate::document::DocumentRequest {
+    Ok(crate::document::DocumentRequest {
         doc_id,
         group_id,
         content,
@@ -1858,10 +1656,31 @@ async fn handle_knowledge_process_document(
         effective_at: optional_rfc3339_param(p, "effective_at")?,
         reference_time,
         attributes: attributes_param_to_string(&p["attributes"]),
-        phase: Some(phase.clone()),
+        phase,
         reference_time_explicit,
-        unit_counts: Some(unit_counts.clone()),
-    };
+        unit_counts,
+        extraction_concurrency: parse_extraction_concurrency_param(&p["extraction_concurrency"])?,
+    })
+}
+
+/// `knowledge_process_document` (issue #785, ADR-0785): ingests one whole document under a
+/// completeness claim. The server chunks it, diffs it against the document's previous committed
+/// revision, extracts only added/changed chunks (with document context) and, once every chunk
+/// has succeeded, commits the revision — superseding changed chunks and retiring removed ones in
+/// one step. A failed call retires nothing. `_progress_token` streams per-chunk progress.
+async fn handle_knowledge_process_document(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+    progress_tx: Option<UnboundedSender<Value>>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<Value, Error> {
+    let p = &req.params;
+    // Issue #914: validated before any work.
+    let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
+    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
+    let phase = crate::deadline::PhaseCell::new("chunked");
+    let unit_counts = crate::deadline::UnitCountsCell::new();
+    let request = document_request_from_params(p, Some(phase.clone()), Some(unit_counts.clone()))?;
     let result = crate::document::process_document(state, request, progress_tx, deadline.token())
         .await
         .map_err(|e| match deadline.classify(e, phase.get(), true) {
@@ -1881,6 +1700,24 @@ async fn handle_knowledge_process_document(
         result["deadline_exceeded"] = json!(true);
     }
     Ok(result)
+}
+
+/// Parses the optional `extraction_concurrency` param (issue #1006): absent/null is `None` (use
+/// the configured default); an integer is taken as is (below 1 is treated as 1 by the engine);
+/// anything else is a validation error.
+fn parse_extraction_concurrency_param(v: &Value) -> Result<Option<usize>, Error> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => Ok(Some(i.clamp(1, i64::from(u32::MAX)) as usize)),
+            None => Err(Error::Ipc(
+                "extraction_concurrency must be an integer".to_string(),
+            )),
+        },
+        _ => Err(Error::Ipc(
+            "extraction_concurrency must be an integer".to_string(),
+        )),
+    }
 }
 
 /// `knowledge_preview_chunks` (issue #785, FR-006): the chunks `knowledge_process_document`

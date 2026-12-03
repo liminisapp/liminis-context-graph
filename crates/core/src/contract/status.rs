@@ -48,6 +48,26 @@ pub struct EpisodeBreakdownOptIn {
     pub episode_breakdown_unavailable: Option<String>,
 }
 
+/// Cassette misses by call type (issue #1006). Present only while the process replays a cassette.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct CassetteMisses {
+    pub extract: u64,
+    pub consolidate_summary: u64,
+    pub judge_duplicates: u64,
+    /// `classify_entities` + `classify_relations`.
+    pub other: u64,
+    pub total: u64,
+}
+
+/// The replay-only field #1006 adds to every `knowledge_status` shape.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct CassetteMissesOptIn {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cassette_misses: Option<CassetteMisses>,
+}
+
 /// Rows stored with a fallback zero vector because the embedder failed (#808).
 #[derive(JsonSchema)]
 #[allow(dead_code)]
@@ -196,6 +216,8 @@ pub struct StatusDegraded {
     pub search_min_score_default: f64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
+    #[serde(flatten)]
+    pub cassette_misses: CassetteMissesOptIn,
 }
 
 /// Database open and every core table readable.
@@ -237,6 +259,8 @@ pub struct StatusQueryable {
     pub search_min_score_default: f64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
+    #[serde(flatten)]
+    pub cassette_misses: CassetteMissesOptIn,
 }
 
 /// Database open but a core table is missing (ADR-0325): counts are `null`, never `0`.
@@ -276,6 +300,8 @@ pub struct StatusNotQueryable {
     pub search_min_score_default: f64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
+    #[serde(flatten)]
+    pub cassette_misses: CassetteMissesOptIn,
 }
 
 /// The three `knowledge_status` shapes. They are told apart by their required keys and types

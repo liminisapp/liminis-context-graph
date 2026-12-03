@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_process_batch. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_progress_token": {
+      "description": "Opt in to streamed progress: any non-null value makes the service write `{\"type\":\"progress\",...}` lines before the final result (see `<method>.progress.schema.json`). Reserved transport key; never reported as an unknown param.",
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "deadline_ms": {
+      "description": "Optional time budget for the whole batch in milliseconds. Unfinished items come back as error (started) or not_run; extractions not yet committed are discarded.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "extraction_concurrency": {
+      "description": "Extractions in flight at once across the whole batch (default LCG_EXTRACTION_CONCURRENCY, else 4; values below 1 mean 1, the maximum is 32).",
+      "type": "integer"
+    },
+    "items": {
+      "description": "The ordered ingest requests; commit order is list order.",
+      "items": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "document",
+              "chunk"
+            ],
+            "type": "string"
+          },
+          "params": {
+            "description": "Exactly the params of knowledge_process_document or knowledge_process_chunk (without deadline_ms / extraction_concurrency).",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "params"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1000,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "title": "knowledge_process_batch params",
+  "type": "object"
+}

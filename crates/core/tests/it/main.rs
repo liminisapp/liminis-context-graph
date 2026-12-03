@@ -81,6 +81,7 @@ mod merge_entities;
 mod method_table;
 mod move_document;
 mod ontology_integration;
+mod ordered_equivalence;
 mod own_source_id_filter;
 mod passage_hybrid_search;
 mod passage_query_variants;

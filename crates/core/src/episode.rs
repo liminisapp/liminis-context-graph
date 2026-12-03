@@ -661,7 +661,16 @@ type PhaseCOutcome = (
     usize,
 );
 
-struct ActiveWriteGuard(Arc<std::sync::atomic::AtomicUsize>);
+/// Counts a write in flight until dropped, so `rebuild_from_wal` can gate on it.
+pub struct ActiveWriteGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+/// Registers a write in flight for as long as the returned guard lives (issue #1006: the ordered
+/// batch holds one across the whole run, between the guards of its individual commits).
+pub fn active_write_guard(state: &AppState) -> ActiveWriteGuard {
+    state.active_writes.fetch_add(1, Ordering::Relaxed);
+    ActiveWriteGuard(Arc::clone(&state.active_writes))
+}
+
 impl Drop for ActiveWriteGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -1330,8 +1339,145 @@ pub async fn add_episode(
     .await
 }
 
+/// What the origin-guard pre-check needs (issue #752).
+#[derive(Debug, Clone)]
+pub struct GuardArgs {
+    pub origin: crate::origin::Origin,
+    pub doc_id: Option<String>,
+    pub guard_chunk_collision: bool,
+}
+
+/// Owned inputs of the extraction half (Phase A) of the episode pipeline (issue #1006,
+/// ADR-1006). Owned so the extraction future is `'static` and can be run beside others.
+#[derive(Debug, Clone)]
+pub struct ExtractInput {
+    pub name: String,
+    pub body: String,
+    pub group_id: String,
+    pub source_type: SourceType,
+    pub custom_instructions: Option<String>,
+    pub reference_time: String,
+    /// The rendered `<DOCUMENT_CONTEXT>` block (document mode).
+    pub document_context: Option<String>,
+    /// [`DocumentEpisode::fingerprint_base`]; empty stores no fingerprint.
+    pub fingerprint_base: String,
+    /// `Some` runs the origin-guard pre-check before extracting (the N = 1 order). `None` leaves
+    /// it to [`resolve_and_commit_episode`], which then runs it first.
+    pub guard: Option<GuardArgs>,
+}
+
+/// The output of [`extract_episode`]: everything the extraction half produced, owned, plus the
+/// per-item snapshot (resolved ontology, fingerprint) both halves share.
+pub struct ExtractedEpisode {
+    pub(crate) content_embedding: Vec<f32>,
+    pub(crate) outcome: ExtractionOutcome,
+    pub(crate) ontology: Option<Arc<Ontology>>,
+    pub(crate) fingerprint: Option<String>,
+    pub(crate) guard_checked: bool,
+}
+
+/// Runs the origin guards (issue #752) against the committed graph. Phase C re-runs them under
+/// the write lock as the authority; this is the cheap early refusal.
+pub(crate) async fn precheck_origin_guard(
+    state: &Arc<AppState>,
+    name: &str,
+    group_id: &str,
+    g: &GuardArgs,
+) -> Result<(), Error> {
+    if guard_needed(g.origin, g.doc_id.as_deref(), g.guard_chunk_collision) {
+        let db_g = load_db(state)?;
+        let (n, gid, d, c, origin) = (
+            name.to_string(),
+            group_id.to_string(),
+            g.doc_id.clone(),
+            g.guard_chunk_collision,
+            g.origin,
+        );
+        tokio::task::spawn_blocking(move || {
+            let conn = db_g.connect()?;
+            check_origin_guards(&conn, &n, &gid, origin, d.as_deref(), c)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+/// The extraction half (Phase A) of [`add_episode_with_opts`]: embeds the body and runs the
+/// extractor. It reads no committed graph state, so several can run at once; everything that
+/// does read it (citation filter, salvage, resolution, commit) is in
+/// [`resolve_and_commit_episode`] (issue #1006).
+///
+/// Snapshots the ontology and extraction fingerprint once, so both halves use the same ones.
+pub async fn extract_episode(
+    state: Arc<AppState>,
+    input: ExtractInput,
+    cancel: CancellationToken,
+    progress: Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>,
+    phase: Option<crate::deadline::PhaseCell>,
+) -> Result<ExtractedEpisode, Error> {
+    // Identity-bearing-set guard (issue #616, D1): a group whose ontology changed the
+    // identity-bearing set in a way that would reinterpret existing entities is refused here,
+    // before any extraction, without touching data or other groups.
+    state.check_identity(&input.group_id)?;
+
+    // Origin guards (issue #752, FR-012/FR-013), cheap and before any extraction: nothing has been
+    // written, so a refusal leaves the graph and the WAL untouched.
+    let guard_checked = match &input.guard {
+        Some(g) => {
+            precheck_origin_guard(&state, &input.name, &input.group_id, g).await?;
+            true
+        }
+        None => false,
+    };
+
+    // Resolves this group's own ontology file if one exists, else falls back to the
+    // workspace-wide ontology (FR-001, FR-002, FR-005) — governs extraction guidance, strict-mode
+    // validation, and (via `ancestor_map`) canonicalization for this group only.
+    let resolved_ontology = state.resolve_ontology(&input.group_id);
+    let ontology_ref = resolved_ontology.as_deref();
+    // Issue #998: completed here, against the very ontology and extractor this call extracts
+    // with, so a reload landing mid-ingest cannot stamp a fingerprint the unit was not made under.
+    let extraction_fingerprint: Option<String> = Some(&input.fingerprint_base)
+        .filter(|b| !b.is_empty())
+        .and_then(|b| crate::document::adopt::finalize(&state, b, ontology_ref));
+    let extract_opts = ExtractOptions {
+        episode_body: &input.body,
+        group_id: &input.group_id,
+        source_type: input.source_type,
+        custom_instructions: input.custom_instructions.as_deref(),
+        reference_time: &input.reference_time,
+        ontology: ontology_ref,
+        chunk_key: Some(&input.name),
+        document_context: input.document_context.as_deref(),
+    };
+    // Phase A runs embed and extract concurrently; the two frames are start-of-phase markers
+    // emitted in a fixed order (issue #861).
+    enter_phase(&phase, &progress, "embed");
+    enter_phase(&phase, &progress, "extract");
+    let (content_embedding, outcome): (Vec<f32>, ExtractionOutcome) = tokio::select! {
+        result = async {
+            tokio::try_join!(
+                state.embedder.embed(&input.body, EmbedRole::Document),
+                state.extractor.extract(extract_opts)
+            )
+        } => result?,
+        _ = cancel.cancelled() => {
+            note_cancelled(&state);
+            return Err(Error::Cancelled);
+        }
+    };
+    Ok(ExtractedEpisode {
+        content_embedding,
+        outcome,
+        ontology: resolved_ontology,
+        fingerprint: extraction_fingerprint,
+        guard_checked,
+    })
+}
+
 /// [`add_episode`] with [`EpisodeOpts`] — the entry point `knowledge_process_chunk` uses to
-/// supersede the chunk's earlier episodes (issue #705).
+/// supersede the chunk's earlier episodes (issue #705). Runs [`extract_episode`] then
+/// [`resolve_and_commit_episode`] in sequence (issue #1006).
 #[allow(clippy::too_many_arguments)]
 pub async fn add_episode_with_opts(
     state: Arc<AppState>,
@@ -1346,38 +1492,93 @@ pub async fn add_episode_with_opts(
     attributes: &str,
     opts: EpisodeOpts,
 ) -> Result<AddEpisodeResult, Error> {
+    // Track write in flight so rebuild_from_wal can gate on active writes.
+    state.active_writes.fetch_add(1, Ordering::Relaxed);
+    let _active_guard = ActiveWriteGuard(Arc::clone(&state.active_writes));
+    let cancel = opts
+        .cancel
+        .clone()
+        .unwrap_or_else(|| state.cancel_token.clone());
+    let input = ExtractInput {
+        name: name.to_string(),
+        body: body.to_string(),
+        group_id: group_id.to_string(),
+        source_type,
+        custom_instructions: custom_instructions.map(str::to_string),
+        reference_time: reference_time.to_string(),
+        document_context: opts.document.as_ref().map(|d| d.context.clone()),
+        fingerprint_base: opts
+            .document
+            .as_ref()
+            .map(|d| d.fingerprint_base.clone())
+            .unwrap_or_default(),
+        guard: Some(GuardArgs {
+            origin: opts.origin.unwrap_or(crate::origin::Origin::Primary),
+            doc_id: opts.doc_id.clone(),
+            guard_chunk_collision: opts.guard_chunk_collision,
+        }),
+    };
+    let extracted = extract_episode(
+        Arc::clone(&state),
+        input,
+        cancel,
+        opts.progress.clone(),
+        opts.phase.clone(),
+    )
+    .await?;
+    resolve_and_commit_episode(
+        state,
+        name,
+        body,
+        source,
+        source_description,
+        reference_time,
+        group_id,
+        source_type,
+        custom_instructions,
+        attributes,
+        opts,
+        extracted,
+    )
+    .await
+}
+
+/// The ordered half (Phases B and C) of [`add_episode_with_opts`]: everything after the extractor
+/// returns — the pre-extraction graph reads that must see earlier items' commits (origin guard if
+/// not already run, citation targets), the pure post-processing, name/summary/fact embeds,
+/// salvage, entity resolution, and the commit (issue #1006, ADR-1006).
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_and_commit_episode(
+    state: Arc<AppState>,
+    name: &str,
+    body: &str,
+    source: &str,
+    source_description: &str,
+    reference_time: &str,
+    group_id: &str,
+    source_type: SourceType,
+    custom_instructions: Option<&str>,
+    attributes: &str,
+    opts: EpisodeOpts,
+    extracted: ExtractedEpisode,
+) -> Result<AddEpisodeResult, Error> {
+    let _ = (source_type, custom_instructions);
     // Per-request token (issue #861), else the shutdown token: every pre-commit cancellation
     // point below reads this one.
     let cancel = opts
         .cancel
         .clone()
         .unwrap_or_else(|| state.cancel_token.clone());
-    // Track write in flight so rebuild_from_wal can gate on active writes.
     state.active_writes.fetch_add(1, Ordering::Relaxed);
     let _active_guard = ActiveWriteGuard(Arc::clone(&state.active_writes));
-
-    // Identity-bearing-set guard (issue #616, D1): a group whose ontology changed the
-    // identity-bearing set in a way that would reinterpret existing entities is refused here,
-    // before any extraction, without touching data or other groups.
-    state.check_identity(group_id)?;
-
-    // Origin guards (issue #752, FR-012/FR-013), cheap and before any extraction: nothing has been
-    // written, so a refusal leaves the graph and the WAL untouched. Re-run under the write lock
-    // before Phase C's first mutation, which is the authority.
     let origin = opts.origin.unwrap_or(crate::origin::Origin::Primary);
-    if guard_needed(origin, opts.doc_id.as_deref(), opts.guard_chunk_collision) {
-        let db_g = load_db(&state)?;
-        let (n, g, d, c) = (
-            name.to_string(),
-            group_id.to_string(),
-            opts.doc_id.clone(),
-            opts.guard_chunk_collision,
-        );
-        tokio::task::spawn_blocking(move || {
-            let conn = db_g.connect()?;
-            check_origin_guards(&conn, &n, &g, origin, d.as_deref(), c)
-        })
-        .await??;
+    if !extracted.guard_checked {
+        let g = GuardArgs {
+            origin,
+            doc_id: opts.doc_id.clone(),
+            guard_chunk_collision: opts.guard_chunk_collision,
+        };
+        precheck_origin_guard(&state, name, group_id, &g).await?;
     }
 
     // Citation targets (issue #824, ADR-0824): `[[wikilink]]` targets in the body that could be a
@@ -1415,50 +1616,15 @@ pub async fn add_episode_with_opts(
         }
     };
 
-    // ── Phase A: concurrent HTTP (no lock) ────────────────────────────────────
-    // Resolves this group's own ontology file if one exists, else falls back to the
-    // workspace-wide ontology (FR-001, FR-002, FR-005) — governs extraction guidance, strict-mode
-    // validation, and (via `ancestor_map` below) canonicalization for this group only.
-    let resolved_ontology = state.resolve_ontology(group_id);
+    let resolved_ontology = extracted.ontology;
     let ontology_ref = resolved_ontology.as_deref();
     // Literal-object edges (#823, ADR-0823): the same predicate that renders the edge prompt's
     // literal-value rule decides whether a name-level self-reference is the sanctioned
     // literal-object form (kept, stored as a self-loop) or an error (dropped, as before).
     let literal_object_mode = crate::prompts::literal_object_edges_enabled(ontology_ref);
-    let document_context = opts.document.as_ref().map(|d| d.context.clone());
-    // Issue #998: completed here, against the very ontology and extractor this call extracts
-    // with, so a reload landing mid-ingest cannot stamp a fingerprint the unit was not made under.
-    let extraction_fingerprint: Option<String> = opts
-        .document
-        .as_ref()
-        .filter(|d| !d.fingerprint_base.is_empty())
-        .and_then(|d| crate::document::adopt::finalize(&state, &d.fingerprint_base, ontology_ref));
-    let extract_opts = ExtractOptions {
-        episode_body: body,
-        group_id,
-        source_type,
-        custom_instructions,
-        reference_time,
-        ontology: ontology_ref,
-        chunk_key: Some(name),
-        document_context: document_context.as_deref(),
-    };
-    // Phase A runs embed and extract concurrently; the two frames are start-of-phase markers
-    // emitted in a fixed order (issue #861).
-    enter_phase(&opts.phase, &opts.progress, "embed");
-    enter_phase(&opts.phase, &opts.progress, "extract");
-    let (content_embedding, extraction_outcome): (Vec<f32>, ExtractionOutcome) = tokio::select! {
-        result = async {
-            tokio::try_join!(
-                state.embedder.embed(body, EmbedRole::Document),
-                state.extractor.extract(extract_opts)
-            )
-        } => result?,
-        _ = cancel.cancelled() => {
-            note_cancelled(&state);
-            return Err(Error::Cancelled);
-        }
-    };
+    let extraction_fingerprint = extracted.fingerprint;
+    let content_embedding = extracted.content_embedding;
+    let extraction_outcome = extracted.outcome;
     let mut extraction = extraction_outcome.result;
     // Parse-time salvage count (#342 FR-003) — folded together with the empty-name `retain`'s
     // count below (FR-007) into one counter, since both represent the same observable outcome

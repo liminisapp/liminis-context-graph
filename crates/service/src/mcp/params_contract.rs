@@ -165,8 +165,9 @@ mod tests {
 
     #[test]
     fn streaming_flags_agree_with_the_mcp_registry() {
-        // The MCP server forwards progress for seven methods; core says nine stream over IPC
-        // (process_chunk/process_document stream their phases but not over MCP notifications).
+        // The MCP server forwards progress for seven methods; core says ten stream over IPC
+        // (process_chunk/process_document/process_batch stream their phases but not over MCP
+        // notifications).
         for t in tools::registry() {
             if tools::is_streaming_method(t.name) {
                 assert!(methods::find(t.name).unwrap().streams, "{}", t.name);
@@ -179,7 +180,11 @@ mod tests {
             .collect();
         assert_eq!(
             ipc_only,
-            BTreeSet::from(["knowledge_process_chunk", "knowledge_process_document"])
+            BTreeSet::from([
+                "knowledge_process_batch",
+                "knowledge_process_chunk",
+                "knowledge_process_document"
+            ])
         );
     }
 

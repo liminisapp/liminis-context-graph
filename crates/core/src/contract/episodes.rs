@@ -108,6 +108,100 @@ pub enum DocumentStatus {
     Unchanged,
 }
 
+// ── knowledge_process_batch ───────────────────────────────────────────────────────────────────
+
+/// `item.kind`.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum BatchItemKind {
+    Document,
+    Chunk,
+}
+
+/// How one batch item ended.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum BatchItemStatus {
+    /// Committed; `result` is the item's own method result.
+    Ok,
+    /// Failed (validation, extraction or commit); `error` says why. Nothing of the item was
+    /// committed beyond what its own method would leave behind.
+    Error,
+    /// Not committed because an earlier item for the same document or `chunk_id` failed
+    /// (`blocked_by_item`).
+    Blocked,
+    /// Never started: the batch was cancelled or hit its `deadline_ms` first.
+    NotRun,
+}
+
+/// A per-item error.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct BatchItemError {
+    /// The JSON-RPC code the item's own method would have used: `-32006` deadline, `-32003`
+    /// identity-set change refused, `-32002` ambiguous entity, `-32001` DB unavailable, `-32000`
+    /// everything else (including cancellation).
+    pub code: i64,
+    pub message: String,
+    /// The structured `error.data` the item's own method would have returned, when it has one
+    /// (for example `reason: "deadline_exceeded"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+/// One entry of the batch result, at the index of its request item.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct BatchItemResult {
+    /// Position in the request's `items`.
+    pub index: u64,
+    /// `document` or `chunk` (as submitted; anything else is an `error` item).
+    pub kind: String,
+    pub status: BatchItemStatus,
+    /// The item's result, exactly as `knowledge_process_chunk` / `knowledge_process_document`
+    /// returns it (an object); present when `status` is `ok`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    /// Present when `status` is `error` or `blocked`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<BatchItemError>,
+    /// The earliest failed item that blocked this one; present when `status` is `blocked`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_by_item: Option<u64>,
+}
+
+/// Item counts by outcome.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct BatchCounts {
+    pub total: u64,
+    pub ok: u64,
+    pub error: u64,
+    pub blocked: u64,
+    pub not_run: u64,
+}
+
+/// Result of `knowledge_process_batch`. A failing item is reported in `items`, not as a
+/// JSON-RPC error; only a malformed request (no `items`, too many, a bad `deadline_ms`) is.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ProcessBatchResult {
+    /// `true` when every item is `ok`.
+    pub success: bool,
+    /// The extraction concurrency the batch ran with.
+    pub extraction_concurrency: u64,
+    /// One entry per request item, in request order.
+    pub items: Vec<BatchItemResult>,
+    pub counts: BatchCounts,
+    pub duration_seconds: f64,
+    /// Present (`true`) when the batch's `deadline_ms` passed; unfinished items are `error`
+    /// (started) or `not_run`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline_exceeded: Option<bool>,
+}
+
 /// Result of `knowledge_process_document`: the report of one document ingest.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
@@ -789,6 +883,14 @@ pub struct GetEntitiesBySourceResult {
 
 pub(super) fn schemas() -> Vec<(&'static str, Value)> {
     vec![
+        (
+            "knowledge_process_batch",
+            schema_of::<ProcessBatchResult>(
+                "knowledge_process_batch",
+                "Result of knowledge_process_batch: one outcome per ordered ingest item, plus \
+                 counts.",
+            ),
+        ),
         (
             "knowledge_process_document",
             schema_of::<ProcessDocumentResult>(

@@ -42,6 +42,15 @@ pub(super) fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "knowledge_process_batch",
+            progress_schema_of::<ProcessBatchProgress>(
+                "knowledge_process_batch",
+                "Progress frames streamed by knowledge_process_batch: one `item` frame per item, \
+                 in list order, once it and every earlier item have an outcome, plus the transport \
+                 heartbeat.",
+            ),
+        ),
+        (
             "knowledge_rebuild_from_wal",
             progress_schema_of::<RebuildProgress>(
                 "knowledge_rebuild_from_wal",
@@ -121,6 +130,7 @@ const_str! {
     phase_chunked => "chunked",
     phase_extracting => "extracting",
     phase_committing => "committing",
+    phase_item => "item",
 }
 
 /// `phase` of a `knowledge_process_chunk` frame.
@@ -145,7 +155,8 @@ fn cancelled_false(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 /// every 10 seconds while a streaming request is in flight, so an idle client socket does not
 /// time out during a slow phase. Exactly `{"type":"progress","phase":"heartbeat"}`; it carries
 /// no counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the
-/// cooperative methods, `knowledge_process_chunk` and `knowledge_process_document`, get one.
+/// cooperative methods, `knowledge_process_chunk`, `knowledge_process_document` and
+/// `knowledge_process_batch`, get one.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub struct HeartbeatFrame {
@@ -304,6 +315,42 @@ pub enum ProcessDocumentProgress {
     Chunked(DocumentChunkedFrame),
     Extracting(DocumentExtractingFrame),
     Committing(DocumentCommittingFrame),
+    Heartbeat(HeartbeatFrame),
+}
+
+// ── knowledge_process_batch ──────────────────────────────────────────────────────────────────
+
+/// Sent once per batch item, strictly in list order: an item that reaches its outcome early (a
+/// validation failure, a blocked item) is held back until every earlier item has been reported.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct BatchItemFrame {
+    /// Always `progress`.
+    #[serde(rename = "type")]
+    #[schemars(schema_with = "type_progress")]
+    pub kind: String,
+    /// Always `item`.
+    #[schemars(schema_with = "phase_item")]
+    pub phase: String,
+    /// Position in the request's `items`.
+    pub index: u64,
+    /// The item's `kind`.
+    #[serde(rename = "kind")]
+    pub item_kind: String,
+    /// `ok`, `error`, `blocked` or `not_run`.
+    pub status: super::episodes::BatchItemStatus,
+    /// Items reported so far: frames go out in list order, so this is `index + 1`.
+    pub done: u64,
+    /// Items in the batch.
+    pub total: u64,
+}
+
+/// A `knowledge_process_batch` frame.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+pub enum ProcessBatchProgress {
+    Item(BatchItemFrame),
     Heartbeat(HeartbeatFrame),
 }
 

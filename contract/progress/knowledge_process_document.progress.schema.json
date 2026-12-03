@@ -141,7 +141,7 @@
       "type": "object"
     },
     "HeartbeatFrame": {
-      "description": "Keep-alive written by the **transport** (`lcg-service` `connection.rs`), not by the handler,\nevery 10 seconds while a streaming request is in flight, so an idle client socket does not\ntime out during a slow phase. Exactly `{\"type\":\"progress\",\"phase\":\"heartbeat\"}`; it carries\nno counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the\ncooperative methods, `knowledge_process_chunk` and `knowledge_process_document`, get one.",
+      "description": "Keep-alive written by the **transport** (`lcg-service` `connection.rs`), not by the handler,\nevery 10 seconds while a streaming request is in flight, so an idle client socket does not\ntime out during a slow phase. Exactly `{\"type\":\"progress\",\"phase\":\"heartbeat\"}`; it carries\nno counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the\ncooperative methods, `knowledge_process_chunk`, `knowledge_process_document` and\n`knowledge_process_batch`, get one.",
       "properties": {
         "phase": {
           "const": "heartbeat",

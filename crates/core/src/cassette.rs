@@ -52,6 +52,7 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -474,6 +475,55 @@ impl Extractor for RecordingExtractor {
 #[derive(Debug)]
 pub struct ReplayingExtractor {
     index: HashMap<String, Value>,
+    misses: Arc<MissCounters>,
+}
+
+/// Cassette misses by call type (issue #1006, ADR-1006). The dedup adapter and
+/// `merged_summary_for` swallow a [`Error::CassetteMiss`] into "not a duplicate" / the summary
+/// fallback, so without a counter a graph divergence caused by a miss is silent (ADR-0900). The
+/// count is taken where the miss is created, before anything can swallow it.
+#[derive(Debug, Default)]
+pub struct MissCounters {
+    extract: AtomicU64,
+    consolidate_summary: AtomicU64,
+    judge_duplicates: AtomicU64,
+    other: AtomicU64,
+}
+
+/// A snapshot of [`MissCounters`]; `other` is `classify_entities` + `classify_relations`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct MissCounts {
+    pub extract: u64,
+    pub consolidate_summary: u64,
+    pub judge_duplicates: u64,
+    pub other: u64,
+    pub total: u64,
+}
+
+impl MissCounters {
+    fn bump(&self, call_type: &str) {
+        let c = match call_type {
+            "extract" => &self.extract,
+            "consolidate_summary" => &self.consolidate_summary,
+            "judge_duplicates" => &self.judge_duplicates,
+            _ => &self.other,
+        };
+        c.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> MissCounts {
+        let extract = self.extract.load(AtomicOrdering::Relaxed);
+        let consolidate_summary = self.consolidate_summary.load(AtomicOrdering::Relaxed);
+        let judge_duplicates = self.judge_duplicates.load(AtomicOrdering::Relaxed);
+        let other = self.other.load(AtomicOrdering::Relaxed);
+        MissCounts {
+            extract,
+            consolidate_summary,
+            judge_duplicates,
+            other,
+            total: extract + consolidate_summary + judge_duplicates + other,
+        }
+    }
 }
 
 impl ReplayingExtractor {
@@ -483,13 +533,20 @@ impl ReplayingExtractor {
         for record in records {
             index.insert(record.key, record.response);
         }
-        Ok(Self { index })
+        let misses = Arc::new(MissCounters::default());
+        Ok(Self { index, misses })
+    }
+
+    /// This extractor's miss counters (for in-process tests).
+    pub fn misses(&self) -> Arc<MissCounters> {
+        Arc::clone(&self.misses)
     }
 
     /// Returns the recorded response for `key`, or a [`Error::CassetteMiss`] identifying the
     /// call type and key when no recorded entry matches (FR-003/SC-002).
     fn pop(&self, call_type: &str, key: &str) -> Result<Value, Error> {
         self.index.get(key).cloned().ok_or_else(|| {
+            self.misses.bump(call_type);
             Error::CassetteMiss(format!(
                 "no cassette record for {call_type} call with key {key}"
             ))
@@ -501,6 +558,10 @@ impl Extractor for ReplayingExtractor {
     /// A recorded response is a pure function of its request key (issue #998).
     fn extraction_identity(&self) -> Option<String> {
         Some("cassette-replay".to_string())
+    }
+
+    fn cassette_miss_counts(&self) -> Option<MissCounts> {
+        Some(self.misses.snapshot())
     }
 
     fn extract<'a>(
@@ -981,6 +1042,37 @@ mod tests {
         assert!(
             matches!(err, Error::CassetteMiss(_)),
             "expected CassetteMiss, got {err:?}"
+        );
+    }
+
+    /// Issue #1006: every miss is counted by call type where it is created, including the ones the
+    /// dedup adapter and the summary merge swallow, so a zero count is evidence of a complete replay.
+    #[tokio::test]
+    async fn replay_counts_misses_by_call_type() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cassette.jsonl");
+        CassetteWriter::open(&path).unwrap();
+        let rep = ReplayingExtractor::load(&path).unwrap();
+        let misses = rep.misses();
+        assert_eq!(misses.snapshot(), MissCounts::default());
+        assert!(rep.extract(opts("never recorded")).await.is_err());
+        assert!(rep.consolidate_summary("Bob", "old", "new").await.is_err());
+        assert!(rep.consolidate_summary("Bob", "a", "b").await.is_err());
+        assert!(rep
+            .judge_duplicates(&[judge_pair("Bob", "Robert")])
+            .await
+            .is_err());
+        assert!(rep.classify_entities(&[("a", "b")], None).await.is_err());
+        let c = misses.snapshot();
+        assert_eq!(
+            (
+                c.extract,
+                c.consolidate_summary,
+                c.judge_duplicates,
+                c.other,
+                c.total
+            ),
+            (1, 2, 1, 1, 5)
         );
     }
 

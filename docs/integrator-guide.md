@@ -273,6 +273,37 @@ call("knowledge_delete_by_source", {
 })
 ```
 
+### Ingesting faster: parallel extraction, in-order commit
+
+A rebuild is bound by extraction calls. LCG can run several at once without changing the graph:
+extraction reads no graph state, so it runs up to N at a time, while resolution and commit stay
+one item at a time in order ([ADR-1006](adr/1006-ordered-extraction-pipeline.md), feature
+`ordered_ingest`).
+
+- **One document.** `knowledge_process_document` already extracts up to N of its units at once
+  (`extraction_concurrency`, default `LCG_EXTRACTION_CONCURRENCY`, else 4). A large note that
+  needed several deadline-bounded calls now needs fewer.
+- **Many documents.** Send an ordered list to `knowledge_process_batch`: `items: [{kind:
+  "document" | "chunk", params: {...the existing method's params...}}]`, with one batch-level
+  `extraction_concurrency` and `deadline_ms`. You get the graph that ingesting the same list one
+  at a time builds, with per-item results (`ok`, `error`, `blocked`, `not_run`).
+- **Not N connections.** N connections each calling `knowledge_process_document` are faster too,
+  and with #1005 create no exact-name duplicates, but resolution follows whichever call commits
+  first (ADR-0029), so the graph can differ from run to run. Prefer the batch.
+- **Keep same-key work serial.** Never run two operations on the same document or `chunk_id` at
+  once: ingest, `knowledge_supersede_document`, unlink (`knowledge_delete_by_source`,
+  `knowledge_delete_chunk_episode`) and `knowledge_mark_chunk_removed`. Inside one batch, list
+  order handles it: a later item it conflicts with waits for the earlier one and is `blocked` if
+  it failed. Items conflict on the same `chunk_id`, and a document item conflicts with every item
+  of its `doc_id`; two chunk items that only share a `doc_id` do not conflict, so they extract in
+  parallel and a failed one does not block its siblings.
+- **Choosing N and the deadline.** N = 4 matches the sidecar pools (ADR-0039/0042); for an HTTP
+  extraction endpoint use its concurrency limit. A call at N extracts roughly N times as many units
+  in the same `deadline_ms`, up to that limit. At a deadline, finished-but-uncommitted extractions
+  (at most N − 1) are discarded and redone on retry; committed units are adopted (ADR-0998).
+- The "same graph" guarantee assumes no other writer touches the group meanwhile; other
+  connections' writes interleave under the write lock as usual.
+
 ## Search
 
 Two searches, for two questions.

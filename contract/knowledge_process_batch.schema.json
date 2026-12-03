@@ -1,0 +1,163 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "BatchCounts": {
+      "description": "Item counts by outcome.",
+      "properties": {
+        "blocked": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "not_run": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "ok",
+        "error",
+        "blocked",
+        "not_run"
+      ],
+      "type": "object"
+    },
+    "BatchItemError": {
+      "description": "A per-item error.",
+      "properties": {
+        "code": {
+          "description": "The JSON-RPC code the item's own method would have used: `-32006` deadline, `-32003`\nidentity-set change refused, `-32002` ambiguous entity, `-32001` DB unavailable, `-32000`\neverything else (including cancellation).",
+          "type": "integer"
+        },
+        "data": {
+          "description": "The structured `error.data` the item's own method would have returned, when it has one\n(for example `reason: \"deadline_exceeded\"`)."
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "BatchItemResult": {
+      "description": "One entry of the batch result, at the index of its request item.",
+      "properties": {
+        "blocked_by_item": {
+          "description": "The earliest failed item that blocked this one; present when `status` is `blocked`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "$ref": "#/definitions/BatchItemError",
+          "description": "Present when `status` is `error` or `blocked`."
+        },
+        "index": {
+          "description": "Position in the request's `items`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "`document` or `chunk` (as submitted; anything else is an `error` item).",
+          "type": "string"
+        },
+        "result": {
+          "description": "The item's result, exactly as `knowledge_process_chunk` / `knowledge_process_document`\nreturns it (an object); present when `status` is `ok`."
+        },
+        "status": {
+          "$ref": "#/definitions/BatchItemStatus"
+        }
+      },
+      "required": [
+        "index",
+        "kind",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BatchItemStatus": {
+      "description": "How one batch item ended.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Committed; `result` is the item's own method result.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed (validation, extraction or commit); `error` says why. Nothing of the item was\ncommitted beyond what its own method would leave behind.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Not committed because an earlier item for the same document or `chunk_id` failed\n(`blocked_by_item`).",
+          "type": "string"
+        },
+        {
+          "const": "not_run",
+          "description": "Never started: the batch was cancelled or hit its `deadline_ms` first.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "description": "Result of knowledge_process_batch: one outcome per ordered ingest item, plus counts.",
+  "properties": {
+    "counts": {
+      "$ref": "#/definitions/BatchCounts"
+    },
+    "deadline_exceeded": {
+      "description": "Present (`true`) when the batch's `deadline_ms` passed; unfinished items are `error`\n(started) or `not_run`.",
+      "type": "boolean"
+    },
+    "duration_seconds": {
+      "type": "number"
+    },
+    "extraction_concurrency": {
+      "description": "The extraction concurrency the batch ran with.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "items": {
+      "description": "One entry per request item, in request order.",
+      "items": {
+        "$ref": "#/definitions/BatchItemResult"
+      },
+      "type": "array"
+    },
+    "success": {
+      "description": "`true` when every item is `ok`.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "extraction_concurrency",
+    "items",
+    "counts",
+    "duration_seconds"
+  ],
+  "title": "knowledge_process_batch result",
+  "type": "object"
+}

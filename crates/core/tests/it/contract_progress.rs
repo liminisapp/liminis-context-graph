@@ -1,4 +1,4 @@
-//! Issue #937: the `{"type":"progress",...}` frames the nine streaming methods emit validate
+//! Issue #937: the `{"type":"progress",...}` frames the ten streaming methods emit validate
 //! against their committed progress schemas (`contract/progress/<method>.progress.schema.json`),
 //! and broken copies of real frames are rejected.
 //!
@@ -33,9 +33,9 @@ use uuid::Uuid;
 /// copied from the source instead.
 const UNEXERCISED: &[(&str, &str)] = &[
     (
-        "heartbeat frame {\"type\":\"progress\",\"phase\":\"heartbeat\"} (process_chunk, process_document)",
+        "heartbeat frame {\"type\":\"progress\",\"phase\":\"heartbeat\"} (process_chunk, process_document, process_batch)",
         "written by lcg-service's connection.rs (serve_cooperative), not by any handler; lcg-core \
-         tests cannot reach the transport. Only the two cooperative methods get one",
+         tests cannot reach the transport. Only the three cooperative methods get one",
     ),
     (
         "the periodic `processed`/`total` frames (every 5000 items) of reprocess_entity_types, \
@@ -483,6 +483,51 @@ async fn process_document_frames() {
         "a committing frame without chunk_count",
         &v,
     );
+}
+
+// ── knowledge_process_batch (issue #1006) ────────────────────────────────────────────────
+
+const PB: &str = "knowledge_process_batch";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_batch_frames() {
+    let s = svc(true);
+    let chunk = |id: &str| {
+        json!({"kind": "chunk", "params": {
+            "chunk_text": format!("{id}: Alpha uses Beta."), "chunk_id": id,
+            "source_file": "notes/a.md", "group_id": G,
+        }})
+    };
+    let (resp, frames) = stream(
+        &s,
+        PB,
+        json!({
+            "items": [chunk("a#0"), chunk("a#1"), {"kind": "nope", "params": {}}],
+            "extraction_concurrency": 2,
+            "_progress_token": "t",
+        }),
+    )
+    .await;
+    ok_result(&resp);
+    assert_eq!(phases(&frames), ["item", "item", "item"], "{frames:?}");
+    let idx: Vec<u64> = frames
+        .iter()
+        .map(|f| f["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(idx, [0, 1, 2], "frames in list order");
+    let ok = find(&frames, "item", |f| f["status"] == "ok").clone();
+    let err = find(&frames, "item", |f| f["status"] == "error").clone();
+    assert_eq!(ok["kind"], "chunk");
+    assert_eq!(err["done"], 3);
+    assert_eq!(err["total"], 3);
+
+    break_frame(PB, &ok, &["index", "done", "total"]);
+    let mut v = ok.clone();
+    set(&mut v, "/status", json!("finished"));
+    assert_invalid(Kind::Progress, PB, "an unknown status", &v);
+    let mut v = ok.clone();
+    remove_key(&mut v, "", "kind");
+    assert_invalid(Kind::Progress, PB, "the item kind dropped", &v);
 }
 
 // ── knowledge_rebuild_from_wal ───────────────────────────────────────────────────────────
@@ -1060,7 +1105,7 @@ async fn reembed_missing_frames() {
 /// Every streaming method has a progress schema, and each is a self-contained `anyOf`.
 #[test]
 fn every_streaming_method_has_a_progress_schema() {
-    let covered = [PC, PD, RB, RET, RRT, CAN, BRT, BSE, REM];
+    let covered = [PC, PD, PB, RB, RET, RRT, CAN, BRT, BSE, REM];
     let streams: BTreeSet<&str> = lcg_core::methods::METHODS
         .iter()
         .filter(|m| m.streams)
@@ -1079,7 +1124,7 @@ fn every_streaming_method_has_a_progress_schema() {
 #[test]
 fn heartbeat_variant_only_for_cooperative_methods() {
     let beat = json!({"type": "progress", "phase": "heartbeat"});
-    for m in [PC, PD] {
+    for m in [PC, PD, PB] {
         assert_valid(Kind::Progress, m, &beat);
     }
     for m in [RB, RET, RRT, CAN, BRT, BSE, REM] {
