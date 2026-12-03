@@ -35,6 +35,38 @@ use crate::error::Error;
 /// Opaque output of one extraction, handed back to the job's `commit`.
 pub type Extracted = Box<dyn Any + Send>;
 
+/// Default extractions in flight: the sidecar pool size (ADR-0039/0042).
+pub const DEFAULT_EXTRACTION_CONCURRENCY: usize = 4;
+/// Upper bound on the concurrency (a typo must not open hundreds of provider connections).
+pub const MAX_EXTRACTION_CONCURRENCY: usize = 32;
+
+/// Parses `LCG_EXTRACTION_CONCURRENCY`: absent or unparseable falls back to the default (the
+/// latter with a stderr line); a value below 1 is 1; above the maximum is the maximum.
+pub fn parse_concurrency_env(raw: Option<&str>) -> usize {
+    match raw {
+        None => DEFAULT_EXTRACTION_CONCURRENCY,
+        Some(v) => match v.trim().parse::<i64>() {
+            Ok(n) => n.clamp(1, MAX_EXTRACTION_CONCURRENCY as i64) as usize,
+            Err(_) => {
+                eprintln!(
+                    "liminis-context-graph: LCG_EXTRACTION_CONCURRENCY={v:?} is not an integer; \
+                     using default {DEFAULT_EXTRACTION_CONCURRENCY}"
+                );
+                DEFAULT_EXTRACTION_CONCURRENCY
+            }
+        },
+    }
+}
+
+/// The effective concurrency: the request's value, else `LCG_EXTRACTION_CONCURRENCY`, else the
+/// default; never below 1 or above the maximum.
+pub fn resolve_concurrency(requested: Option<usize>) -> usize {
+    match requested {
+        Some(n) => n.clamp(1, MAX_EXTRACTION_CONCURRENCY),
+        None => parse_concurrency_env(std::env::var("LCG_EXTRACTION_CONCURRENCY").ok().as_deref()),
+    }
+}
+
 /// What a job conflicts on. Two jobs conflict when committing one must happen-before planning the
 /// other for the result to equal a serial run.
 #[derive(Debug, Clone, Default)]
@@ -121,7 +153,8 @@ enum St {
 }
 
 struct Slot {
-    job: Arc<dyn OrderedJob>,
+    /// Dropped when the job ends, so what it holds (the document lock) is released.
+    job: Option<Arc<dyn OrderedJob>>,
     keys: JobKeys,
     st: St,
     token: CancellationToken,
@@ -161,7 +194,7 @@ pub async fn run(
         .into_iter()
         .map(|job| Slot {
             keys: job.keys(),
-            job,
+            job: Some(job),
             st: St::Waiting,
             token: cancel.child_token(),
             needs: Vec::new(),
@@ -199,6 +232,7 @@ pub async fn run(
             .count();
         *slots_used = slots_used.saturating_sub(held);
         s.token.cancel();
+        s.job = None;
         s.st = St::Done;
         s.results.clear();
         s.root = root;
@@ -252,7 +286,7 @@ pub async fn run(
                     if !wait {
                         slots[j].st = St::Planning;
                         planning = true;
-                        let job = Arc::clone(&slots[j].job);
+                        let job = Arc::clone(slots[j].job.as_ref().expect("live job"));
                         events.push(Box::pin(async move { Event::Planned(j, job.plan().await) }));
                     }
                 }
@@ -260,6 +294,7 @@ pub async fn run(
         }
 
         // ── Start extractions strictly in (job, unit) order ──────────────────────────────────
+        #[allow(clippy::needless_range_loop)]
         'start: for j in cursor..total {
             match slots[j].st {
                 St::Done => continue,
@@ -279,7 +314,7 @@ pub async fn run(
                 slots_used += 1;
                 slots[j].started[u] = true;
                 let idle = j == cursor && slots[j].next_commit == u && commit_fut.is_none();
-                let job = Arc::clone(&slots[j].job);
+                let job = Arc::clone(slots[j].job.as_ref().expect("live job"));
                 let tok = slots[j].token.clone();
                 events.push(Box::pin(async move {
                     let r = tokio::select! {
@@ -296,12 +331,12 @@ pub async fn run(
             let j = cursor;
             let u = slots[j].next_commit;
             if u >= slots[j].needs.len() {
-                let job = Arc::clone(&slots[j].job);
+                let job = Arc::clone(slots[j].job.as_ref().expect("live job"));
                 commit_fut = Some(Box::pin(
                     async move { (Commit::Finish(j), job.finish().await) },
                 ));
             } else if !slots[j].needs[u] {
-                let job = Arc::clone(&slots[j].job);
+                let job = Arc::clone(slots[j].job.as_ref().expect("live job"));
                 commit_fut = Some(Box::pin(async move {
                     (
                         Commit::Unit(j, u),
@@ -311,7 +346,7 @@ pub async fn run(
             } else if let Some(r) = slots[j].results[u].take() {
                 match r {
                     Ok(x) => {
-                        let job = Arc::clone(&slots[j].job);
+                        let job = Arc::clone(slots[j].job.as_ref().expect("live job"));
                         commit_fut = Some(Box::pin(async move {
                             (
                                 Commit::Unit(j, u),
@@ -470,6 +505,23 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrency_env_parsing() {
+        assert_eq!(parse_concurrency_env(None), 4);
+        assert_eq!(parse_concurrency_env(Some("8")), 8);
+        assert_eq!(parse_concurrency_env(Some(" 2 ")), 2);
+        assert_eq!(parse_concurrency_env(Some("0")), 1);
+        assert_eq!(parse_concurrency_env(Some("-3")), 1);
+        assert_eq!(
+            parse_concurrency_env(Some("9999")),
+            MAX_EXTRACTION_CONCURRENCY
+        );
+        assert_eq!(parse_concurrency_env(Some("lots")), 4);
+        assert_eq!(resolve_concurrency(Some(0)), 1);
+        assert_eq!(resolve_concurrency(Some(6)), 6);
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;

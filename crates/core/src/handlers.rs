@@ -1860,6 +1860,7 @@ async fn handle_knowledge_process_document(
         phase: Some(phase.clone()),
         reference_time_explicit,
         unit_counts: Some(unit_counts.clone()),
+        extraction_concurrency: parse_extraction_concurrency_param(&p["extraction_concurrency"])?,
     };
     let result = crate::document::process_document(state, request, progress_tx, deadline.token())
         .await
@@ -1880,6 +1881,24 @@ async fn handle_knowledge_process_document(
         result["deadline_exceeded"] = json!(true);
     }
     Ok(result)
+}
+
+/// Parses the optional `extraction_concurrency` param (issue #1006): absent/null is `None` (use
+/// the configured default); an integer is taken as is (below 1 is treated as 1 by the engine);
+/// anything else is a validation error.
+fn parse_extraction_concurrency_param(v: &Value) -> Result<Option<usize>, Error> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => Ok(Some(i.clamp(1, i64::from(u32::MAX)) as usize)),
+            None => Err(Error::Ipc(
+                "extraction_concurrency must be an integer".to_string(),
+            )),
+        },
+        _ => Err(Error::Ipc(
+            "extraction_concurrency must be an integer".to_string(),
+        )),
+    }
 }
 
 /// `knowledge_preview_chunks` (issue #785, FR-006): the chunks `knowledge_process_document`

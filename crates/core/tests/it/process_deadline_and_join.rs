@@ -467,7 +467,7 @@ async fn invalid_deadline_ms_is_rejected_before_any_work() {
         let d = send(
             &fx,
             "knowledge_process_document",
-            json!({"doc_id": "d", "group_id": "g", "content": "# T\n\nbody\n", "deadline_ms": bad}),
+            json!({ "extraction_concurrency": 1,"doc_id": "d", "group_id": "g", "content": "# T\n\nbody\n", "deadline_ms": bad}),
         )
         .await;
         assert!(
@@ -548,7 +548,7 @@ async fn document_deadline_is_partial_and_commits_no_revision() {
         delays: vec![Duration::ZERO, Duration::from_secs(60)],
         ..Default::default()
     });
-    let params = json!({
+    let params = json!({ "extraction_concurrency": 1,
         "doc_id": "d1", "group_id": "g", "content": TWO_SECTION_DOC,
         "reference_time": "2026-08-04T00:00:00Z", "deadline_ms": 800,
     });

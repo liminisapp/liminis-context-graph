@@ -222,7 +222,7 @@ async fn process_document(state: &Arc<AppState>, content: &str) -> Value {
         jsonrpc: "2.0".to_string(),
         id: json!(1),
         method: "knowledge_process_document".to_string(),
-        params: json!({
+        params: json!({ "extraction_concurrency": 1,
             "doc_id": "doc-1",
             "group_id": G,
             "content": content,

@@ -219,7 +219,7 @@ async fn call(method: &str, params: Value, state: &Arc<AppState>) -> Value {
 }
 
 fn doc_params(doc_id: &str, content: &str) -> Value {
-    json!({
+    json!({ "extraction_concurrency": 1,
         "doc_id": doc_id,
         "group_id": G,
         "content": content,
