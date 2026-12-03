@@ -243,7 +243,7 @@ async fn concurrent_chunks_converge_on_one_entity() {
         .unwrap()
         .unwrap();
     let mentioning: HashSet<String> = conn
-        .entity_mention_rows(&[qp.uuid.clone()])
+        .entity_mention_rows(std::slice::from_ref(&qp.uuid))
         .unwrap()
         .into_iter()
         .map(|m| m.episode_uuid)
@@ -276,7 +276,7 @@ async fn concurrent_chunks_converge_on_one_entity() {
         .sibling_edge_rows(
             &[GRP.to_string()],
             &[alice.uuid.clone(), bob.uuid.clone()],
-            &[qp.uuid.clone()],
+            std::slice::from_ref(&qp.uuid),
         )
         .unwrap();
     assert_eq!(edges.len(), 2, "one edge per chunk onto the one entity");
