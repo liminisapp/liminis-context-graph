@@ -1624,7 +1624,7 @@ document are serialized.
 | `superseded_episode_uuids`, `retired_episode_uuids` | Superseded with `revision`, retired with `chunk_removed`. |
 | `mode_transition_superseded_episode_uuids`, `stale_superseded_episode_uuids` | Chunk-mode episodes of the document replaced on transition; overlap left by an interrupted earlier commit, repaired now. |
 | `nodes_extracted`, `edges_extracted`, `duration_seconds` | Totals. |
-| `edges_dropped_unresolvable`, `edges_dropped_self_loop`, `edges_reclassified_unclassified`, `edges_swapped`, `edges_signature_mismatch`, `edges_literal_object`, `edges_literal_repointed`, `edges_literal_misattached`, `edges_group_collapsed`, `edges_group_flagged`, `edges_suspected_misattachment`, `entities_reclassified_unclassified`, `entities_dropped_malformed`, `entities_dropped_source_id`, `edges_dropped_malformed` | The per-extraction counters `knowledge_process_chunk` reports, with the same names and meanings, each **summed over the units this call extracted** (#976). Always present: `0` when nothing was extracted, including a `status: unchanged` resubmission. Unchanged chunks are not extracted and contribute nothing. |
+| `edges_dropped_unresolvable`, `edges_dropped_self_loop`, `edges_reclassified_unclassified`, `edges_swapped`, `edges_signature_mismatch`, `edges_literal_object`, `edges_literal_repointed`, `edges_literal_misattached`, `edges_group_collapsed`, `edges_group_flagged`, `edges_suspected_misattachment`, `entities_reclassified_unclassified`, `entities_dropped_malformed`, `entities_dropped_source_id`, `edges_dropped_malformed`, `edges_endpoint_duplicate_tie` | The per-extraction counters `knowledge_process_chunk` reports, with the same names and meanings, each **summed over the units this call extracted** (#976). Always present: `0` when nothing was extracted, including a `status: unchanged` resubmission. Unchanged chunks are not extracted and contribute nothing. |
 | `dedup_paths` | Object with the same keys as `knowledge_process_chunk`'s `dedup_paths` (`exact_name`, `embedding_merge`, `short_name`, `short_name_document`, `alias`, …), each summed over the extracted units. Every key is always present. |
 
 The non-counter fields of the chunk result (`dropped_edges`, `warning`, `joined`,
@@ -2986,6 +2986,17 @@ result fields exist for that, both introduced in 0.13.2.
   Advertised by the `group_statement_collapse` feature. See
   [Ontology → Group statements](ontology.md#group-statements-957) and
   [ADR-0957](adr/0957-group-statement-collapse.md).
+
+- **`edges_endpoint_duplicate_tie` reports edges saved from a duplicate endpoint (#1005).** An
+  additive top-level counter, always present. An edge endpoint that is not in the chunk's own
+  entity list is resolved against the stored graph. When the graph holds that name more than once
+  under **one kind** (same group, same kind, same case-insensitive name: a race duplicate, or one
+  that predates the commit-time re-check), the edge is stored on the earliest-ingested holder
+  (earliest `ingested_at`, then lowest `uuid`) instead of being dropped, and the counter counts that
+  edge once. A name held under **more than one kind** (a `Person` "Aurora" and a project "Aurora")
+  is still ambiguous: the edge is dropped and counted in `edges_dropped_unresolvable`, as before.
+  The counter is `0` when no endpoint has a same-kind duplicate. See
+  [ADR-1005](adr/1005-commit-time-exact-name-re-resolution.md).
 
 - **`warning` reports oversized input.** A `chunk_text` longer than the advisory threshold
   (`LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`, default 8,000 characters — see

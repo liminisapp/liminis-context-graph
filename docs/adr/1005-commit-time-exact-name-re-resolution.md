@@ -98,6 +98,29 @@ The response schemas (`contract/knowledge_process_chunk.schema.json`,
 `contract/knowledge_process_document.schema.json`) are regenerated, additive only
 ([ADR-0937](0937-publish-params-and-result-schemas-for-every-method.md)).
 
+### Same-kind duplicate endpoints: tie-break, don't drop
+
+Re-resolution prevents *new* duplicates; it does not remove ones that exist (a race that predates
+this change, or the ambiguous case above). An edge naming such an entity as an endpoint must not be
+lost, because a later merge cannot recover a dropped edge.
+
+`resolve_stored_endpoint` — shared by the pre-lock exact-match probe (#666) and Phase C — probes one
+row per kind (`get_entity_by_name_ci`, `LIMIT 1`). Hits under more than one **kind** stay `Ambiguous`
+and the edge is dropped (#414, ADR-0615). When the hit is in a single kind, Phase C now looks at all
+live holders of that kind (`entities_by_lookup_keys`, `Merged` tombstones excluded) and, if there are
+two or more, deterministically picks the earliest `ingested_at`, then the lowest `uuid`, and counts
+`edges_endpoint_duplicate_tie` once per stored edge. Before, the probe's own order was the
+extractor-supplied `created_at`, then `uuid`: deterministic, but unrelated to which entity committed
+first, and uncounted. The ordering is applied by the database at full timestamp precision, because the
+`ingested_at` string on a row is truncated to whole seconds and two race duplicates commit within one.
+Rows without an `ingested_at` sort last. The probe and Phase C share the function, so they cannot
+disagree about what is an exact hit.
+
+Two halves, one guarantee: commit-time re-resolution stops new exact-name duplicates, and the
+tie-break means an existing duplicate costs no edges until a merge removes it. The batch-first
+`name_to_uuid` map is unchanged: it is per kind and the last same-kind entity of one extraction wins
+(existing intra-episode behaviour), so it never drops an edge for a same-kind duplicate.
+
 ## What this does and does not close
 
 **Closed:** the exact-name and alias portion of the ADR-0029 race. Two concurrent ingests of the same

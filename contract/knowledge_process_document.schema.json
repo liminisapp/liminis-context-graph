@@ -302,6 +302,11 @@
       "minimum": 0,
       "type": "integer"
     },
+    "edges_endpoint_duplicate_tie": {
+      "description": "Edges stored on the earliest-ingested of several same-kind holders of an endpoint name\ninstead of being dropped (#1005).",
+      "minimum": 0,
+      "type": "integer"
+    },
     "edges_extracted": {
       "description": "Relationships extracted across all calls of this ingest.",
       "minimum": 0,
@@ -479,6 +484,7 @@
     "entities_dropped_malformed",
     "entities_dropped_source_id",
     "edges_dropped_malformed",
+    "edges_endpoint_duplicate_tie",
     "dedup_paths",
     "duration_seconds"
   ],

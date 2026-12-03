@@ -5208,7 +5208,9 @@ impl<'db> Conn<'db> {
     }
 
     /// Every entity whose `lookup_key` is one of `keys` — **all** rows per key, ordered
-    /// `created_at ASC, uuid ASC` (issue #1005, ADR-1005). One indexed `IN` probe against
+    /// `ingested_at ASC, uuid ASC` (issue #1005, ADR-1005). The order is applied by the database,
+    /// at its full timestamp precision: the `ingested_at` *string* on a row is truncated to whole
+    /// seconds, so two rows committed in the same second are distinguishable only by this order. One indexed `IN` probe against
     /// `entity_lookup_key_idx`.
     ///
     /// This is the batched, multi-row sibling of [`Self::get_entity_by_name_ci`] (which is
@@ -5226,7 +5228,7 @@ impl<'db> Conn<'db> {
             "MATCH (e:Entity) WHERE e.lookup_key IN $keys \
              RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
              e.summary, e.attributes, e.kind, e.ingested_at, e.aliases \
-             ORDER BY e.created_at ASC, e.uuid ASC",
+             ORDER BY e.ingested_at ASC, e.uuid ASC",
             serde_json::json!({ "keys": keys }),
         )?;
         Ok(rows

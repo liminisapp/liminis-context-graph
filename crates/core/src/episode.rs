@@ -154,6 +154,7 @@ pub struct ExtractionCounters {
     pub entities_dropped_malformed: usize,
     pub entities_dropped_source_id: usize,
     pub edges_dropped_malformed: usize,
+    pub edges_endpoint_duplicate_tie: usize,
     pub dedup_paths: DedupPathCounts,
 }
 
@@ -180,6 +181,7 @@ impl ExtractionCounters {
             entities_dropped_malformed,
             entities_dropped_source_id,
             edges_dropped_malformed,
+            edges_endpoint_duplicate_tie,
             dedup_paths,
             superseded_episode_uuids: _,
             left_alone_episode_uuids: _,
@@ -200,6 +202,7 @@ impl ExtractionCounters {
             entities_dropped_malformed: *entities_dropped_malformed,
             entities_dropped_source_id: *entities_dropped_source_id,
             edges_dropped_malformed: *edges_dropped_malformed,
+            edges_endpoint_duplicate_tie: *edges_endpoint_duplicate_tie,
             dedup_paths: dedup_paths.clone(),
         }
     }
@@ -223,6 +226,7 @@ impl std::ops::AddAssign for ExtractionCounters {
             entities_dropped_malformed,
             entities_dropped_source_id,
             edges_dropped_malformed,
+            edges_endpoint_duplicate_tie,
             dedup_paths,
         } = rhs;
         self.edges_dropped_unresolvable += edges_dropped_unresolvable;
@@ -240,6 +244,7 @@ impl std::ops::AddAssign for ExtractionCounters {
         self.entities_dropped_malformed += entities_dropped_malformed;
         self.entities_dropped_source_id += entities_dropped_source_id;
         self.edges_dropped_malformed += edges_dropped_malformed;
+        self.edges_endpoint_duplicate_tie += edges_endpoint_duplicate_tie;
         self.dedup_paths += dedup_paths;
     }
 }
@@ -252,6 +257,13 @@ pub struct AddEpisodeResult {
     /// Edges whose endpoint(s) could not be resolved against either this batch's entities or
     /// the persisted graph, and were dropped at Phase C commit time (issue #281 FR-004/FR-005).
     pub edges_dropped_unresolvable: usize,
+    /// Edges stored on an endpoint that the persisted graph holds more than once under one kind
+    /// (same group, kind and case-insensitive name — a race duplicate, or one that predates the
+    /// commit-time re-check): Phase C picks the earliest `ingested_at`, then the lowest `uuid`,
+    /// instead of dropping the edge (issue #1005, ADR-1005). Counted once per stored edge with at
+    /// least one such endpoint. A name held under more than one *kind* is still ambiguous and
+    /// dropped (#414), and is not counted here.
+    pub edges_endpoint_duplicate_tie: usize,
     /// Edges whose two differently named endpoints resolved to the same entity UUID at Phase C
     /// commit time (dedup merges or salvage collapsing them onto one entity), dropped rather than
     /// inserted as a self-loop (issue #666). Distinct from the name-level self-reference filter
@@ -626,7 +638,8 @@ fn emit_phase(tx: &Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>
 /// superseded_episode_uuids, left_alone_episode_uuids, edges_swapped,
 /// edges_signature_mismatch, edges_literal_object, edges_suspected_misattachment,
 /// edges_literal_repointed, edges_literal_misattached, edges_group_collapsed,
-/// edges_group_flagged, commit_rebind, commit_rebind_ambiguous)`.
+/// edges_group_flagged, commit_rebind, commit_rebind_ambiguous,
+/// edges_endpoint_duplicate_tie)`.
 type PhaseCOutcome = (
     usize,
     usize,
@@ -635,6 +648,7 @@ type PhaseCOutcome = (
     usize,
     Vec<String>,
     Vec<String>,
+    usize,
     usize,
     usize,
     usize,
@@ -899,35 +913,76 @@ impl EndpointResolution {
 /// Looks an edge endpoint name up in the persisted graph (issue #666: shared by the pre-lock
 /// exact-match probe that precedes salvage and by Phase C's authoritative re-resolution, so the
 /// two cannot drift on eligibility). Same group, case-insensitive; with only the default kind it
-/// is the pre-#616 scan-fallback lookup, otherwise the multi-kind lookup where more than one hit
-/// is `Ambiguous` (issue #616).
+/// is the pre-#616 scan-fallback lookup, otherwise the multi-kind lookup where hits under more
+/// than one *kind* are `Ambiguous` (issue #616).
+///
+/// The bool is true when the single resolved kind holds the name in several live entities and
+/// the earliest-ingested one was picked (#1005, [`pick_same_kind_holder`]); it is never true for
+/// `Missing` or `Ambiguous`.
 fn resolve_stored_endpoint(
     conn: &crate::db::Conn<'_>,
     raw_name: &str,
     group_id: &str,
     endpoint_kinds: &[String],
-) -> Result<EndpointResolution, Error> {
-    if endpoint_kinds.len() == 1 {
+) -> Result<(EndpointResolution, bool), Error> {
+    let mut hits = if endpoint_kinds.len() == 1 {
         // No identity-bearing kinds in this group: exactly the pre-#616 lookup.
-        return Ok(
-            match conn.get_entity_by_name_ci_with_scan_fallback(
-                raw_name,
-                group_id,
-                crate::types::DEFAULT_KIND,
-            )? {
-                Some(existing) => EndpointResolution::Found(existing.uuid),
-                None => EndpointResolution::Missing,
-            },
-        );
-    }
-    // Default kind plus the group's identity-bearing kinds (issue #616). More than one hit is
-    // ambiguous — never picked between.
-    let mut hits = conn.resolve_entities_by_name_in_kinds(raw_name, group_id, endpoint_kinds)?;
+        conn.get_entity_by_name_ci_with_scan_fallback(
+            raw_name,
+            group_id,
+            crate::types::DEFAULT_KIND,
+        )?
+        .into_iter()
+        .collect()
+    } else {
+        // Default kind plus the group's identity-bearing kinds (issue #616). Each kind yields at
+        // most one hit, so more than one hit means more than one kind — never picked between.
+        conn.resolve_entities_by_name_in_kinds(raw_name, group_id, endpoint_kinds)?
+    };
     Ok(match hits.len() {
-        0 => EndpointResolution::Missing,
-        1 => EndpointResolution::Found(hits.remove(0).uuid),
-        _ => EndpointResolution::Ambiguous,
+        0 => (EndpointResolution::Missing, false),
+        1 => {
+            let (row, tied) = pick_same_kind_holder(conn, raw_name, group_id, hits.remove(0))?;
+            (EndpointResolution::Found(row.uuid), tied)
+        }
+        _ => (EndpointResolution::Ambiguous, false),
     })
+}
+
+/// Tie-break among same-kind duplicates of an endpoint name (issue #1005, ADR-1005). The probe
+/// that produced `hit` returns one row per kind, so a name held twice under one kind used to
+/// resolve to whichever row sorted first by `created_at` — the extractor's reference time, not
+/// the commit order. Same group, same kind and the same case-insensitive name are one entity by
+/// our own exact-match rule (a race duplicate, or one that predates the commit-time re-check), so
+/// the edge goes on the earliest `ingested_at`, then the lowest `uuid`, deterministically; a row
+/// without an `ingested_at` sorts last. `Merged` tombstones are not holders. With fewer than two
+/// live holders the probe's `hit` stands unchanged. One indexed lookup, only for a name that hit.
+fn pick_same_kind_holder(
+    conn: &crate::db::Conn<'_>,
+    raw_name: &str,
+    group_id: &str,
+    hit: EntityRow,
+) -> Result<(EntityRow, bool), Error> {
+    let key = crate::db::compute_lookup_key(group_id, &hit.kind, raw_name);
+    let wanted = raw_name.trim().to_lowercase();
+    let mut holders: Vec<EntityRow> = conn
+        .entities_by_lookup_keys(std::slice::from_ref(&key))?
+        .into_iter()
+        .filter(|r| {
+            r.group_id == group_id
+                && r.kind == hit.kind
+                && r.name.trim().to_lowercase() == wanted
+                && !r.labels.iter().any(|l| l == "Merged")
+        })
+        .collect();
+    if holders.len() < 2 {
+        return Ok((hit, false));
+    }
+    // `entities_by_lookup_keys` is already ordered `ingested_at, uuid` at full precision (the row's
+    // string is only second-precise), so a stable sort on "has no ingested_at" alone keeps that
+    // order and moves legacy rows without one last.
+    holders.sort_by_key(|r| r.ingested_at.is_empty());
+    Ok((holders.remove(0), true))
 }
 
 /// Result of Phase B's per-entity resolution attempt.
@@ -1849,7 +1904,7 @@ pub async fn add_episode_with_opts(
                     // by key, so a hit on one spelling must not be salvaged over via another.
                     let mut exact = None;
                     for variant in missing_variants.get(&lower).into_iter().flatten() {
-                        match resolve_stored_endpoint(&conn, variant, &probe_gid, &probe_kinds)? {
+                        match resolve_stored_endpoint(&conn, variant, &probe_gid, &probe_kinds)?.0 {
                             EndpointResolution::Missing => {}
                             EndpointResolution::Found(_) | EndpointResolution::Ambiguous => {
                                 exact = Some(variant.clone());
@@ -2500,6 +2555,7 @@ pub async fn add_episode_with_opts(
         edges_group_flagged,
         commit_rebind,
         commit_rebind_ambiguous,
+        edges_endpoint_duplicate_tie,
     ) = tokio::task::spawn_blocking(
             move || -> Result<PhaseCOutcome, Error> {
         let conn = db_c.connect()?;
@@ -2538,6 +2594,8 @@ pub async fn add_episode_with_opts(
         // stored-but-flagged (some participant lacks one).
         let mut edges_group_collapsed = 0usize;
         let mut edges_group_flagged = 0usize;
+        // #1005: edges stored on an endpoint tie-broken among same-kind duplicates.
+        let mut edges_endpoint_duplicate_tie = 0usize;
         let mut label_cache: std::collections::HashMap<String, Option<Vec<String>>> =
             std::collections::HashMap::new();
 
@@ -2620,13 +2678,20 @@ pub async fn add_episode_with_opts(
 
         let mut scan_cache: std::collections::HashMap<String, EndpointResolution> =
             std::collections::HashMap::new();
+        // Stored-graph endpoint names (keyed like `scan_cache`) resolved by the same-kind
+        // duplicate tie-break (#1005); read by the edge loop to count `edges_endpoint_duplicate_tie`.
+        let tied_names: std::cell::RefCell<std::collections::HashSet<String>> =
+            std::cell::RefCell::new(std::collections::HashSet::new());
         let mut resolve_via_scan = |raw_name: &str| -> Result<EndpointResolution, Error> {
             let key = raw_name.trim().to_lowercase();
             if let Some(cached) = scan_cache.get(&key) {
                 return Ok(cached.clone());
             }
-            let resolution =
+            let (resolution, tied) =
                 resolve_stored_endpoint(&conn, raw_name, &gid_owned, &endpoint_kinds)?;
+            if tied {
+                tied_names.borrow_mut().insert(key.clone());
+            }
             scan_cache.insert(key, resolution.clone());
             Ok(resolution)
         };
@@ -2922,6 +2987,14 @@ pub async fn add_episode_with_opts(
                 valid_at_source: Some(valid_at_source.to_string()),
             })?;
             edges_inserted += 1;
+            // #1005: an endpoint outside this batch that the stored graph holds more than once
+            // under one kind was tie-broken, not dropped; count the edge once.
+            if [&edge.source_name, &edge.target_name].iter().any(|n| {
+                !name_to_uuid.contains_key(&normalize_name(n))
+                    && tied_names.borrow().contains(&n.trim().to_lowercase())
+            }) {
+                edges_endpoint_duplicate_tie += 1;
+            }
             if group_flagged {
                 edges_group_flagged += 1;
             }
@@ -3065,6 +3138,7 @@ pub async fn add_episode_with_opts(
             edges_group_flagged,
             commit_rebind,
             commit_rebind_ambiguous,
+            edges_endpoint_duplicate_tie,
         ))
             },
         )
@@ -3151,6 +3225,7 @@ pub async fn add_episode_with_opts(
         nodes_extracted,
         edges_extracted: edges_inserted,
         edges_dropped_unresolvable,
+        edges_endpoint_duplicate_tie,
         edges_dropped_self_loop,
         dropped_edges,
         edges_reclassified_unclassified,
@@ -3180,7 +3255,7 @@ mod tests {
     fn extraction_counters_default_is_all_zero() {
         let v = serde_json::to_value(ExtractionCounters::default()).unwrap();
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 16);
+        assert_eq!(obj.len(), 17);
         for (k, val) in obj {
             if k == "dedup_paths" {
                 let d = val.as_object().unwrap();

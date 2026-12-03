@@ -1485,6 +1485,7 @@ async fn test_knowledge_process_document_ok() {
         "entities_dropped_malformed",
         "entities_dropped_source_id",
         "edges_dropped_malformed",
+        "edges_endpoint_duplicate_tie",
         "dedup_paths",
         "duration_seconds",
     ] {

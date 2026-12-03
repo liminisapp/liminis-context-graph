@@ -112,6 +112,9 @@ pub struct IngestedChunkResult {
     pub entities_dropped_malformed: u64,
     pub entities_dropped_source_id: u64,
     pub edges_dropped_malformed: u64,
+    /// Edges stored on the earliest-ingested of several same-kind holders of an endpoint name
+    /// instead of being dropped (#1005).
+    pub edges_endpoint_duplicate_tie: u64,
     pub dedup_paths: DedupPaths,
     pub duration_seconds: f64,
     /// `true`, present only when this request joined an identical in-flight request instead of

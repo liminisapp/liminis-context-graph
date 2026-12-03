@@ -116,6 +116,7 @@ async fn process_document_commit_change_unchanged() {
     breaks(m, &first, "", "edges_literal_repointed");
     breaks(m, &first, "", "edges_group_collapsed");
     breaks(m, &first, "", "edges_dropped_malformed");
+    breaks(m, &first, "", "edges_endpoint_duplicate_tie");
     breaks(m, &first, "", "dedup_paths");
     breaks(m, &first, "/dedup_paths", "short_name");
     breaks(m, &first, "/dedup_paths", "alias_ambiguous");
