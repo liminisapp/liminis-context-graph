@@ -30,6 +30,7 @@ pub mod episode;
 pub mod error;
 pub mod extraction_failures;
 pub mod extractor;
+pub mod graph_fingerprint;
 pub mod group_purge;
 pub mod group_statement;
 pub mod handlers;
