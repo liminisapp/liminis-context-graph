@@ -181,6 +181,7 @@ The committed graph can be rebuilt from the WAL with the same entities and edges
 - "Eligible kind" and the alias-matching rules are those already used by the lock-free resolution (including ADR-0959). This feature reuses them rather than defining new ones.
 - Rebinding applies only to exact-name/alias matches. Embedding-candidate and judge-based resolution are not repeated under the lock.
 - The "bounded summary merge" is an existing or equivalent non-LLM merge that keeps the summary within its size limits; the exact mechanism is for planning.
+- **Implementation narrowing of FR-004 / FR-005 (deliberate).** A commit-time rebind does not run a non-LLM summary merge. Writing merged text needs a fresh `summary_embedding`, which cannot be computed under the write lock (ADR-0543), and a summary-only `SET` would leave a stale vector. So when the existing and incoming summaries both carry text, or the target is origin-guarded, the rebind links the episode and leaves the stored summary and embedding untouched; the incoming summary is written (with its Phase A embedding) only when the existing summary is empty. No LLM or embedder call runs under the lock, as FR-005 requires; the cost is that the incoming summary text is not folded in on those rebinds. Recorded in ADR-1005.
 - The ADR number is the issue number, `1005`, per the repo's ADR rule.
 - A minor release is acceptable because the change adds counters and fixes behaviour without breaking any contract.
 
