@@ -85,6 +85,15 @@ fingerprints match. `crates/core/tests/it/ordered_equivalence.rs` is the in-proc
 records at N = 1 and replays through the batch at N = 4 and 8 with zero misses and an equal
 fingerprint. See [ADR-1006](adr/1006-ordered-extraction-pipeline.md).
 
+The ordered replay is also equivalent at any `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)): consolidations for different
+entities in one unit run concurrently, but each entity's chain stays serial in decision order, so
+every `consolidate_summary` key is the one a run at `1` produces. A cassette recorded at a limit
+above 1 writes its `consolidate_summary` records in completion order rather than decision order;
+that is harmless, because replay looks records up by key, never by position.
+`crates/core/tests/it/consolidation_concurrency.rs` records at 1 and replays at 1 and 8 with zero
+misses and an equal fingerprint.
+
 ### Format
 
 A cassette is plain, uncompressed JSONL — one JSON object per line, no envelope. Each record

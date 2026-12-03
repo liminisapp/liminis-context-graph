@@ -385,6 +385,16 @@ extractor additionally judges each surviving candidate (`LCG_DEDUP_LLM`, off by 
 startup logged a warning. The same mode is logged once at startup as `dedup: mode=…`; per-chunk
 path counts are on `knowledge_process_chunk`'s `dedup_paths`.
 
+**`consolidation_concurrency`** (integer 1–32, always present, including when degraded) — the
+effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)): how many summary
+consolidations for different entities one unit's resolution step runs at once. It is read when
+the status call runs, the same way the next unit will read it, so it confirms what a change to the
+variable will do. The graph never depends on it. If consolidation calls per minute stay flat on a
+rebuild while units merge into several entities, check this first; if the backend is rejecting
+calls (429/529, 5xx), lower it or `LCG_EXTRACTION_CONCURRENCY`, since a refused consolidation falls
+back to the bounded merge.
+
 The veto also keeps distinct short all-caps codes apart (issue #666,
 [ADR-0666](adr/0666-exact-graph-match-and-uuid-self-loop-guard.md)): `ACDS` / `ACDM`, `UK` / `USA`
 and `US Army` / `UK Army` never merge by embedding. A token counts as a code when it is 2–6
