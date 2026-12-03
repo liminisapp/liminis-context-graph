@@ -46,6 +46,7 @@ pub mod llm_router;
 pub mod methods;
 pub mod ontology;
 pub mod ontology_sidecar;
+pub mod ordered;
 pub mod origin;
 pub mod origin_reads;
 pub mod passage_rerank;
