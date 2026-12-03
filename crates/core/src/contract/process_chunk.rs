@@ -38,6 +38,12 @@ pub struct DedupPaths {
     pub alias: u64,
     /// Names matching the alias of more than one entity; nothing merged (#959).
     pub alias_ambiguous: u64,
+    /// New entities bound at commit to the one committed entity a concurrent ingest created
+    /// (#1005). Overlays the path that classed the entity new.
+    pub commit_rebind: u64,
+    /// New entities whose commit-time re-check found several committed holders; inserted as
+    /// before (#1005).
+    pub commit_rebind_ambiguous: u64,
 }
 
 /// Advisory attached when `chunk_text` exceeds the recommended size.

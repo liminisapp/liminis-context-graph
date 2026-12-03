@@ -76,6 +76,15 @@ pub struct DedupPathCounts {
     /// The incoming name matched the alias of more than one entity of its kind, so nothing was
     /// merged and the entity was inserted (#959). Counted once per incoming entity.
     pub alias_ambiguous: usize,
+    /// Entities Phase B classed as new that the write-lock re-check bound to the one live
+    /// committed entity now holding their name or alias (#1005, ADR-1005): a concurrent ingest
+    /// committed it after this chunk's lock-free resolution. An *overlay* on the paths above, not
+    /// an exclusive one — the entity also counted whichever path classed it new (or none).
+    pub commit_rebind: usize,
+    /// Entities the commit-time re-check found several live committed holders for (#1005). Nothing
+    /// is bound — the entity is inserted as before. An entity already counted in `alias_ambiguous`
+    /// by Phase B is not counted again when only alias holders are involved.
+    pub commit_rebind_ambiguous: usize,
 }
 
 /// Summing is defined here, once. The destructure has no `..`, so a counter added to
@@ -98,6 +107,8 @@ impl std::ops::AddAssign for DedupPathCounts {
             short_name_document,
             alias,
             alias_ambiguous,
+            commit_rebind,
+            commit_rebind_ambiguous,
         } = rhs;
         self.exact_name += exact_name;
         self.embedding_merge += embedding_merge;
@@ -112,6 +123,8 @@ impl std::ops::AddAssign for DedupPathCounts {
         self.short_name_document += short_name_document;
         self.alias += alias;
         self.alias_ambiguous += alias_ambiguous;
+        self.commit_rebind += commit_rebind;
+        self.commit_rebind_ambiguous += commit_rebind_ambiguous;
     }
 }
 
@@ -613,7 +626,7 @@ fn emit_phase(tx: &Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>
 /// superseded_episode_uuids, left_alone_episode_uuids, edges_swapped,
 /// edges_signature_mismatch, edges_literal_object, edges_suspected_misattachment,
 /// edges_literal_repointed, edges_literal_misattached, edges_group_collapsed,
-/// edges_group_flagged)`.
+/// edges_group_flagged, commit_rebind, commit_rebind_ambiguous)`.
 type PhaseCOutcome = (
     usize,
     usize,
@@ -622,6 +635,8 @@ type PhaseCOutcome = (
     usize,
     Vec<String>,
     Vec<String>,
+    usize,
+    usize,
     usize,
     usize,
     usize,
@@ -754,6 +769,115 @@ async fn merge_into(
     })
 }
 
+/// Phase C's commit-time re-resolution of new entities (issue #1005, ADR-1005). Runs under the
+/// write lock, before the first insert of this episode, and rewrites every `Insert` whose name or
+/// alias a committed entity now holds into the ordinary `Merge` decision — so MENTIONS, edge
+/// endpoints, literal re-pointing, provenance and the WAL all follow with no further edits.
+///
+/// Reads committed state only (never this episode's own inserts), so two same-name entities in
+/// one extraction behave exactly as before and a sequential run never finds a new match. No LLM
+/// or embedder call runs here (ADR-0543): the summary is written only when the incoming text is
+/// used verbatim with its Phase A embedding, otherwise the episode just links to the entity.
+///
+/// Returns `(commit_rebind, commit_rebind_ambiguous)`. `alias_ambiguous_at_b[i]` marks entities
+/// Phase B already counted as `alias_ambiguous`; alias-only ambiguity is not counted again.
+#[allow(clippy::too_many_arguments)]
+fn apply_commit_rebind(
+    conn: &crate::db::Conn,
+    group_id: &str,
+    entities: &[crate::types::ExtractedEntity],
+    kinds: &[String],
+    summary_embeddings: &[Vec<f32>],
+    alias_ambiguous_at_b: &[bool],
+    origin: crate::origin::Origin,
+    decisions: &mut [DedupDecision],
+) -> Result<(usize, usize), Error> {
+    use crate::commit_rebind::{
+        rebind_summary_write, recheck_inserts, InsertCandidate, RebindOutcome,
+    };
+    let candidates: Vec<InsertCandidate<'_>> = decisions
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| matches!(d, DedupDecision::Insert { .. }))
+        .map(|(i, _)| InsertCandidate {
+            index: i,
+            name: entities[i].name.trim(),
+            kind: kinds[i].as_str(),
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok((0, 0));
+    }
+    let outcomes = recheck_inserts(conn, group_id, &candidates)?;
+
+    // Origin guard (#752), as in Phase B: a derived/answer episode may link to an entity with a
+    // live primary mention but may not rewrite its summary.
+    let protected: std::collections::HashSet<String> = if origin.is_corroborating() {
+        std::collections::HashSet::new()
+    } else {
+        let mut targets: Vec<String> = outcomes
+            .iter()
+            .filter_map(|o| match o {
+                RebindOutcome::Rebind(row) => Some(row.uuid.clone()),
+                _ => None,
+            })
+            .collect();
+        targets.sort();
+        targets.dedup();
+        if targets.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            conn.entities_with_corroborating_mention(
+                &targets,
+                chrono::Utc::now().timestamp_micros(),
+            )?
+        }
+    };
+
+    // Only one write per uuid: a Phase B merge into the same entity, or an earlier rebind, already
+    // owns its summary; the rest link only (the last-write-wins hazard `merge_state` guards, #651).
+    let mut written: std::collections::HashSet<String> = decisions
+        .iter()
+        .filter_map(|d| match d {
+            DedupDecision::Merge { existing_uuid, .. } => Some(existing_uuid.clone()),
+            DedupDecision::Insert { .. } => None,
+        })
+        .collect();
+    let (mut rebound, mut ambiguous) = (0usize, 0usize);
+    for (cand, outcome) in candidates.iter().zip(outcomes) {
+        let i = cand.index;
+        match outcome {
+            RebindOutcome::None => {}
+            RebindOutcome::Ambiguous { alias_only } => {
+                if !(alias_only && alias_ambiguous_at_b[i]) {
+                    ambiguous += 1;
+                }
+            }
+            RebindOutcome::Rebind(row) => {
+                let write = if protected.contains(&row.uuid) || written.contains(&row.uuid) {
+                    None
+                } else {
+                    rebind_summary_write(&row.summary, &entities[i].summary, &summary_embeddings[i])
+                };
+                let (merged_summary, summary_embedding) = match write {
+                    Some((summary, emb)) => {
+                        written.insert(row.uuid.clone());
+                        (summary, Some(emb))
+                    }
+                    None => (row.summary.clone(), None),
+                };
+                decisions[i] = DedupDecision::Merge {
+                    existing_uuid: row.uuid,
+                    merged_summary,
+                    summary_embedding,
+                };
+                rebound += 1;
+            }
+        }
+    }
+    Ok((rebound, ambiguous))
+}
+
 /// Outcome of resolving one edge endpoint name in Phase C (issue #616). `Ambiguous` means the
 /// name maps to entities of more than one kind; the edge is dropped rather than guessed at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -830,11 +954,11 @@ enum PhaseBResult {
 }
 
 /// `(kind, alias_key)` → live entities of that kind holding the alias (#959).
-type AliasIndex = std::collections::HashMap<(String, String), Vec<EntityRow>>;
+pub(crate) type AliasIndex = std::collections::HashMap<(String, String), Vec<EntityRow>>;
 
 /// Indexes alias-bearing entities by `(kind, alias_key)`, dropping `Merged` tombstones (FR-013)
 /// and counting an entity once per key however its aliases are spelled.
-fn build_alias_index(rows: Vec<EntityRow>) -> AliasIndex {
+pub(crate) fn build_alias_index(rows: Vec<EntityRow>) -> AliasIndex {
     let mut index: AliasIndex = std::collections::HashMap::new();
     for row in rows {
         if row.labels.iter().any(|l| l == "Merged") {
@@ -2259,6 +2383,13 @@ pub async fn add_episode_with_opts(
         o.mode == OntologyMode::Strict && o.extractable_relation_types().next().is_some()
     });
 
+    // Which entities Phase B already counted as `alias_ambiguous`, so the commit-time re-check does
+    // not count the same alias-only ambiguity a second time (#1005).
+    let alias_ambiguous_at_b: Vec<bool> = phase_b_results
+        .iter()
+        .map(|r| matches!(r, PhaseBResult::AliasAmbiguous))
+        .collect();
+
     // The endpoint direction check (#816) runs in Phase C, whose closure is 'static: hand it an
     // owned ontology, and only when some relation declares a signature or inverse alias.
     let direction_onto: Option<crate::ontology::Ontology> =
@@ -2367,6 +2498,8 @@ pub async fn add_episode_with_opts(
         edges_literal_misattached,
         edges_group_collapsed,
         edges_group_flagged,
+        commit_rebind,
+        commit_rebind_ambiguous,
     ) = tokio::task::spawn_blocking(
             move || -> Result<PhaseCOutcome, Error> {
         let conn = db_c.connect()?;
@@ -2407,6 +2540,19 @@ pub async fn add_episode_with_opts(
         let mut edges_group_flagged = 0usize;
         let mut label_cache: std::collections::HashMap<String, Option<Vec<String>>> =
             std::collections::HashMap::new();
+
+        // Commit-time re-resolution (#1005): before the first insert, rewrite any `Insert` a
+        // concurrently committed entity now covers into a `Merge` onto that entity.
+        let (commit_rebind, commit_rebind_ambiguous) = apply_commit_rebind(
+            &conn,
+            &gid_owned,
+            &extraction.entities,
+            &entity_kinds,
+            &summary_embeddings,
+            &alias_ambiguous_at_b,
+            origin,
+            &mut decisions,
+        )?;
 
         // Apply dedup decisions → collect entity UUIDs
         let mut entity_uuids: Vec<String> = Vec::with_capacity(decisions.len());
@@ -2917,10 +3063,14 @@ pub async fn add_episode_with_opts(
             edges_literal_misattached,
             edges_group_collapsed,
             edges_group_flagged,
+            commit_rebind,
+            commit_rebind_ambiguous,
         ))
             },
         )
         .await??;
+    dedup_paths.commit_rebind += commit_rebind;
+    dedup_paths.commit_rebind_ambiguous += commit_rebind_ambiguous;
     // The write lock stays held through the sidecar/drift block below (issue #627): it makes the
     // `reloaded_since_extraction` check and the sidecar write atomic with respect to
     // `knowledge_reload_ontology`, which takes the same lock. Dropping it first would let a reload
@@ -3034,7 +3184,7 @@ mod tests {
         for (k, val) in obj {
             if k == "dedup_paths" {
                 let d = val.as_object().unwrap();
-                assert_eq!(d.len(), 13);
+                assert_eq!(d.len(), 15);
                 assert!(d.values().all(|x| x == 0), "{k}");
             } else {
                 assert_eq!(val, 0, "{k}");
