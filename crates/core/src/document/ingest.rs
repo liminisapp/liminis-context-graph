@@ -279,7 +279,9 @@ pub struct DocumentJob {
     req: DocumentRequest,
     progress_tx: Option<UnboundedSender<Value>>,
     cancel: tokio_util::sync::CancellationToken,
-    started: std::time::Instant,
+    /// Set when the engine plans the job, so a batch item's `duration_seconds` measures its own
+    /// work rather than the time it spent queued behind earlier items.
+    started: std::sync::OnceLock<std::time::Instant>,
     planned: Mutex<Option<Planned>>,
 }
 
@@ -295,7 +297,7 @@ pub fn document_job(
         req,
         progress_tx,
         cancel,
-        started: std::time::Instant::now(),
+        started: std::sync::OnceLock::new(),
         planned: Mutex::new(None),
     })
 }
@@ -392,7 +394,7 @@ impl DocumentJob {
         let req = &self.req;
         let state = &self.state;
         let progress_tx = &self.progress_tx;
-        let started = self.started;
+        let started = *self.started.get_or_init(std::time::Instant::now);
         self.set_phase("chunked");
         let chunked = chunk_for_ingest(&req.content)?;
         let content_hash = crate::sha256_hex::sha256_hex(req.content.as_bytes());
@@ -799,7 +801,7 @@ impl DocumentJob {
         let state = &self.state;
         let cancel = &self.cancel;
         let progress_tx = &self.progress_tx;
-        let started = self.started;
+        let started = *self.started.get_or_init(std::time::Instant::now);
         let set_phase = |phase: &'static str| self.set_phase(phase);
         let Planned {
             _doc_lock,

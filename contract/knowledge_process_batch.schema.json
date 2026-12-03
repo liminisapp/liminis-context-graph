@@ -38,8 +38,11 @@
       "description": "A per-item error.",
       "properties": {
         "code": {
-          "description": "The JSON-RPC code the item's own method would have used (`-32000` general, `-32006`\ndeadline, `-32001` cancelled).",
+          "description": "The JSON-RPC code the item's own method would have used: `-32006` deadline, `-32003`\nidentity-set change refused, `-32002` ambiguous entity, `-32001` DB unavailable, `-32000`\neverything else (including cancellation).",
           "type": "integer"
+        },
+        "data": {
+          "description": "The structured `error.data` the item's own method would have returned, when it has one\n(for example `reason: \"deadline_exceeded\"`)."
         },
         "message": {
           "type": "string"

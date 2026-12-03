@@ -284,13 +284,11 @@ fn build_job(
     }
 }
 
+/// A failed item's error: exactly the code, message and structured `data` its own method would
+/// have returned (`ipc_error_for`, which the dispatcher uses too).
 fn error_json(e: &Error) -> Value {
-    let code = match e {
-        Error::Cancelled => -32001,
-        Error::DeadlineExceeded { .. } => -32006,
-        _ => -32000,
-    };
-    json!({"code": code, "message": e.to_string()})
+    serde_json::to_value(ipc_error_for(e, crate::write_policy::current()))
+        .unwrap_or_else(|_| json!({"code": -32000, "message": e.to_string()}))
 }
 
 /// `knowledge_process_batch`: see the module docs.

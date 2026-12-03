@@ -679,6 +679,11 @@ async fn a_batch_deadline_reports_the_interrupted_item_with_the_deadline_code() 
     assert_eq!(r["items"][0]["status"], "error", "{r}");
     // The code `knowledge_process_chunk` itself would return at a deadline, not `-32001`.
     assert_eq!(r["items"][0]["error"]["code"], -32006, "{r}");
+    // ...with the same structured data, too.
+    assert_eq!(
+        r["items"][0]["error"]["data"]["reason"], "deadline_exceeded",
+        "{r}"
+    );
     assert_eq!(r["items"][1]["status"], "not_run", "{r}");
     assert!(snapshot(&state).await.episodes.is_empty());
 }

@@ -140,10 +140,15 @@ pub enum BatchItemStatus {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub struct BatchItemError {
-    /// The JSON-RPC code the item's own method would have used (`-32000` general, `-32006`
-    /// deadline, `-32001` cancelled).
+    /// The JSON-RPC code the item's own method would have used: `-32006` deadline, `-32003`
+    /// identity-set change refused, `-32002` ambiguous entity, `-32001` DB unavailable, `-32000`
+    /// everything else (including cancellation).
     pub code: i64,
     pub message: String,
+    /// The structured `error.data` the item's own method would have returned, when it has one
+    /// (for example `reason: "deadline_exceeded"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 /// One entry of the batch result, at the index of its request item.

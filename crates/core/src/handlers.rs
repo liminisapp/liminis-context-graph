@@ -81,6 +81,116 @@ pub async fn dispatch_cancellable(
     .await
 }
 
+/// The JSON-RPC error a method's failure is reported as: its code, message and structured data.
+/// Shared by the dispatcher and by `knowledge_process_batch`'s per-item errors (issue #1006), so
+/// a batch item fails with exactly the error its own method would have returned.
+pub(crate) fn ipc_error_for(
+    e: &crate::error::Error,
+    policy: Option<&crate::write_policy::WritableGroups>,
+) -> crate::ipc::IpcError {
+    use crate::error::Error;
+    fn mk(code: i32, message: impl Into<String>, data: Value) -> crate::ipc::IpcError {
+        crate::ipc::IpcError {
+            code,
+            message: message.into(),
+            data: Some(data),
+        }
+    }
+    // A failure shared with joined requests (#914) keeps its own structured code.
+    let e = e.peeled();
+    match e {
+        Error::DbUnavailable(reason) => mk(
+            -32001,
+            "DB unavailable, recovery required",
+            json!({"reason": reason}),
+        ),
+        // A name-only resolution that matched several kinds (issue #615, D2/FR-006): a distinct
+        // code with the candidates as structured data, so a caller can retry with an explicit
+        // `kind` instead of parsing the message.
+        Error::AmbiguousEntity {
+            name,
+            group_id,
+            candidates,
+        } => mk(
+            -32002,
+            e.to_string(),
+            json!({
+                "reason": "ambiguous_entity",
+                "name": name,
+                "group_id": group_id,
+                "candidates": candidates,
+            }),
+        ),
+        // A group's identity-bearing set changed in a way that would reinterpret existing
+        // entities (issue #616, D1). Structured so a client can name the label.
+        Error::IdentitySetChangeRefused {
+            group_id,
+            label,
+            count,
+            ..
+        } => mk(
+            -32003,
+            e.to_string(),
+            json!({
+                "reason": "identity_set_change_refused",
+                "group_id": group_id,
+                "label": label,
+                "entity_count": count,
+            }),
+        ),
+        // `knowledge_move_document` refusals (issue #903): code `-32000` as before, now with
+        // every refused move's index and stable code as structured data.
+        Error::MoveRefused { refusals, .. } => mk(
+            -32000,
+            e.to_string(),
+            json!({"reason": "move_refused", "refusals": refusals}),
+        ),
+        // A write refused by the daemon-wide `--writable-groups` allow-list (issue #742).
+        Error::WriteRefused {
+            reason, group_ids, ..
+        } => mk(
+            -32004,
+            e.to_string(),
+            crate::write_policy::refusal_data(reason, group_ids, policy),
+        ),
+        // The request's `deadline_ms` passed before commit (issue #914, ADR-0914).
+        Error::DeadlineExceeded {
+            phase,
+            document,
+            units,
+        } => {
+            let mut data = json!({
+                "reason": "deadline_exceeded",
+                "phase": phase,
+                "committed": false,
+            });
+            if *document {
+                data["partial"] = json!(true);
+                // Issue #998: lets a client see whether a retry makes progress.
+                if let Some((done, remaining)) = units {
+                    data["units_done"] = json!(done);
+                    data["units_remaining"] = json!(remaining);
+                }
+            }
+            mk(-32006, e.to_string(), data)
+        }
+        // Strict mode (`_strict: true`) refused unknown top-level params (issue #937).
+        Error::InvalidParams { params, .. } => mk(
+            -32602,
+            e.to_string(),
+            json!({"reason": "unknown_params", "params": params}),
+        ),
+        Error::InvalidStrict { .. } => {
+            mk(-32602, e.to_string(), json!({"reason": "invalid_strict"}))
+        }
+        _ => crate::ipc::IpcError {
+            code: -32000,
+            message: e.to_string(),
+            data: None,
+        },
+    }
+}
+
 async fn dispatch_inner(
     req: IpcRequest,
     state: Arc<AppState>,
@@ -104,131 +214,14 @@ async fn dispatch_inner(
                 let result = crate::methods::merge_warnings(&method, &unknown_params, result);
                 (IpcResponse::ok(req.id, result), true)
             }
-            Err(e) => {
-                use crate::error::Error;
-                // A failure shared with joined requests (#914) keeps its own structured code.
-                let e = e.peeled();
-                match e {
-                    Error::DbUnavailable(reason) => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32001,
-                            "DB unavailable, recovery required",
-                            json!({"reason": reason}),
-                        ),
-                        false,
-                    ),
-                    // A name-only resolution that matched several kinds (issue #615, D2/FR-006): a
-                    // distinct code with the candidates as structured data, so a caller can retry
-                    // with an explicit `kind` instead of parsing the message.
-                    Error::AmbiguousEntity {
-                        name,
-                        group_id,
-                        candidates,
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32002,
-                            e.to_string(),
-                            json!({
-                                "reason": "ambiguous_entity",
-                                "name": name,
-                                "group_id": group_id,
-                                "candidates": candidates,
-                            }),
-                        ),
-                        false,
-                    ),
-                    // A group's identity-bearing set changed in a way that would reinterpret existing
-                    // entities (issue #616, D1). Structured so a client can name the label.
-                    Error::IdentitySetChangeRefused {
-                        group_id,
-                        label,
-                        count,
-                        ..
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32003,
-                            e.to_string(),
-                            json!({
-                                "reason": "identity_set_change_refused",
-                                "group_id": group_id,
-                                "label": label,
-                                "entity_count": count,
-                            }),
-                        ),
-                        false,
-                    ),
-                    // `knowledge_move_document` refusals (issue #903): code `-32000` as before, now
-                    // with every refused move's index and stable code as structured data.
-                    Error::MoveRefused { refusals, .. } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32000,
-                            e.to_string(),
-                            json!({"reason": "move_refused", "refusals": refusals}),
-                        ),
-                        false,
-                    ),
-                    // A write refused by the daemon-wide `--writable-groups` allow-list (issue #742).
-                    Error::WriteRefused {
-                        reason, group_ids, ..
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32004,
-                            e.to_string(),
-                            crate::write_policy::refusal_data(reason, group_ids, policy),
-                        ),
-                        false,
-                    ),
-                    // The request's `deadline_ms` passed before commit (issue #914, ADR-0914).
-                    Error::DeadlineExceeded {
-                        phase,
-                        document,
-                        units,
-                    } => {
-                        let mut data = json!({
-                            "reason": "deadline_exceeded",
-                            "phase": phase,
-                            "committed": false,
-                        });
-                        if *document {
-                            data["partial"] = json!(true);
-                            // Issue #998: lets a client see whether a retry makes progress.
-                            if let Some((done, remaining)) = units {
-                                data["units_done"] = json!(done);
-                                data["units_remaining"] = json!(remaining);
-                            }
-                        }
-                        (
-                            IpcResponse::err_with_data(req.id, -32006, e.to_string(), data),
-                            false,
-                        )
-                    }
-                    // Strict mode (`_strict: true`) refused unknown top-level params (issue #937).
-                    Error::InvalidParams { params, .. } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32602,
-                            e.to_string(),
-                            json!({"reason": "unknown_params", "params": params}),
-                        ),
-                        false,
-                    ),
-                    Error::InvalidStrict { .. } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32602,
-                            e.to_string(),
-                            json!({"reason": "invalid_strict"}),
-                        ),
-                        false,
-                    ),
-                    _ => (IpcResponse::err(req.id, -32000, e.to_string()), false),
-                }
-            }
+            Err(e) => (
+                IpcResponse::Err {
+                    jsonrpc: "2.0".to_string(),
+                    id: req.id,
+                    error: ipc_error_for(&e, policy),
+                },
+                false,
+            ),
         };
 
     state.sink.emit(TelemetryEvent::IpcCall {
