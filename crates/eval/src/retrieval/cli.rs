@@ -90,8 +90,14 @@ pub struct RetrievalArgs {
     pub replay_cassette: Option<String>,
     pub record_cassette: Option<String>,
     /// `--ingest-concurrency N` (#900): `knowledge_process_chunk` calls kept in flight during
-    /// ingest (default 1). Forced to 1 under `--replay-cassette`.
+    /// ingest (default 1). Forced to 1 under `--replay-cassette`, except on the ordered path.
     pub ingest_concurrency: usize,
+    /// `--ordered-ingest` (#1006, ADR-1006): ingest through `knowledge_process_batch`, which
+    /// extracts up to `--ingest-concurrency` chunks at once but commits them in manifest order, so
+    /// the graph is the N = 1 graph and a cassette may replay at N > 1.
+    pub ordered_ingest: bool,
+    /// `--ordered-batch-size N` (#1006): chunk items per `knowledge_process_batch` call.
+    pub ordered_batch_size: usize,
     pub qmd_bin: PathBuf,
     pub qmd_index: Option<String>,
     pub judge_model: String,
@@ -181,7 +187,13 @@ OPTIONS:
                                (default 1: sequential, unchanged). Each call gets its own socket
                                connection. Live runs at N > 1 can differ from run to run, and a
                                cassette recorded at N > 1 is marked order-dependent. Ignored (forced
-                               to 1) with --replay-cassette; the report states the value used.
+                               to 1) with --replay-cassette unless --ordered-ingest is given;
+                               the report states the value used.
+    --ordered-ingest           Ingest through knowledge_process_batch (ADR-1006): up to N chunks
+                               extract at once (N = --ingest-concurrency) but commit in manifest
+                               order, giving the N = 1 graph. Allowed at N > 1 under replay; a
+                               replay fails on any cassette miss. Writes graph_fingerprint.json.
+    --ordered-batch-size <N>   Chunk items per knowledge_process_batch call (default 128).
     --qmd-bin <PATH>           qmd executable (default: qmd). Installed out of band; if it cannot
                                run, the qmd configurations are reported as skipped.
     --qmd-index <NAME>         qmd named index to create (default: lcg-eval-<corpus_version>-<corpus_hash8>).
@@ -248,6 +260,8 @@ pub fn parse_args(args: &[String]) -> Result<RetrievalMode, String> {
         replay_cassette: None,
         record_cassette: None,
         ingest_concurrency: 1,
+        ordered_ingest: false,
+        ordered_batch_size: super::lcg::DEFAULT_ORDERED_BATCH_SIZE,
         qmd_bin: PathBuf::from("qmd"),
         qmd_index: None,
         judge_model: DEFAULT_JUDGE_MODEL.to_string(),
@@ -362,6 +376,18 @@ pub fn parse_args(args: &[String]) -> Result<RetrievalMode, String> {
             "--ingest-concurrency" => {
                 a.ingest_concurrency =
                     super::lcg::parse_ingest_concurrency(&val("--ingest-concurrency")?)?;
+            }
+            "--ordered-ingest" => a.ordered_ingest = true,
+            "--ordered-batch-size" => {
+                let v = val("--ordered-batch-size")?;
+                a.ordered_batch_size = match v.trim().parse::<usize>() {
+                    Ok(n) if n >= 1 => n,
+                    _ => {
+                        return Err(format!(
+                            "--ordered-batch-size must be an integer >= 1, got '{v}'"
+                        ))
+                    }
+                };
             }
             "--qmd-bin" => a.qmd_bin = PathBuf::from(val("--qmd-bin")?),
             "--qmd-index" => a.qmd_index = Some(val("--qmd-index")?),
@@ -670,6 +696,28 @@ mod tests {
         assert!(p(&["--ingest-concurrency"])
             .unwrap_err()
             .contains("requires a value"));
+    }
+
+    #[test]
+    fn ordered_ingest_flags_parse() {
+        match p(&[]).unwrap() {
+            RetrievalMode::Run(a) => {
+                assert!(!a.ordered_ingest);
+                assert_eq!(a.ordered_batch_size, 128);
+            }
+            other => panic!("{other:?}"),
+        }
+        match p(&["--ordered-ingest", "--ordered-batch-size", "16"]).unwrap() {
+            RetrievalMode::Run(a) => {
+                assert!(a.ordered_ingest);
+                assert_eq!(a.ordered_batch_size, 16);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in ["0", "x"] {
+            let e = p(&["--ordered-batch-size", bad]).unwrap_err();
+            assert!(e.contains("--ordered-batch-size"), "{bad}: {e}");
+        }
     }
 
     #[test]

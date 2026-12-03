@@ -67,6 +67,23 @@ pub struct RunMeta {
     pub ingest_concurrency: usize,
     /// What `--ingest-concurrency` asked for, only when the run used something else (replay).
     pub ingest_concurrency_requested: Option<usize>,
+    /// Set when ingest ran through the ordered path, `--ordered-ingest` (#1006, ADR-1006).
+    pub ordered: Option<OrderedIngestMeta>,
+}
+
+/// What an `--ordered-ingest` run reports (#1006): the path, and the ingested graph's fingerprint
+/// (`lcg_core::graph_fingerprint`), so two runs' graphs can be compared by hash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrderedIngestMeta {
+    pub batch_size: usize,
+    /// Hex SHA-256 of the graph snapshot; the snapshot itself is `graph_fingerprint.json`.
+    pub graph_fingerprint: String,
+    pub entities: usize,
+    pub edges: usize,
+    /// Entities sharing an exact (name, kind) with another.
+    pub exact_name_duplicates: usize,
+    /// `knowledge_status.cassette_misses.total` after ingest; `None` when not replaying.
+    pub cassette_misses_total: Option<u64>,
 }
 
 impl RunMeta {
@@ -1167,6 +1184,8 @@ impl Report {
             match m.ingest_concurrency_requested {
                 Some(r) =>
                     format!(" (requested {r}; a replayed cassette is always ingested sequentially)"),
+                None if m.ordered.is_some() =>
+                    " (ordered: extraction in parallel, commits in manifest order)".to_string(),
                 None if m.effective_ingest_concurrency() > 1 =>
                     " (live extraction at this concurrency is order-dependent: graphs can differ \
                      from run to run)"
@@ -1174,6 +1193,22 @@ impl Report {
                 None => String::new(),
             }
         );
+        if let Some(od) = &m.ordered {
+            let _ = writeln!(
+                o,
+                "- Ordered ingest (ADR-1006): batches of {}; graph fingerprint `{}` ({} entities, \
+                 {} edges, {} exact-name duplicates){}",
+                od.batch_size,
+                od.graph_fingerprint,
+                od.entities,
+                od.edges,
+                od.exact_name_duplicates,
+                match od.cassette_misses_total {
+                    Some(n) => format!("; cassette misses {n}"),
+                    None => String::new(),
+                }
+            );
+        }
         if let Some(k) = &m.kept_workspace {
             let _ = writeln!(o, "- Kept workspace: `{k}`");
         }
@@ -1684,6 +1719,17 @@ impl Report {
         });
         if let Some(r) = m.ingest_concurrency_requested {
             j["meta"]["ingest_concurrency_requested"] = json!(r);
+        }
+        // Only on an ordered run, so every other report's meta is unchanged.
+        if let Some(od) = &m.ordered {
+            j["meta"]["ordered_ingest"] = json!({
+                "batch_size": od.batch_size,
+                "graph_fingerprint": od.graph_fingerprint,
+                "entities": od.entities,
+                "edges": od.edges,
+                "exact_name_duplicates": od.exact_name_duplicates,
+                "cassette_misses_total": od.cassette_misses_total,
+            });
         }
         if let Some(i) = &self.inputs {
             j["inputs"] = i.to_json();
@@ -2635,6 +2681,31 @@ mod tests {
         assert!(r
             .render_markdown()
             .contains("- Ingest concurrency: 1 (requested 4;"));
+    }
+
+    #[test]
+    fn ordered_ingest_meta_is_reported_only_on_an_ordered_run() {
+        let mut r = report();
+        assert!(r.to_json()["meta"].get("ordered_ingest").is_none());
+        assert!(!r.render_markdown().contains("Ordered ingest"));
+        r.meta.ingest_concurrency = 4;
+        r.meta.ordered = Some(OrderedIngestMeta {
+            batch_size: 128,
+            graph_fingerprint: "abc".into(),
+            entities: 10,
+            edges: 7,
+            exact_name_duplicates: 0,
+            cassette_misses_total: Some(0),
+        });
+        let j = r.to_json();
+        assert_eq!(j["meta"]["ordered_ingest"]["graph_fingerprint"], "abc");
+        assert_eq!(j["meta"]["ordered_ingest"]["cassette_misses_total"], 0);
+        let md = r.render_markdown();
+        assert!(
+            md.contains("Ordered ingest") && md.contains("`abc`"),
+            "{md}"
+        );
+        assert!(!md.contains("order-dependent"), "{md}");
     }
 
     #[test]

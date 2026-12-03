@@ -599,12 +599,17 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
     }
     // #900: how many chunk calls ingest keeps in flight. A replayed cassette is always ingested
     // sequentially (its state-keyed entries are only exact in recorded order); say so up front.
-    let (ingest_concurrency_used, ingest_concurrency_note) =
-        lcg::effective_ingest_concurrency(a.ingest_concurrency, a.replay_cassette.is_some());
+    // #1006 (ADR-1006): the ordered path commits in manifest order at any N, so it keeps N
+    // under replay; the pool path is still forced to 1.
+    let (ingest_concurrency_used, ingest_concurrency_note) = lcg::effective_ingest_concurrency_for(
+        a.ingest_concurrency,
+        a.replay_cassette.is_some(),
+        a.ordered_ingest,
+    );
     if let Some(note) = &ingest_concurrency_note {
         eprintln!("lcg-eval retrieval: WARNING {note}");
     }
-    if a.record_cassette.is_some() && ingest_concurrency_used > 1 {
+    if a.record_cassette.is_some() && ingest_concurrency_used > 1 && !a.ordered_ingest {
         eprintln!(
             "lcg-eval retrieval: WARNING --record-cassette with --ingest-concurrency \
              {ingest_concurrency_used} records an order-dependent cassette: its \
@@ -655,6 +660,7 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
         ingest_concurrency_requested: ingest_concurrency_note
             .as_ref()
             .map(|_| a.ingest_concurrency),
+        ordered: None,
     };
     let mut ingest_cost = IngestCost::default();
     let mut lcg_slots: BTreeMap<String, Slot> = BTreeMap::new();
@@ -757,12 +763,41 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
                 plan.notes
             );
             let transport: Arc<dyn lcg::RpcTransport> = guard.client.clone();
-            // #900: at N > 1 ingest gets its own pool of N connections (the service handles one
-            // request per connection); queries below keep the single `transport`.
-            let ingest_transport = guard.ingest_transport(ingest_concurrency_used);
-            let ingested =
-                lcg::ingest_with(ingest_transport.as_ref(), &fx, ingest_concurrency_used).await;
-            drop(ingest_transport);
+            let ingested = if a.ordered_ingest {
+                // #1006: one connection, batches of chunk items through
+                // `knowledge_process_batch`; then the miss gate and the graph fingerprint.
+                let t = guard.ordered_transport(a.ordered_batch_size);
+                match lcg::ingest_ordered(
+                    t.as_ref(),
+                    &fx,
+                    ingest_concurrency_used,
+                    a.ordered_batch_size,
+                )
+                .await
+                {
+                    Ok(m) => ordered_ingest_checks(
+                        transport.as_ref(),
+                        &m,
+                        a.ordered_batch_size,
+                        a.out.as_deref(),
+                        profile.as_deref(),
+                    )
+                    .await
+                    .map(|od| {
+                        meta.ordered = Some(od);
+                        m
+                    }),
+                    Err(e) => Err(e),
+                }
+            } else {
+                // #900: at N > 1 ingest gets its own pool of N connections (the service handles
+                // one request per connection); queries below keep the single `transport`.
+                let ingest_transport = guard.ingest_transport(ingest_concurrency_used);
+                let r =
+                    lcg::ingest_with(ingest_transport.as_ref(), &fx, ingest_concurrency_used).await;
+                drop(ingest_transport);
+                r
+            };
             let map = match ingested {
                 Ok(m) => Arc::new(m),
                 Err(e) => {
@@ -779,11 +814,17 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
                     hash: guard.ontology.hash.clone(),
                     mode: guard.ontology.mode.clone(),
                 };
+                // An ordered ingest commits in manifest order, so its cassette is the N = 1
+                // cassette and is not order-dependent (#1006): record it as sequential.
                 workspace::write_cassette_meta(
                     std::path::Path::new(c),
                     &served,
                     &guard.version,
-                    ingest_concurrency_used,
+                    if a.ordered_ingest {
+                        1
+                    } else {
+                        ingest_concurrency_used
+                    },
                 )?;
             }
             // Ingest cost accumulates across profile runs (each re-ingests the corpus).
@@ -1028,7 +1069,9 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
             cassette: a.replay_cassette.clone().or(a.record_cassette.clone()),
             lcg_build: meta.lcg_build.clone(),
             // #900: omitted at N = 1 so a sequential run's manifest is unchanged.
-            ingest_concurrency: (ingest_concurrency_used > 1).then_some(ingest_concurrency_used),
+            // #1006: an ordered ingest builds the N = 1 graph, so it is recorded as sequential.
+            ingest_concurrency: (ingest_concurrency_used > 1 && !a.ordered_ingest)
+                .then_some(ingest_concurrency_used),
         };
         match guard.shutdown_and_keep(dest).await {
             Ok(()) => {
@@ -1141,6 +1184,65 @@ async fn run(a: RetrievalArgs) -> Result<i32, String> {
         Some(e) => Err(e),
         None => written.map(|()| code),
     }
+}
+
+/// The file an ordered ingest writes its graph snapshot to (#1006), beside `report.json`.
+pub fn graph_fingerprint_file(profile: Option<&str>) -> String {
+    match profile {
+        Some(p) => format!("graph_fingerprint-{p}.json"),
+        None => "graph_fingerprint.json".to_string(),
+    }
+}
+
+/// After an ordered ingest (#1006, ADR-1006): fails the run on any cassette miss under replay (the
+/// machine-checked half of the equivalence claim), then reads the graph's snapshot, writes it
+/// beside `report.json` and returns what the report states.
+async fn ordered_ingest_checks(
+    t: &dyn lcg::RpcTransport,
+    map: &lcg::IngestMap,
+    batch_size: usize,
+    out: Option<&Path>,
+    profile: Option<&str>,
+) -> Result<report::OrderedIngestMeta, String> {
+    let misses = lcg::cassette_misses_total(t).await?;
+    if let Some(n) = misses.filter(|&n| n > 0) {
+        return Err(format!(
+            "ordered ingest replay had {n} cassette miss(es) (knowledge_status.cassette_misses): \
+             the replay did not reproduce the recorded run, so its graph is not the recorded \
+             graph"
+        ));
+    }
+    let snap = lcg::graph_snapshot(t, map.chunks).await?;
+    let (entities, edges, exact_name_duplicates) = snap.summary_counts();
+    let graph_fingerprint = snap.fingerprint();
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create --out {}: {e}", dir.display()))?;
+        let f = dir.join(graph_fingerprint_file(profile));
+        std::fs::write(
+            &f,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "fingerprint": graph_fingerprint,
+                "snapshot": snap,
+            }))
+            .expect("snapshot serializes")
+                + "\n",
+        )
+        .map_err(|e| format!("cannot write {}: {e}", f.display()))?;
+        eprintln!("lcg-eval retrieval: wrote {}", f.display());
+    }
+    eprintln!(
+        "lcg-eval retrieval: ordered ingest graph fingerprint {graph_fingerprint} ({entities} \
+         entities, {edges} edges, {exact_name_duplicates} exact-name duplicates)"
+    );
+    Ok(report::OrderedIngestMeta {
+        batch_size,
+        graph_fingerprint,
+        entities,
+        edges,
+        exact_name_duplicates,
+        cassette_misses_total: misses,
+    })
 }
 
 fn write_report(report: &Report, out: Option<&Path>) -> Result<(), String> {

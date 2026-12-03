@@ -374,6 +374,13 @@ impl ServiceGuard {
         Arc::new(UdsPool::new(&sock, concurrency))
     }
 
+    /// The transport for the ordered ingest path (#1006): one connection (batches are sent one
+    /// after another) whose timeout covers a whole batch of `batch_size` items.
+    pub fn ordered_transport(&self, batch_size: usize) -> Arc<dyn RpcTransport> {
+        let sock = self._workspace.path().join(super::workspace::SOCKET_FILE);
+        Arc::new(UdsPool::new(&sock, 1).with_timeout(ordered_batch_timeout(batch_size)))
+    }
+
     /// Asks the service to shut down (`knowledge_close`) and waits up to [`SHUTDOWN_GRACE`] for it
     /// to exit, so lbug and the WAL are flushed and a commit in progress finishes instead of being
     /// torn by `kill_on_drop`'s SIGKILL. For the error path (#900): after an ingest fails with
@@ -844,6 +851,20 @@ pub fn effective_ingest_concurrency(requested: usize, replaying: bool) -> (usize
     (requested, None)
 }
 
+/// [`effective_ingest_concurrency`] for a run that may take the ordered path (#1006, ADR-1006).
+/// The ordered path commits in manifest order whatever N is, so its replay is as deterministic as
+/// a sequential one and keeps the requested N; the pool path is still forced to 1 under replay.
+pub fn effective_ingest_concurrency_for(
+    requested: usize,
+    replaying: bool,
+    ordered: bool,
+) -> (usize, Option<String>) {
+    if ordered {
+        return (requested.max(1), None);
+    }
+    effective_ingest_concurrency(requested, replaying)
+}
+
 /// One `knowledge_process_chunk` call to make, in manifest order.
 struct ChunkJob {
     note_id: String,
@@ -851,21 +872,9 @@ struct ChunkJob {
     params: Value,
 }
 
-/// [`ingest`] with up to `concurrency` chunk calls in flight (#900). Results are folded in
-/// manifest order (`buffered`, not `buffer_unordered`), so the per-chunk accumulation, the
-/// `episode_note` map and which error is reported do not depend on completion order. The
-/// supersession, index-build and entity-link passes run only after every chunk has finished.
-pub async fn ingest_with(
-    t: &dyn RpcTransport,
-    fx: &Fixture,
-    concurrency: usize,
-) -> Result<IngestMap, String> {
-    use futures::StreamExt;
-
-    let started = Instant::now();
-    let mut map = IngestMap::default();
-    let mut note_episodes: HashMap<String, BTreeSet<String>> = HashMap::new();
-
+/// Every chunk call the fixture needs, in manifest order. The pool path and the ordered path
+/// (#1006) send exactly these params, so both replay the same cassette.
+fn chunk_jobs(fx: &Fixture) -> Vec<ChunkJob> {
     let mut jobs: Vec<ChunkJob> = Vec::new();
     for n in &fx.manifest.notes {
         let body = &fx.notes[&n.id];
@@ -896,9 +905,49 @@ pub async fn ingest_with(
             });
         }
     }
+    jobs
+}
+
+/// Folds one chunk result (a `knowledge_process_chunk` result body) into the map.
+fn fold_chunk_result(
+    map: &mut IngestMap,
+    note_episodes: &mut HashMap<String, BTreeSet<String>>,
+    note_id: &str,
+    r: &Value,
+) -> Result<(), String> {
+    // An `unchanged` resubmission (issue #858) makes no extraction call.
+    if r["status"].as_str() != Some("unchanged") {
+        map.extraction_requests += 1;
+    }
+    map.chunks += 1;
+    let ep = r["episode_uuid"]
+        .as_str()
+        .ok_or_else(|| format!("ingest of '{note_id}': response has no episode_uuid"))?;
+    map.episode_note.insert(ep.to_string(), note_id.to_string());
+    note_episodes
+        .entry(note_id.to_string())
+        .or_default()
+        .insert(ep.to_string());
+    Ok(())
+}
+
+/// [`ingest`] with up to `concurrency` chunk calls in flight (#900). Results are folded in
+/// manifest order (`buffered`, not `buffer_unordered`), so the per-chunk accumulation, the
+/// `episode_note` map and which error is reported do not depend on completion order. The
+/// supersession, index-build and entity-link passes run only after every chunk has finished.
+pub async fn ingest_with(
+    t: &dyn RpcTransport,
+    fx: &Fixture,
+    concurrency: usize,
+) -> Result<IngestMap, String> {
+    use futures::StreamExt;
+
+    let started = Instant::now();
+    let mut map = IngestMap::default();
+    let mut note_episodes: HashMap<String, BTreeSet<String>> = HashMap::new();
 
     {
-        let mut results = futures::stream::iter(jobs)
+        let mut results = futures::stream::iter(chunk_jobs(fx))
             .map(|job| async move {
                 let r = t.call("knowledge_process_chunk", job.params).await;
                 (job.note_id, job.chunk_idx, r)
@@ -912,22 +961,145 @@ pub async fn ingest_with(
         while let Some((note_id, i, r)) = results.next().await {
             let r = r.map_err(|e| format!("ingest of note '{note_id}' chunk {i}: {e}"))?;
             map.rpc_calls += 1;
-            // An `unchanged` resubmission (issue #858) makes no extraction call.
-            if r["status"].as_str() != Some("unchanged") {
-                map.extraction_requests += 1;
-            }
-            map.chunks += 1;
-            let ep = r["episode_uuid"]
-                .as_str()
-                .ok_or_else(|| format!("ingest of '{note_id}': response has no episode_uuid"))?;
-            map.episode_note.insert(ep.to_string(), note_id.clone());
-            note_episodes
-                .entry(note_id)
-                .or_default()
-                .insert(ep.to_string());
+            fold_chunk_result(&mut map, &mut note_episodes, &note_id, &r)?;
         }
     }
 
+    finish_ingest(t, fx, &mut map, &note_episodes).await?;
+    map.seconds = started.elapsed().as_secs_f64();
+    Ok(map)
+}
+
+/// Default `--ordered-batch-size` (#1006): chunk items per `knowledge_process_batch` call.
+pub const DEFAULT_ORDERED_BATCH_SIZE: usize = 128;
+
+/// The per-call timeout for one `knowledge_process_batch` call of `batch_size` items (#1006).
+/// A batch carries up to `batch_size` chunk ingests, so it gets a per-item budget rather than one
+/// chunk's [`RPC_TIMEOUT`]; never less than that.
+pub fn ordered_batch_timeout(batch_size: usize) -> Duration {
+    (Duration::from_secs(120) * batch_size.max(1) as u32).max(RPC_TIMEOUT)
+}
+
+/// The batch request for `jobs`: one `chunk` item per job, with the job's own params unchanged.
+fn batch_request(jobs: &[ChunkJob], concurrency: usize) -> Value {
+    let items: Vec<Value> = jobs
+        .iter()
+        .map(|j| json!({"kind": "chunk", "params": j.params}))
+        .collect();
+    json!({"items": items, "extraction_concurrency": concurrency.max(1)})
+}
+
+/// Checks one `knowledge_process_batch` result against the jobs it was sent for and returns each
+/// item's chunk result in order. Any item that is not `ok` fails the ingest, naming the note and
+/// chunk, exactly as a failed `knowledge_process_chunk` call does on the pool path.
+fn batch_item_results<'r>(jobs: &[ChunkJob], r: &'r Value) -> Result<Vec<&'r Value>, String> {
+    let items = r["items"]
+        .as_array()
+        .ok_or_else(|| format!("knowledge_process_batch: result has no items array: {r}"))?;
+    if items.len() != jobs.len() {
+        return Err(format!(
+            "knowledge_process_batch: sent {} items, got {} results",
+            jobs.len(),
+            items.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (job, item) in jobs.iter().zip(items) {
+        let who = format!("ingest of note '{}' chunk {}", job.note_id, job.chunk_idx);
+        match item["status"].as_str() {
+            Some("ok") => out.push(&item["result"]),
+            Some("blocked") => {
+                return Err(format!(
+                    "{who}: blocked behind failed batch item {}",
+                    item["blocked_by_item"]
+                ))
+            }
+            Some(other) => {
+                return Err(format!(
+                    "{who}: batch item {other}: {}",
+                    item["error"]["message"]
+                        .as_str()
+                        .unwrap_or("no error message")
+                ))
+            }
+            None => return Err(format!("{who}: batch item has no status: {item}")),
+        }
+    }
+    Ok(out)
+}
+
+/// The ordered ingest path (#1006, ADR-1006): the same chunk calls as [`ingest_with`], sent in
+/// manifest order through `knowledge_process_batch` in batches of `batch_size`, with
+/// `extraction_concurrency = concurrency`. The service extracts up to N chunks at once but
+/// resolves and commits them in list order, so the graph is the one N = 1 builds — which is why
+/// this path, unlike the pool path, may replay a cassette at N > 1. Batches are sent one after
+/// another on one connection, so commit order holds across batch boundaries too.
+pub async fn ingest_ordered(
+    t: &dyn RpcTransport,
+    fx: &Fixture,
+    concurrency: usize,
+    batch_size: usize,
+) -> Result<IngestMap, String> {
+    let started = Instant::now();
+    let mut map = IngestMap::default();
+    let mut note_episodes: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let jobs = chunk_jobs(fx);
+    for batch in jobs.chunks(batch_size.max(1)) {
+        let r = t
+            .call("knowledge_process_batch", batch_request(batch, concurrency))
+            .await
+            .map_err(|e| {
+                format!(
+                    "ordered ingest of note '{}' chunk {} onwards: {e}",
+                    batch[0].note_id, batch[0].chunk_idx
+                )
+            })?;
+        map.rpc_calls += 1;
+        for (job, result) in batch.iter().zip(batch_item_results(batch, &r)?) {
+            fold_chunk_result(&mut map, &mut note_episodes, &job.note_id, result)?;
+        }
+    }
+    finish_ingest(t, fx, &mut map, &note_episodes).await?;
+    map.seconds = started.elapsed().as_secs_f64();
+    Ok(map)
+}
+
+/// `knowledge_status.cassette_misses.total` (#1006): `Some` only while the service replays a
+/// cassette, else `None`.
+pub async fn cassette_misses_total(t: &dyn RpcTransport) -> Result<Option<u64>, String> {
+    let s = t.call("knowledge_status", json!({})).await?;
+    Ok(s["cassette_misses"]["total"].as_u64())
+}
+
+/// The ingested graph's [`GraphSnapshot`](lcg_core::graph_fingerprint::GraphSnapshot) (#1006),
+/// read over the socket from the eval group, for the graph-equivalence check between runs.
+pub async fn graph_snapshot(
+    t: &dyn RpcTransport,
+    episodes: usize,
+) -> Result<lcg_core::graph_fingerprint::GraphSnapshot, String> {
+    let g = json!([EVAL_GROUP]);
+    let nodes = t
+        .call("knowledge_get_nodes_by_group", json!({"group_ids": g}))
+        .await?;
+    let edges = t
+        .call("knowledge_get_edges_by_group", json!({"group_ids": g}))
+        .await?;
+    let eps = t
+        .call(
+            "knowledge_get_episodes",
+            json!({"group_ids": g, "last_n": episodes + 1000}),
+        )
+        .await?;
+    lcg_core::graph_fingerprint::GraphSnapshot::from_reads(&nodes, &edges, &eps)
+}
+
+/// The passes after every chunk is in: supersessions, the index build and the entity→note links.
+async fn finish_ingest(
+    t: &dyn RpcTransport,
+    fx: &Fixture,
+    map: &mut IngestMap,
+    note_episodes: &HashMap<String, BTreeSet<String>>,
+) -> Result<(), String> {
     for s in &fx.manifest.supersedes {
         let resp = t
             .call(
@@ -990,8 +1162,7 @@ pub async fn ingest_with(
             }
         }
     }
-    map.seconds = started.elapsed().as_secs_f64();
-    Ok(map)
+    Ok(())
 }
 
 fn items(v: &Value, key: &str) -> Vec<Value> {
@@ -2397,6 +2568,118 @@ mod tests {
         let (n, note) = effective_ingest_concurrency(4, true);
         assert_eq!(n, 1);
         assert!(note.unwrap().contains("--ingest-concurrency 4"));
+    }
+
+    #[test]
+    fn ordered_path_keeps_n_under_replay_and_pool_path_does_not() {
+        assert_eq!(effective_ingest_concurrency_for(4, true, true), (4, None));
+        assert_eq!(effective_ingest_concurrency_for(8, false, true), (8, None));
+        assert_eq!(effective_ingest_concurrency_for(0, true, true), (1, None));
+        let (n, note) = effective_ingest_concurrency_for(4, true, false);
+        assert_eq!(n, 1);
+        assert!(note.is_some());
+    }
+
+    /// Answers `knowledge_process_batch` like the service: one result per item, in order, with a
+    /// chosen item failing. Records each batch's item chunk ids and `extraction_concurrency`.
+    struct BatchTransport {
+        fail_chunk: Option<&'static str>,
+        batches: std::sync::Mutex<Vec<(Vec<String>, Value)>>,
+        chunk_calls: AtomicUsize,
+    }
+
+    impl RpcTransport for BatchTransport {
+        fn call<'a>(&'a self, m: &'a str, p: Value) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async move {
+                match m {
+                    "knowledge_process_batch" => {
+                        let items = p["items"].as_array().unwrap();
+                        let ids: Vec<String> = items
+                            .iter()
+                            .map(|i| {
+                                assert_eq!(i["kind"], "chunk");
+                                i["params"]["chunk_id"].as_str().unwrap().to_string()
+                            })
+                            .collect();
+                        let out: Vec<Value> = ids
+                            .iter()
+                            .enumerate()
+                            .map(|(k, id)| {
+                                if Some(id.as_str()) == self.fail_chunk {
+                                    json!({"index": k, "kind": "chunk", "status": "error",
+                                           "error": {"code": -32000, "message": "boom"}})
+                                } else {
+                                    json!({"index": k, "kind": "chunk", "status": "ok",
+                                           "result": {"episode_uuid": format!("ep-{id}")}})
+                                }
+                            })
+                            .collect();
+                        self.batches
+                            .lock()
+                            .unwrap()
+                            .push((ids, p["extraction_concurrency"].clone()));
+                        Ok(json!({"success": true, "items": out}))
+                    }
+                    "knowledge_process_chunk" => {
+                        self.chunk_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(json!({}))
+                    }
+                    "knowledge_get_entities_by_source" => Ok(json!({"nodes": []})),
+                    _ => Ok(json!({})),
+                }
+            })
+        }
+    }
+
+    fn batch_transport(fail_chunk: Option<&'static str>) -> BatchTransport {
+        BatchTransport {
+            fail_chunk,
+            batches: std::sync::Mutex::new(Vec::new()),
+            chunk_calls: AtomicUsize::new(0),
+        }
+    }
+
+    #[tokio::test]
+    async fn ordered_ingest_sends_manifest_order_in_batches() {
+        let fx = many_fixture(5);
+        let t = batch_transport(None);
+        let m = ingest_ordered(&t, &fx, 4, 2).await.unwrap();
+        assert_eq!(m.chunks, 5);
+        assert_eq!(m.extraction_requests, 5);
+        assert_eq!(
+            m.episode_note.get("ep-n3#0").map(String::as_str),
+            Some("n3")
+        );
+        assert_eq!(
+            t.chunk_calls.load(Ordering::SeqCst),
+            0,
+            "no pool-path calls"
+        );
+        let batches = t.batches.lock().unwrap();
+        let ids: Vec<Vec<String>> = batches.iter().map(|(ids, _)| ids.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                vec!["n0#0".to_string(), "n1#0".to_string()],
+                vec!["n2#0".to_string(), "n3#0".to_string()],
+                vec!["n4#0".to_string()],
+            ]
+        );
+        assert!(batches.iter().all(|(_, n)| *n == json!(4)));
+    }
+
+    #[tokio::test]
+    async fn ordered_ingest_fails_on_a_failed_item_naming_it() {
+        let fx = many_fixture(3);
+        let t = batch_transport(Some("n1#0"));
+        let e = ingest_ordered(&t, &fx, 4, 128).await.unwrap_err();
+        assert!(e.contains("'n1' chunk 0") && e.contains("boom"), "{e}");
+    }
+
+    #[test]
+    fn ordered_batch_timeout_scales_with_batch_size() {
+        assert_eq!(ordered_batch_timeout(1), RPC_TIMEOUT);
+        assert!(ordered_batch_timeout(128) > RPC_TIMEOUT * 10);
     }
 
     // ---- #900: --ingest-concurrency -------------------------------------------------------
