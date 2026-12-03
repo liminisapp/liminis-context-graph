@@ -796,12 +796,14 @@ impl Extractor for DocStub {
 /// single call at N = 4 under the same `deadline_ms`.
 #[tokio::test]
 async fn a_large_document_needing_several_calls_at_n1_finishes_in_one_at_n4() {
-    // Section i takes STEP * (6 - i) ms: serial sum 21 * STEP = 6300 ms before any commit work,
-    // over the deadline; at N = 4 the extraction critical path is ~2.4 s, leaving ~2.8 s for
-    // commit work on a loaded CI host (the full `it` run measured ~1.6 s of it).
+    // Section i takes STEP * (6 - i) ms: serial sum 21 * STEP = 8400 ms of extraction alone, so
+    // N = 1 can never fit the deadline whatever the host load. At N = 4 the extraction critical
+    // path is ~8 * STEP = 3.2 s, leaving ~4.8 s for commit work on a loaded CI host (the full
+    // `it` run measured ~1.6 s of it). Real time, not a paused clock: the commits run on the
+    // blocking pool against a real database.
     let content = doc_content(6);
-    let deadline = 5_200u64;
-    let step = 300u64;
+    let deadline = 8_000u64;
+    let step = 400u64;
 
     // N = 1: needs more than one call.
     let (state, _dir) = make_state(Arc::new(DocStub {
