@@ -642,6 +642,15 @@ async fn process_chunk_validates_including_warning_and_dropped_edges() {
         "dedup_paths.alias_ambiguous dropped (#959)",
         &m,
     );
+    for key in ["commit_rebind", "commit_rebind_ambiguous"] {
+        let mut m = normal.clone();
+        remove_key(&mut m, "/dedup_paths", key);
+        assert_invalid(
+            "knowledge_process_chunk",
+            &format!("dedup_paths.{key} dropped (#1005)"),
+            &m,
+        );
+    }
     let mut m = big.clone();
     set(&mut m, "/warning/chunk_text_chars", json!("lots"));
     assert_invalid(

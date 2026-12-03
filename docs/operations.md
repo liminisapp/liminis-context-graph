@@ -465,6 +465,15 @@ Per-chunk alias resolution is visible in `knowledge_process_chunk`'s `dedup_path
 find them with `knowledge_list_entities` (`fields` includes `aliases`) and merge the duplicates with
 `knowledge_merge_entities`.
 
+Concurrent ingests re-check new entities under the write lock at commit
+([ADR-1005](adr/1005-commit-time-exact-name-re-resolution.md)). `dedup_paths.commit_rebind` counts
+new entities bound to an entity a concurrent ingest had just created, so no exact-name duplicate was
+made; it is `0` for one request at a time. A non-zero `dedup_paths.commit_rebind_ambiguous` means
+two or more committed entities already hold the name or alias (existing duplicates): nothing was
+bound, a further entity was inserted, and the duplicates are worth merging with
+`knowledge_merge_entities`. Near-duplicates that only embedding similarity or the LLM judge would
+catch can still be created by concurrent ingests.
+
 **`name_index_trusted`** (boolean) and **`name_index_fallback_scans`** (integer) — field names
 kept for wire compatibility, but re-backed by the `Entity.lookup_key` secondary ART index
 ([ADR-0221](adr/0221-secondary-art-index-for-entity-name-lookup.md), which supersedes the

@@ -5207,6 +5207,48 @@ impl<'db> Conn<'db> {
         }))
     }
 
+    /// Every entity whose `lookup_key` is one of `keys` — **all** rows per key, ordered
+    /// `ingested_at ASC, uuid ASC` (issue #1005, ADR-1005). The order is applied by the database,
+    /// at its full timestamp precision: the `ingested_at` *string* on a row is truncated to whole
+    /// seconds, so two rows committed in the same second are distinguishable only by this order. One indexed `IN` probe against
+    /// `entity_lookup_key_idx`.
+    ///
+    /// This is the batched, multi-row sibling of [`Self::get_entity_by_name_ci`] (which is
+    /// `LIMIT 1` and so cannot tell one holder from several). It backs the Phase C commit-time
+    /// re-resolution (`commit_rebind`), where "exactly one live holder" and "several holders"
+    /// must be told apart. Keys come from `compute_lookup_key`; like `get_entity_by_name_ci` it
+    /// has no scan fallback and misses rows whose `lookup_key` was never written (ADR-0283).
+    /// `Merged` tombstones are returned — the caller filters or follows them. Rows carry no
+    /// `name_embedding`.
+    pub(crate) fn entities_by_lookup_keys(&self, keys: &[String]) -> Result<Vec<EntityRow>, Error> {
+        if keys.is_empty() {
+            return Ok(vec![]);
+        }
+        let rows = self.query_params(
+            "MATCH (e:Entity) WHERE e.lookup_key IN $keys \
+             RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases \
+             ORDER BY e.ingested_at ASC, e.uuid ASC",
+            serde_json::json!({ "keys": keys }),
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|row| EntityRow {
+                uuid: value_as_string(&row[0]),
+                name: value_as_string(&row[1]),
+                group_id: value_as_string(&row[2]),
+                labels: value_as_str_list(&row[3]),
+                created_at: value_as_timestamp_str(&row[4]),
+                summary: value_as_string(&row[5]),
+                attributes: value_as_string(&row[6]),
+                kind: value_as_kind(&row[7]),
+                ingested_at: value_as_timestamp_str(&row[8]),
+                aliases: value_as_str_list(&row[9]),
+                ..Default::default()
+            })
+            .collect())
+    }
+
     /// Records `kind` in the known-kinds registry (issue #615). Superset-only: never removes.
     pub(crate) fn register_kind(&self, kind: &str) {
         let mut set = self

@@ -263,6 +263,9 @@ pub struct ProcessDocumentResult {
     pub entities_dropped_malformed: u64,
     pub entities_dropped_source_id: u64,
     pub edges_dropped_malformed: u64,
+    /// Edges stored on the earliest-ingested of several same-kind holders of an endpoint name,
+    /// chosen by commit order (earliest `ingested_at`, then `uuid`) (#1005).
+    pub edges_endpoint_duplicate_tie: u64,
     /// Entity-resolution outcomes by path, each key summed across the units this call
     /// extracted; same keys as on `knowledge_process_chunk`. Every key is `0` when nothing was
     /// extracted.

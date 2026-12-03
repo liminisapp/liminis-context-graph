@@ -11,6 +11,7 @@ pub mod cassette;
 pub(crate) mod checkpoint;
 pub mod chunk_join;
 pub mod chunk_unchanged;
+pub(crate) mod commit_rebind;
 pub mod contract;
 pub mod correction_reads;
 pub mod corrections;
