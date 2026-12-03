@@ -9,6 +9,39 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-03
+
+**A minor release: parallel ingest that builds the same graph (#956).** Extraction, the LLM call, now runs for up to four units at once, while resolution and commit stay one unit at a time and in order. The graph is exactly the one a serial ingest builds. `knowledge_process_document` does this inside a document by default, and the new `knowledge_process_batch` does it across documents and chunks. Separately, concurrent ingests on separate connections no longer create exact-name duplicate entities. On the `retrieval-v2` corpus, ingest at N = 4 was 2.6× faster than at N = 1, and the graph was identical. lbug stays 0.21.2, `PROTOCOL_VERSION` stays 1, and there is no storage migration.
+
+### Upgrading
+
+- **Nothing to do.** 0.24.0 opens a 0.23.x database as it is, with no storage migration, and a 0.23.x WAL replays unchanged. Every response change is additive.
+- **`knowledge_process_document` now extracts up to 4 units at once by default.** The graph is the same as before, and a large document needs fewer deadline-bounded calls. Set `extraction_concurrency: 1` on the call, or `LCG_EXTRACTION_CONCURRENCY=1`, for the old timing. Lower it too if your extraction endpoint allows fewer than 4 requests at a time.
+- **Ingesting many documents in parallel:** send them in order in one `knowledge_process_batch` (feature `ordered_ingest`), which gives the serial graph. Requests on N separate connections no longer create exact-name duplicates, but which surface form becomes the canonical entity then follows completion order. See the host contract in [`docs/integrator-guide.md`](docs/integrator-guide.md#ingesting-faster-parallel-extraction-in-order-commit).
+
+### Added
+
+- **Parallel extraction with in-order commit (#1006, [ADR-1006](docs/adr/1006-ordered-extraction-pipeline.md)).** Extraction (the LLM call) now runs for up to N units at once while resolution and commit stay one at a time, in order, so the graph is exactly the one a serial ingest builds.
+  - `knowledge_process_document` takes an optional `extraction_concurrency` (default `LCG_EXTRACTION_CONCURRENCY`, else 4; clamped to 1–32). Units commit in document order; `units_done` and `extracting` frames count committed units only; at a deadline, extractions that finished but were not committed are discarded and redone on retry. Large documents need fewer deadline-bounded calls. At `extraction_concurrency: 1` behaviour, call order and the graph are unchanged.
+  - New method `knowledge_process_batch` (write scope, streams, feature `ordered_ingest`): an ordered list of `document` and `chunk` items, each with the existing method's params, extracted up to `extraction_concurrency` at once and committed in list order. Per-item results (`ok`, `error`, `blocked`, `not_run`); a failed item blocks only later items it conflicts with: the same `chunk_id`, or a document item and any item of its `doc_id` (two chunk items that only share a `doc_id` do not conflict). Params, result and progress schemas are published under `contract/`.
+  - `knowledge_status` reports `cassette_misses` (per call type) while replaying a cassette.
+  - `lcg_core::graph_fingerprint`: a reusable snapshot and hash of a graph's entities, edges and episodes, without uuids or timestamps.
+  - `lcg-eval retrieval --ordered-ingest [--ordered-batch-size N]` ingests through the batch method, may replay a cassette at N > 1 (the pool path stays at 1), fails on any cassette miss and writes `graph_fingerprint.json`.
+  - Raw-socket clients (the Liminis app's `graphiti_service.py`, `--connect` attached clients): additive only; no existing method changes. The new `knowledge_process_document` param is optional and its default changes timing, not results.
+
+### Changed
+
+- **Concurrent ingests no longer create exact-name duplicate entities (#1005).** Two requests in flight that mention the same new entity both used to insert it; Phase C now re-checks new entities under the write lock and binds each to the one live committed entity that holds its name or alias.
+  - The re-check uses Phase B's exact-match rules (same group and kind, case-insensitive name, then aliases) in one batched indexed lookup. Everything in the episode that pointed at the would-be entity (MENTIONS, edge endpoints, provenance) points at the match, and the WAL records only the existing statements, so a rebuild reproduces the graph. No LLM or embedder call runs under the lock: a rebind whose summaries both carry text links the episode and leaves the stored summary as it is.
+  - Several live holders are ambiguous: the entity is inserted as before and counted. Near-duplicates that only embedding candidates or the LLM judge would catch can still be created by concurrent ingests, and duplicates already in a graph are not repaired ([ADR-1005](docs/adr/1005-commit-time-exact-name-re-resolution.md), amending ADR-0029).
+  - Raw-socket clients: additive only. One request at a time is unchanged apart from two counters reading `0`. No storage migration. Minor release.
+- **An edge on an endpoint name held twice under one kind now goes to the earliest-ingested holder (#1005).** An off-list endpoint that the stored graph holds more than once with the same group, kind and case-insensitive name (a race duplicate, or one from before the commit-time re-check) was already stored on one holder, chosen by the extractor's `created_at`, then `uuid`. It is now chosen by commit order (`ingested_at`, then `uuid`) and counted in the new `edges_endpoint_duplicate_tie`. No edge is newly stored or dropped, so `edges_dropped_unresolvable` does not change. A name held under more than one kind is still ambiguous and dropped.
+  - Raw-socket clients: additive only (`edges_endpoint_duplicate_tie` on `knowledge_process_chunk`, summed on `knowledge_process_document`). Graphs with no same-kind duplicates are unchanged; with duplicates, an edge may now attach to a different holder than before.
+
+### Response schemas
+
+- `dedup_paths` on `contract/knowledge_process_chunk.schema.json` and `contract/knowledge_process_document.schema.json` gains `commit_rebind` and `commit_rebind_ambiguous`, and both schemas gain the top-level `edges_endpoint_duplicate_tie` (#1005); `knowledge_process_document` sums them across its chunks.
+
 ## [0.23.0] - 2026-12-02
 
 **A minor release: document ingest resumes after a deadline (#996).** A `knowledge_process_document` call that runs out of `deadline_ms` used to leave its work behind as pending rows that no retry ever used, so a document too big for one deadline never committed. A retry now adopts those units and only extracts the rest, and the commit cleans up what it didn't adopt. It is a minor release because of a storage migration (one nullable column). `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no MCP tool is added or removed. Full release notes: [`docs/releases/0.23.0.md`](docs/releases/0.23.0.md).
