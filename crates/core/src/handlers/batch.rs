@@ -322,26 +322,32 @@ pub(super) async fn handle_knowledge_process_batch(
     let kinds: Vec<String> = built.iter().map(|(k, _)| k.clone()).collect();
     let jobs: Vec<Arc<dyn OrderedJob>> = built.into_iter().map(|(_, j)| j).collect();
     let total = jobs.len();
-    let mut done = 0usize;
+    // An item can reach its outcome before an earlier one does (a later item that fails
+    // validation, or is blocked, never waits for a commit), so frames are held back and sent in
+    // list order: frame `i` goes out once items `0..=i` all have an outcome.
+    let mut statuses: Vec<Option<&'static str>> = vec![None; total];
+    let mut next = 0usize;
     let kinds_cb = kinds.clone();
     let outcomes = ordered::run(jobs, concurrency, token.clone(), |i, o| {
-        done += 1;
-        if let Some(tx) = &progress_tx {
-            let status = match o {
-                ItemOutcome::Ok(_) => "ok",
-                ItemOutcome::Err(_) => "error",
-                ItemOutcome::Blocked { .. } => "blocked",
-                ItemOutcome::NotRun => "not_run",
-            };
-            let _ = tx.send(json!({
-                "type": "progress",
-                "phase": "item",
-                "index": i,
-                "kind": kinds_cb[i],
-                "status": status,
-                "done": done,
-                "total": total,
-            }));
+        statuses[i] = Some(match o {
+            ItemOutcome::Ok(_) => "ok",
+            ItemOutcome::Err(_) => "error",
+            ItemOutcome::Blocked { .. } => "blocked",
+            ItemOutcome::NotRun => "not_run",
+        });
+        while let Some(Some(status)) = statuses.get(next) {
+            if let Some(tx) = &progress_tx {
+                let _ = tx.send(json!({
+                    "type": "progress",
+                    "phase": "item",
+                    "index": next,
+                    "kind": kinds_cb[next],
+                    "status": status,
+                    "done": next + 1,
+                    "total": total,
+                }));
+            }
+            next += 1;
         }
     })
     .await;

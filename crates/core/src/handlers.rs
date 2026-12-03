@@ -506,12 +506,7 @@ fn busy_health_payload(state: &AppState) -> Value {
 async fn handle_health_check(state: Arc<AppState>) -> Result<Value, Error> {
     let providers = providers_payload(&state);
     let mut result = handle_health_check_inner(state).await?;
-    // Cassette replay only (issue #1006): misses by call type, which replay otherwise swallows.
-    let cassette_misses = crate::cassette::active_miss_counts();
     if let Some(obj) = result.as_object_mut() {
-        if let Some(m) = cassette_misses {
-            obj.insert("cassette_misses".to_string(), json!(m));
-        }
         obj.insert("providers".to_string(), providers);
     }
     Ok(result)
@@ -676,6 +671,11 @@ async fn handle_knowledge_status(state: Arc<AppState>, params: &Value) -> Result
     }
     if let Some(obj) = result.as_object_mut() {
         obj.insert("providers".to_string(), providers);
+        // Cassette replay only (issue #1006): misses by call type, which replay otherwise
+        // swallows (a `consolidate_summary` / `judge_duplicates` miss degrades silently).
+        if let Some(m) = state.extractor.cassette_miss_counts() {
+            obj.insert("cassette_misses".to_string(), json!(m));
+        }
         obj.insert(
             "search_min_score_default".to_string(),
             serde_json::json!(crate::search_config::default_min_score()),

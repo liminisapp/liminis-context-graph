@@ -13,7 +13,7 @@
       "description": "Sent once per batch item as it reaches its outcome. Items finish in list order except that a\nfailed or blocked item may be reported earlier than slower earlier items.",
       "properties": {
         "done": {
-          "description": "Items with an outcome so far.",
+          "description": "Items reported so far: frames go out in list order, so this is `index + 1`.",
           "minimum": 0,
           "type": "integer"
         },
@@ -32,8 +32,12 @@
           "type": "string"
         },
         "status": {
-          "description": "`ok`, `error`, `blocked` or `not_run`.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/BatchItemStatus"
+            }
+          ],
+          "description": "`ok`, `error`, `blocked` or `not_run`."
         },
         "total": {
           "description": "Items in the batch.",
@@ -57,6 +61,31 @@
       ],
       "type": "object"
     },
+    "BatchItemStatus": {
+      "description": "How one batch item ended.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Committed; `result` is the item's own method result.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed (validation, extraction or commit); `error` says why. Nothing of the item was\ncommitted beyond what its own method would leave behind.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Not committed because an earlier item for the same document or `chunk_id` failed\n(`blocked_by_item`).",
+          "type": "string"
+        },
+        {
+          "const": "not_run",
+          "description": "Never started: the batch was cancelled or hit its `deadline_ms` first.",
+          "type": "string"
+        }
+      ]
+    },
     "HeartbeatFrame": {
       "description": "Keep-alive written by the **transport** (`lcg-service` `connection.rs`), not by the handler,\nevery 10 seconds while a streaming request is in flight, so an idle client socket does not\ntime out during a slow phase. Exactly `{\"type\":\"progress\",\"phase\":\"heartbeat\"}`; it carries\nno counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the\ncooperative methods, `knowledge_process_chunk` and `knowledge_process_document`, get one.",
       "properties": {
@@ -78,6 +107,6 @@
       "type": "object"
     }
   },
-  "description": "Progress frames streamed by knowledge_process_batch: one `item` frame per item as it reaches its outcome, plus the transport heartbeat.",
+  "description": "Progress frames streamed by knowledge_process_batch: one `item` frame per item, in list order, once it and every earlier item have an outcome, plus the transport heartbeat.",
   "title": "knowledge_process_batch progress frame"
 }

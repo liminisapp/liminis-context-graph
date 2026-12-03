@@ -526,19 +526,6 @@ impl MissCounters {
     }
 }
 
-/// The counters of the most recently loaded [`ReplayingExtractor`] in this process, so
-/// `knowledge_status` can report them without an `AppState` field.
-static ACTIVE_MISSES: Mutex<Option<Arc<MissCounters>>> = Mutex::new(None);
-
-/// Miss counts of the active replay, or `None` when this process is not replaying a cassette.
-pub fn active_miss_counts() -> Option<MissCounts> {
-    ACTIVE_MISSES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|c| c.snapshot())
-}
-
 impl ReplayingExtractor {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
         let records = load_records(path)?;
@@ -547,7 +534,6 @@ impl ReplayingExtractor {
             index.insert(record.key, record.response);
         }
         let misses = Arc::new(MissCounters::default());
-        *ACTIVE_MISSES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&misses));
         Ok(Self { index, misses })
     }
 
@@ -572,6 +558,10 @@ impl Extractor for ReplayingExtractor {
     /// A recorded response is a pure function of its request key (issue #998).
     fn extraction_identity(&self) -> Option<String> {
         Some("cassette-replay".to_string())
+    }
+
+    fn cassette_miss_counts(&self) -> Option<MissCounts> {
+        Some(self.misses.snapshot())
     }
 
     fn extract<'a>(

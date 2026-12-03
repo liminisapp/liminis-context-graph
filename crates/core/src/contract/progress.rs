@@ -45,8 +45,9 @@ pub(super) fn schemas() -> Vec<(&'static str, Value)> {
             "knowledge_process_batch",
             progress_schema_of::<ProcessBatchProgress>(
                 "knowledge_process_batch",
-                "Progress frames streamed by knowledge_process_batch: one `item` frame per item \
-                 as it reaches its outcome, plus the transport heartbeat.",
+                "Progress frames streamed by knowledge_process_batch: one `item` frame per item, \
+                 in list order, once it and every earlier item have an outcome, plus the transport \
+                 heartbeat.",
             ),
         ),
         (
@@ -336,8 +337,8 @@ pub struct BatchItemFrame {
     #[serde(rename = "kind")]
     pub item_kind: String,
     /// `ok`, `error`, `blocked` or `not_run`.
-    pub status: String,
-    /// Items with an outcome so far.
+    pub status: super::episodes::BatchItemStatus,
+    /// Items reported so far: frames go out in list order, so this is `index + 1`.
     pub done: u64,
     /// Items in the batch.
     pub total: u64,
