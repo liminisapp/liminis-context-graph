@@ -152,6 +152,11 @@ impl OrderedJob for ChunkJob {
         })
     }
 
+    fn finish_is_read_only(&self) -> bool {
+        // The unit commit is the chunk's whole write; `finish` only hands back its stored body.
+        true
+    }
+
     fn finish(self: Arc<Self>) -> BoxFuture<'static, Result<Value, Error>> {
         Box::pin(async move {
             self.planned

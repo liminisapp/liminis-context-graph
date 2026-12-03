@@ -123,6 +123,12 @@ pub trait OrderedJob: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<(), Error>>;
     /// Runs after the last unit committed; returns the job's result.
     fn finish(self: Arc<Self>) -> BoxFuture<'static, Result<Value, Error>>;
+    /// True when `finish` writes nothing (it only returns what the unit commits stored), so a job
+    /// whose units all committed is still finished after a cancel or deadline and reported `Ok`:
+    /// its writes are in the graph. A document's finish is its revision commit, so it is not.
+    fn finish_is_read_only(&self) -> bool {
+        false
+    }
 }
 
 /// How one job ended.
@@ -484,6 +490,26 @@ pub async fn run(
     }
     drop(events);
     let cancelled = cancel.is_cancelled();
+    // A job whose units all committed and whose finish only reads back their result is complete:
+    // report it as the success it is, not as cancelled (its writes are already in the graph).
+    for j in 0..total {
+        let s = &slots[j];
+        if s.outcome.is_some() || s.st != St::Active || s.next_commit < s.needs.len() {
+            continue;
+        }
+        let Some(job) = s.job.as_ref().map(Arc::clone) else {
+            continue;
+        };
+        if !job.finish_is_read_only() {
+            continue;
+        }
+        let o = match job.finish().await {
+            Ok(v) => ItemOutcome::Ok(v),
+            Err(e) => ItemOutcome::Err(e),
+        };
+        let root = (!o.is_ok()).then_some(j);
+        finalize(&mut slots, j, o, root, &mut slots_used, &mut on_done);
+    }
     for j in 0..total {
         if slots[j].outcome.is_none() {
             let o = match (cancelled, slots[j].st) {
@@ -764,5 +790,70 @@ mod tests {
         let out = run(jobs, 3, cancel, |_, _| {}).await;
         assert!(matches!(out[0], ItemOutcome::Err(Error::Cancelled)));
         assert!(commits(&rig).is_empty());
+    }
+
+    /// One unit whose commit cancels the run (as a deadline firing mid-commit would) and then
+    /// completes: the write is in, only the finish is left.
+    struct CancelledDuringCommit {
+        run: CancellationToken,
+        read_only_finish: bool,
+    }
+
+    impl OrderedJob for CancelledDuringCommit {
+        fn keys(&self) -> JobKeys {
+            JobKeys::default()
+        }
+        fn plan(self: Arc<Self>) -> BoxFuture<'static, Result<JobPlan, Error>> {
+            Box::pin(async {
+                Ok(JobPlan {
+                    units: vec![true],
+                    immediate: None,
+                })
+            })
+        }
+        fn extract(
+            self: Arc<Self>,
+            _: usize,
+            _: bool,
+            _: CancellationToken,
+        ) -> BoxFuture<'static, Result<Extracted, Error>> {
+            Box::pin(async { Ok(Box::new(()) as Extracted) })
+        }
+        fn commit(
+            self: Arc<Self>,
+            _: usize,
+            _: Option<Extracted>,
+        ) -> BoxFuture<'static, Result<(), Error>> {
+            Box::pin(async move {
+                self.run.cancel();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(())
+            })
+        }
+        fn finish(self: Arc<Self>) -> BoxFuture<'static, Result<Value, Error>> {
+            Box::pin(async { Ok(serde_json::json!({"done": true})) })
+        }
+        fn finish_is_read_only(&self) -> bool {
+            self.read_only_finish
+        }
+    }
+
+    #[tokio::test]
+    async fn a_committed_job_with_a_read_only_finish_is_ok_after_a_cancel() {
+        for read_only_finish in [true, false] {
+            let cancel = CancellationToken::new();
+            let job: Arc<dyn OrderedJob> = Arc::new(CancelledDuringCommit {
+                run: cancel.clone(),
+                read_only_finish,
+            });
+            let mut out = run(vec![job], 2, cancel, |_, _| {}).await;
+            match (read_only_finish, out.pop().unwrap()) {
+                // A chunk: its write landed, so it is reported as the success it is.
+                (true, ItemOutcome::Ok(v)) => assert_eq!(v["done"], true),
+                // A document: its finish is the revision commit, which a cancel still stops.
+                (false, ItemOutcome::Err(Error::Cancelled)) => {}
+                (r, o) => panic!("read_only_finish={r}: unexpected outcome {o:?}"),
+            }
+        }
     }
 }
