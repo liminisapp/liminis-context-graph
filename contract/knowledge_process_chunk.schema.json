@@ -53,6 +53,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "commit_rebind": {
+          "description": "New entities bound at commit to the one committed entity a concurrent ingest created\n(#1005). Overlays the path that classed the entity new.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "commit_rebind_ambiguous": {
+          "description": "New entities whose commit-time re-check found several committed holders; inserted as\nbefore (#1005).",
+          "minimum": 0,
+          "type": "integer"
+        },
         "embedding_merge": {
           "minimum": 0,
           "type": "integer"
@@ -110,7 +120,9 @@
         "short_name_ambiguous",
         "short_name_document",
         "alias",
-        "alias_ambiguous"
+        "alias_ambiguous",
+        "commit_rebind",
+        "commit_rebind_ambiguous"
       ],
       "type": "object"
     },

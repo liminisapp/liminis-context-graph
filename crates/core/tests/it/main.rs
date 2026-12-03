@@ -19,6 +19,7 @@ mod cassette_concurrent_record_replay;
 mod cassette_record_replay;
 mod chunk_lineage_attribution;
 mod chunk_unchanged_noop;
+mod commit_rebind;
 mod common;
 mod contract_completeness;
 mod contract_episodes;

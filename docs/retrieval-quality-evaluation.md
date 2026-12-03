@@ -559,8 +559,11 @@ Caveats at N > 1:
 
 - **Live graphs can differ from run to run, and from N = 1.** Entity summaries are consolidated
   against whatever the graph holds when a chunk is processed, and the service resolves entities
-  without a lock between chunks, so two chunks that mention the same new entity can each insert it
-  (ADR-0029). Expect order-dependent summaries and the occasional extra duplicate entity. Do not
+  without a lock between chunks, so two chunks that mention the same new entity can each resolve it
+  as new (ADR-0029). Since ADR-1005 the commit re-checks exact-name and alias matches under the write
+  lock, so those no longer create duplicates; near-duplicates that only embedding similarity or the
+  LLM judge would catch still can. Expect order-dependent summaries and the occasional extra
+  near-duplicate entity. Do not
   compare an N > 1 run against an N = 1 baseline as like for like.
 - **A cassette recorded at N > 1 is order-dependent.** `--record-cassette` still works, warns, and
   marks the sidecar `C.meta.json` with `ingest_concurrency` and `order_dependent: true`. The

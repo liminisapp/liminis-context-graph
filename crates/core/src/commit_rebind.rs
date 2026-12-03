@@ -327,4 +327,60 @@ mod tests {
         // No embedding available (zero-length): never write a summary without its vector.
         assert_eq!(rebind_summary_write("", "new fact", &[]), None);
     }
+
+    /// Lock-time cost of the re-check for a ~40-entity chunk of all-new names (the worst case: no
+    /// early exit, the alias index is loaded) against a graph with 2,000 entities, 500 of them
+    /// alias-bearing. The re-check is the whole delta Phase C pays (ADR-1005). Run with
+    /// `cargo test --release -p lcg-core --lib commit_rebind::tests::perf -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing measurement, not a correctness test"]
+    fn perf_recheck_forty_new_entities() {
+        let (_d, db) = open();
+        let conn = db.connect().unwrap();
+        for i in 0..2000 {
+            let aliases: Vec<String> = if i % 4 == 0 {
+                vec![format!("alias {i}")]
+            } else {
+                vec![]
+            };
+            let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+            conn.insert_entity(&entity(
+                &format!("u{i}"),
+                &format!("Existing {i}"),
+                "g",
+                "Entity",
+                &alias_refs,
+            ))
+            .unwrap();
+        }
+        let names: Vec<String> = (0..40).map(|i| format!("Brand New {i}")).collect();
+        let cands: Vec<InsertCandidate<'_>> = names
+            .iter()
+            .enumerate()
+            .map(|(index, n)| cand(index, n, "Entity"))
+            .collect();
+        let median = |mut v: Vec<std::time::Duration>| {
+            v.sort();
+            v[v.len() / 2]
+        };
+        let mut batched = Vec::new();
+        let mut per_name = Vec::new();
+        for _ in 0..15 {
+            let t = std::time::Instant::now();
+            let out = recheck_inserts(&conn, "g", &cands).unwrap();
+            batched.push(t.elapsed());
+            assert!(out.iter().all(|o| *o == RebindOutcome::None));
+            let t = std::time::Instant::now();
+            for c in &cands {
+                conn.get_entity_by_name_ci(c.name, "g", c.kind).unwrap();
+            }
+            per_name.push(t.elapsed());
+        }
+        eprintln!(
+            "recheck_inserts (batched + alias index), 40 entities / 2000-entity graph: median {:?}; \
+             40 single get_entity_by_name_ci probes: median {:?}",
+            median(batched),
+            median(per_name)
+        );
+    }
 }

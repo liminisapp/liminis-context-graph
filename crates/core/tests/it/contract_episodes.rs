@@ -119,6 +119,8 @@ async fn process_document_commit_change_unchanged() {
     breaks(m, &first, "", "dedup_paths");
     breaks(m, &first, "/dedup_paths", "short_name");
     breaks(m, &first, "/dedup_paths", "alias_ambiguous");
+    breaks(m, &first, "/dedup_paths", "commit_rebind");
+    breaks(m, &first, "/dedup_paths", "commit_rebind_ambiguous");
     retyped(m, &first, "/edges_group_flagged", json!("0"));
     retyped(m, &first, "/dedup_paths/exact_name", json!(1.5));
     retyped(m, &first, "/status", json!("pending"));

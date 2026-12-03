@@ -1647,6 +1647,8 @@ async fn test_knowledge_process_chunk_ok() {
         "short_name_document",
         "alias",
         "alias_ambiguous",
+        "commit_rebind",
+        "commit_rebind_ambiguous",
     ] {
         assert!(
             r["dedup_paths"][key].as_u64().is_some(),

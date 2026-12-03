@@ -1010,6 +1010,10 @@ pub fn registry() -> Vec<ToolSpec> {
                            `short_name_resolution: true`, forward references only, no alias \
                            recorded); `dedup_paths.short_name_ambiguous` counts first names left \
                            alone because two or more full names qualified. \
+                           `dedup_paths.commit_rebind` (issue #1005) counts new entities bound at \
+                           commit to an entity a concurrent ingest had just created, and \
+                           `dedup_paths.commit_rebind_ambiguous` those left as new inserts because \
+                           several committed entities held the name. \
                            Recommended maximum `chunk_text` size is 8,000 characters (default, \
                            overridable via `LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`) — extraction \
                            quality degrades well before any context-window limit is reached. \
