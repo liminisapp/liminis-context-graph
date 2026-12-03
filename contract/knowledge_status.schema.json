@@ -12,6 +12,40 @@
     }
   ],
   "definitions": {
+    "CassetteMisses": {
+      "description": "Cassette misses by call type (issue #1006). Present only while the process replays a cassette.",
+      "properties": {
+        "consolidate_summary": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "extract": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "judge_duplicates": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "other": {
+          "description": "`classify_entities` + `classify_relations`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "extract",
+        "consolidate_summary",
+        "judge_duplicates",
+        "other",
+        "total"
+      ],
+      "type": "object"
+    },
     "CrossGroupPointers": {
       "properties": {
         "ambiguous": {
@@ -249,6 +283,9 @@
     "StatusDegraded": {
       "description": "Database not open (ADR-0009): counts and WAL blocks are absent.",
       "properties": {
+        "cassette_misses": {
+          "$ref": "#/definitions/CassetteMisses"
+        },
         "connected": {
           "type": "boolean"
         },
@@ -392,6 +429,9 @@
     "StatusNotQueryable": {
       "description": "Database open but a core table is missing (ADR-0325): counts are `null`, never `0`.",
       "properties": {
+        "cassette_misses": {
+          "$ref": "#/definitions/CassetteMisses"
+        },
         "connected": {
           "type": "boolean"
         },
@@ -572,6 +612,9 @@
     "StatusQueryable": {
       "description": "Database open and every core table readable.",
       "properties": {
+        "cassette_misses": {
+          "$ref": "#/definitions/CassetteMisses"
+        },
         "connected": {
           "type": "boolean"
         },
