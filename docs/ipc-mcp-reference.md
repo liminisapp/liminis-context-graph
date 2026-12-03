@@ -343,6 +343,9 @@ by #885 name capabilities that were added in 0.20.0 without one.
   `knowledge_dump_wal` keeping uuid-less MENTIONS edges (#882), the pending-revision liveness of
   `find_entities` provenance and support counts (#883), the D1 identity-removal check with a missing
   stamp (#778), and dropping extracted entities named after the episode's own source ID (#824).
+- **Concurrent summary consolidation** (#1012, [ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)):
+  the graph and every request are the same as before, so there is no behaviour for a client to
+  detect. The setting is visible as `knowledge_status.consolidation_concurrency`.
 - **`lcg-eval` changes** (#821, #847, #872, #881's eval checks, #900, #907) and the published
   response schemas (#852) are not socket capabilities.
 
