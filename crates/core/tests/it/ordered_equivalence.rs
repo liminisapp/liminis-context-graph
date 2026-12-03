@@ -351,6 +351,9 @@ impl Extractor for DelayedReplay {
     fn extraction_identity(&self) -> Option<String> {
         self.inner.extraction_identity()
     }
+    fn cassette_miss_counts(&self) -> Option<lcg_core::cassette::MissCounts> {
+        self.inner.cassette_miss_counts()
+    }
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,
@@ -493,7 +496,15 @@ async fn replay_batch(
     let items: Vec<Value> = corpus().iter().map(chunk_params).collect();
     let result = ok(&state, "knowledge_process_batch", batch_params(&items, n)).await;
     let snap = snapshot(&state).await;
-    (snap, result, rex.misses().snapshot(), trace.peak(), trace)
+    let misses = rex.misses().snapshot();
+    // The eval's machine-checked gate reads the same counts from `knowledge_status`.
+    let status = ok(&state, "knowledge_status", json!({})).await;
+    assert_eq!(
+        status["cassette_misses"],
+        serde_json::to_value(misses).unwrap(),
+        "knowledge_status reports this state's replay misses: {status}"
+    );
+    (snap, result, misses, trace.peak(), trace)
 }
 
 #[tokio::test]
@@ -785,11 +796,12 @@ impl Extractor for DocStub {
 /// single call at N = 4 under the same `deadline_ms`.
 #[tokio::test]
 async fn a_large_document_needing_several_calls_at_n1_finishes_in_one_at_n4() {
-    // Section i takes STEP * (6 - i) ms: serial sum 21 * STEP = 3150 ms before any commit work,
-    // over the deadline; at N = 4 the critical path is ~1.5 s.
+    // Section i takes STEP * (6 - i) ms: serial sum 21 * STEP = 6300 ms before any commit work,
+    // over the deadline; at N = 4 the extraction critical path is ~2.4 s, leaving ~2.8 s for
+    // commit work on a loaded CI host (the full `it` run measured ~1.6 s of it).
     let content = doc_content(6);
-    let deadline = 2_600u64;
-    let step = 150u64;
+    let deadline = 5_200u64;
+    let step = 300u64;
 
     // N = 1: needs more than one call.
     let (state, _dir) = make_state(Arc::new(DocStub {

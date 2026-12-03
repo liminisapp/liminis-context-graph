@@ -510,7 +510,10 @@ async fn process_batch_frames() {
     .await;
     ok_result(&resp);
     assert_eq!(phases(&frames), ["item", "item", "item"], "{frames:?}");
-    let idx: Vec<u64> = frames.iter().map(|f| f["index"].as_u64().unwrap()).collect();
+    let idx: Vec<u64> = frames
+        .iter()
+        .map(|f| f["index"].as_u64().unwrap())
+        .collect();
     assert_eq!(idx, [0, 1, 2], "frames in list order");
     let ok = find(&frames, "item", |f| f["status"] == "ok").clone();
     let err = find(&frames, "item", |f| f["status"] == "error").clone();
