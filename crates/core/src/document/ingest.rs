@@ -310,6 +310,9 @@ pub async fn process_document(
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Value, Error> {
     let n = crate::ordered::resolve_concurrency(req.extraction_concurrency);
+    // Tracks a write in flight for the whole call — extraction included, which now runs outside
+    // `resolve_and_commit_episode`'s own guard — so `rebuild_from_wal` gates on it.
+    let _active = crate::episode::active_write_guard(&state);
     let job = document_job(state, req, progress_tx, cancel.clone());
     let mut out = crate::ordered::run(vec![job], n, cancel, |_, _| {}).await;
     match out.pop() {

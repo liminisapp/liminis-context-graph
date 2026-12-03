@@ -27,8 +27,18 @@ struct ChunkJob {
     state: Arc<AppState>,
     ing: ChunkIngest,
     cancel: tokio_util::sync::CancellationToken,
-    started: Instant,
+    /// Set when the engine plans the item, so `duration_seconds` measures the item's own work
+    /// rather than the time it spent queued behind earlier items.
+    started: std::sync::OnceLock<Instant>,
     planned: Mutex<Option<ChunkPlanned>>,
+}
+
+impl ChunkJob {
+    fn elapsed_seconds(&self) -> f64 {
+        self.started
+            .get()
+            .map_or(0.0, |s| s.elapsed().as_secs_f64())
+    }
 }
 
 impl OrderedJob for ChunkJob {
@@ -46,6 +56,7 @@ impl OrderedJob for ChunkJob {
 
     fn plan(self: Arc<Self>) -> BoxFuture<'static, Result<JobPlan, Error>> {
         Box::pin(async move {
+            let _ = self.started.set(Instant::now());
             // Registered as in flight for its chunk like `knowledge_process_chunk` (ADR-0858).
             // The batch does not take part in `chunk_join` (ADR-0914): its items are distinct
             // requests and same-chunk ones are serialised by the engine.
@@ -58,7 +69,7 @@ impl OrderedJob for ChunkJob {
             });
             if self.ing.noop_eligible() && alone {
                 if let Some(mut body) = self.ing.check_unchanged(&self.state).await? {
-                    body["duration_seconds"] = json!(self.started.elapsed().as_secs_f64());
+                    body["duration_seconds"] = json!(self.elapsed_seconds());
                     return Ok(JobPlan {
                         units: Vec::new(),
                         immediate: Some(body),
@@ -125,7 +136,7 @@ impl OrderedJob for ChunkJob {
             )
             .await?;
             let mut body = self.ing.result_body(&self.state, &result);
-            body["duration_seconds"] = json!(self.started.elapsed().as_secs_f64());
+            body["duration_seconds"] = json!(self.elapsed_seconds());
             if let Some(w) = oversize_warning(self.ing.chunk_text_chars, self.ing.threshold_chars) {
                 body["warning"] = w;
             }
@@ -253,7 +264,7 @@ fn build_job(
                 state: Arc::clone(state),
                 ing: ChunkIngest::parse(p)?,
                 cancel: token.clone(),
-                started: Instant::now(),
+                started: std::sync::OnceLock::new(),
                 planned: Mutex::new(None),
             }) as Arc<dyn OrderedJob>),
             other => Err(Error::Ipc(format!(
@@ -363,6 +374,11 @@ pub(super) async fn handle_knowledge_process_batch(
             }
             ItemOutcome::Err(e) => {
                 errors += 1;
+                // An item the batch deadline interrupted sees `Cancelled`; report it with the
+                // code its own method would use (`-32006`), as the result schema promises.
+                // A commit in progress is never cancelled, so the item was still extracting or
+                // waiting for its ordered turn.
+                let e = deadline.classify(e, "extracting", kinds[i] == "document");
                 json!({"index": i, "kind": kinds[i], "status": "error", "error": error_json(&e)})
             }
             ItemOutcome::Blocked { by } => {

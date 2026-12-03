@@ -663,6 +663,26 @@ async fn invalid_items_are_reported_per_item() {
     assert!(v.get("error").is_some(), "{v}");
 }
 
+#[tokio::test]
+async fn a_batch_deadline_reports_the_interrupted_item_with_the_deadline_code() {
+    // The first item's extraction takes 6 × 2 s, far past the 300 ms deadline, so the deadline
+    // interrupts it mid-extraction and the rest never start.
+    let (state, _dir) = make_state(Arc::new(Stub {
+        trace: Default::default(),
+        step_ms: 2_000,
+    }));
+    let items: Vec<Value> = corpus().iter().take(2).map(chunk_params).collect();
+    let mut params = batch_params(&items, 1);
+    params["deadline_ms"] = json!(300);
+    let r = ok(&state, "knowledge_process_batch", params).await;
+    assert_eq!(r["deadline_exceeded"], true, "{r}");
+    assert_eq!(r["items"][0]["status"], "error", "{r}");
+    // The code `knowledge_process_chunk` itself would return at a deadline, not `-32001`.
+    assert_eq!(r["items"][0]["error"]["code"], -32006, "{r}");
+    assert_eq!(r["items"][1]["status"], "not_run", "{r}");
+    assert!(snapshot(&state).await.episodes.is_empty());
+}
+
 // ── Within one document ─────────────────────────────────────────────────────
 
 const SECTIONS: [&str; 6] = [
@@ -884,6 +904,36 @@ async fn finished_but_uncommitted_extractions_are_discarded_at_the_deadline() {
     drop(conn);
     let snap = snapshot(&state).await;
     assert!(snap.episodes.is_empty() && snap.entities.is_empty());
+}
+
+/// A document call counts as an active write while its units are still extracting, so
+/// `knowledge_rebuild_from_wal` refuses to clear the group under it.
+#[tokio::test]
+async fn a_document_call_is_an_active_write_while_it_extracts() {
+    let content = doc_content(4);
+    let (state, _dir) = make_state(Arc::new(DocStub {
+        trace: Default::default(),
+        step_ms: 1_000,
+        fail_on: None,
+    }));
+    let s = Arc::clone(&state);
+    let call_task = tokio::spawn(async move {
+        call(
+            &s,
+            "knowledge_process_document",
+            doc_params(&content, Some(4), Some(700)),
+        )
+        .await
+    });
+    // Every section takes at least 1 s to extract, so at 300 ms nothing has reached commit.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        state.active_writes.load(Ordering::SeqCst) > 0,
+        "an extracting document call must hold the active-write guard"
+    );
+    let v = call_task.await.unwrap();
+    assert_eq!(v["error"]["data"]["reason"], "deadline_exceeded", "{v}");
+    assert_eq!(state.active_writes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
