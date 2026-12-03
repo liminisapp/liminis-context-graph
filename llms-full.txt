@@ -10,7 +10,7 @@ HNSW vector search, and full-text search in a single embedded service, built on
 search cluster: everything runs in one process, on your machine, against files in your
 workspace.
 
-This page documents **v0.24.0**, built directly from that release tag's `docs/`
+This page documents **v0.24.1**, built directly from that release tag's `docs/`
 tree — not from `main`. Unreleased changes merged to `main` since this tag are not reflected
 here; use the version switcher in the footer to browse other published releases.
 
@@ -522,6 +522,10 @@ one item at a time in order ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)
   extraction endpoint use its concurrency limit. A call at N extracts roughly N times as many units
   in the same `deadline_ms`, up to that limit. At a deadline, finished-but-uncommitted extractions
   (at most N − 1) are discarded and redone on retry; committed units are adopted (ADR-0998).
+- **Consolidation runs in parallel too.** Within the unit being resolved, summary consolidations
+  for different entities run up to `LCG_CONSOLIDATION_CONCURRENCY` at once (default 4; ADR-1012),
+  with the same graph. A backend therefore sees up to N plus that limit calls at once; size the
+  two together to the backend's capacity rather than raising either alone.
 - The "same graph" guarantee assumes no other writer touches the group meanwhile; other
   connections' writes interleave under the write lock as usual.
 
@@ -714,6 +718,7 @@ Source: https://docs.liminis.app/liminis-context-graph/configuration
 | `LCG_CHUNK_TEXT_MAX_BYTES` | No | Hard cap on `knowledge_process_chunk`'s `chunk_text`, in UTF-8 **bytes** (default `524288`, **512 KiB**; at most **256 MiB**). A larger `chunk_text` is refused with `chunk_text_too_large` before any extraction or write, and the error names the size, the cap and this variable; send whole documents to `knowledge_process_document` instead. Separate from the advisory `LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS` warning, which is unchanged at or under this cap. Same grammar and startup validation as `LCG_DOCUMENT_MAX_BYTES` (an invalid value fails startup). The effective value is logged at startup. See [ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md). |
 | `LCG_DOCUMENT_CHUNK_MAX_CHARS` | No | Per-unit size, in **characters**, above which document mode splits a section into several extraction units (default `6000`, below the `8000`-character chunk advisory). The units stay one logical chunk for diffing. Changing it changes chunk boundaries, so the next ingest of an existing document re-extracts the sections it re-splits. Invalid values fall back to the default with a warning. |
 | `LCG_EXTRACTION_CONCURRENCY` | No | How many extractions `knowledge_process_document` and `knowledge_process_batch` run at once when a request sends no `extraction_concurrency` (default `4`, the sidecar pool size; clamped to `1`–`32`). Only the extraction call runs in parallel: resolution and commit stay one unit at a time in order, so the graph is the one `1` builds ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)). Use the backend's own limit for an HTTP extraction endpoint. An unparseable value logs a warning to stderr and uses the default. Read per request. |
+| `LCG_CONSOLIDATION_CONCURRENCY` | No | How many summary-consolidation calls one unit's resolution step runs at once (default `4`; clamped to `1`–`32`). When a unit merges extracted entities into several existing entities, each existing entity's summary is consolidated by an LLM call ([ADR-0651](adr/0651-merge-consolidates-summaries-and-refreshes-embedding.md)); calls for **different** entities now overlap up to this limit, while the calls for **one** entity stay one at a time in decision order, each starting from the previous result. The graph does not depend on the value: every consolidation request and every resulting summary is the one `1` produces, and `1` also reproduces the old call order and timing ([ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)). Applies to `knowledge_process_chunk`, `knowledge_add_episode`, document units and batch items. The limit is **per unit**: the ordered engine resolves one unit at a time, so for one `knowledge_process_batch` or `knowledge_process_document` call it is the total, but several connections ingesting at once can each have this many in flight. Extraction and consolidation run at the same time, so a backend can see up to `LCG_EXTRACTION_CONCURRENCY` + `LCG_CONSOLIDATION_CONCURRENCY` calls (8 at the defaults); lower either to fit a tight backend. There is no client-side timeout on these calls, so queueing at the backend only adds latency; a live graph can differ from a run at `1` only if the backend refuses or fails a call (for example HTTP 429/529 after the retries, or a 5xx), which falls back to the bounded merge, never through timing. An unparseable value logs a warning to stderr and uses the default. Read per request (once per batch or document call). The effective value is reported by `knowledge_status` as `consolidation_concurrency`. |
 | `LCG_RECORD_LLM` | No | Path to an LLM cassette (JSONL). If set, every extraction call is recorded to this file in addition to running live — see [Record/replay cassettes](testing-and-evaluation.md#recordreplay-cassettes). Mutually exclusive with `LCG_REPLAY_LLM`. |
 | `LCG_REPLAY_LLM` | No | Path to a previously recorded LLM cassette (JSONL). If set, extraction is served entirely from the cassette — no extractor provider is resolved, no credentials are required, and no network call is ever made. Mutually exclusive with `LCG_RECORD_LLM`. See [Record/replay cassettes](testing-and-evaluation.md#recordreplay-cassettes). |
 | `LCG_DEDUP_LLM` | No | Enables the **LLM-verified extraction dedup check** ([ADR-0652](adr/0652-llm-verified-extraction-dedup-via-extractor.md)). **Off by default** (opt-in). When on *and* an extraction provider is configured, every embedding-path dedup candidate that survives the identifier-mismatch veto is judged by the same extractor used for extraction (the Anthropic API, or the OpenAI-compatible `--extractor-uds` / `--extractor-http` endpoint) — one batched call per chunk (split into sequential groups of at most 16 pairs, each bounded by its own 30 s timeout). `duplicate` merges; `not duplicate`, an extractor error, a timeout or any malformed/unattributable answer inserts a separate entity (a missed merge is recoverable, a wrong merge is not) and logs a warning. Exact-name matches, veto-rejected pairs and identical-normalized-name pairs never cost a call, and WAL replay never calls the LLM. Values `0`, `false`, `off`, `no` and the empty string are off; anything else is on. If on with no extractor configured the service still starts, warns, and runs veto-only. The active mode is logged at startup (`dedup: mode=…`) and reported as `dedup_mode` (`"veto-only"` or `"llm-verified"`) by `knowledge_status`. Dedup calls report token usage with `role="dedup"`. Under `LCG_RECORD_LLM` / `LCG_REPLAY_LLM` the verdicts are recorded and served as `judge_duplicates` cassette records; a cassette without them yields "not a duplicate". |
@@ -1607,6 +1612,11 @@ it is talking to the built-in providers started with `--embedder test` / `--extr
 rather than real ones; `"none"` means no extractor is configured. See
 [Test Providers](test-providers.md).
 
+`knowledge_status` also carries an additive top-level integer `consolidation_concurrency` (#1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)), in every response shape:
+the effective `LCG_CONSOLIDATION_CONCURRENCY` (1–32, default 4), the most summary consolidations
+for different entities one unit's resolution step runs at once. The graph does not depend on it.
+
 `knowledge_status`'s WAL fields — including `wal.hydration_status` (issue #456), which
 distinguishes a genuinely empty group from one whose WAL holds unapplied content — are documented
 field-by-field in [Operations: `knowledge_status` health fields](operations.md#knowledge_status-health-fields)
@@ -1781,6 +1791,9 @@ by #885 name capabilities that were added in 0.20.0 without one.
   `knowledge_dump_wal` keeping uuid-less MENTIONS edges (#882), the pending-revision liveness of
   `find_entities` provenance and support counts (#883), the D1 identity-removal check with a missing
   stamp (#778), and dropping extracted entities named after the episode's own source ID (#824).
+- **Concurrent summary consolidation** (#1012, [ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)):
+  the graph and every request are the same as before, so there is no behaviour for a client to
+  detect. The setting is visible as `knowledge_status.consolidation_concurrency`.
 - **`lcg-eval` changes** (#821, #847, #872, #881's eval checks, #900, #907) and the published
   response schemas (#852) are not socket capabilities.
 
@@ -6202,6 +6215,16 @@ extractor additionally judges each surviving candidate (`LCG_DEDUP_LLM`, off by 
 startup logged a warning. The same mode is logged once at startup as `dedup: mode=…`; per-chunk
 path counts are on `knowledge_process_chunk`'s `dedup_paths`.
 
+**`consolidation_concurrency`** (integer 1–32, always present, including when degraded) — the
+effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)): how many summary
+consolidations for different entities one unit's resolution step runs at once. It is read when
+the status call runs, the same way the next unit will read it, so it confirms what a change to the
+variable will do. The graph never depends on it. If consolidation calls per minute stay flat on a
+rebuild while units merge into several entities, check this first; if the backend is rejecting
+calls (429/529, 5xx), lower it or `LCG_EXTRACTION_CONCURRENCY`, since a refused consolidation falls
+back to the bounded merge.
+
 The veto also keeps distinct short all-caps codes apart (issue #666,
 [ADR-0666](adr/0666-exact-graph-match-and-uuid-self-loop-guard.md)): `ACDS` / `ACDM`, `UK` / `USA`
 and `US Army` / `UK Army` never merge by embedding. A token counts as a code when it is 2–6
@@ -6770,6 +6793,15 @@ names, kinds, aliases and summaries; edges by source, relation, target and fact;
 fingerprints match. `crates/core/tests/it/ordered_equivalence.rs` is the in-process version: it
 records at N = 1 and replays through the batch at N = 4 and 8 with zero misses and an equal
 fingerprint. See [ADR-1006](adr/1006-ordered-extraction-pipeline.md).
+
+The ordered replay is also equivalent at any `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)): consolidations for different
+entities in one unit run concurrently, but each entity's chain stays serial in decision order, so
+every `consolidate_summary` key is the one a run at `1` produces. A cassette recorded at a limit
+above 1 writes its `consolidate_summary` records in completion order rather than decision order;
+that is harmless, because replay looks records up by key, never by position.
+`crates/core/tests/it/consolidation_concurrency.rs` records at 1 and replays at 1 and 8 with zero
+misses and an equal fingerprint.
 
 ### Format
 
@@ -10572,6 +10604,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0998](0998-resume-partial-document-ingest.md) | Resuming a Partial Document Ingest — Adopt Matching Pending Units, Reclaim the Rest at Commit | 2026-12-02 |
 | [1005](1005-commit-time-exact-name-re-resolution.md) | Re-resolve New Entities Under the Write Lock at Commit (amends ADR-0029) | 2026-12-02 |
 | [1006](1006-ordered-extraction-pipeline.md) | Parallel Extraction With In-Order Commit — Within a Document and Across a Batch | 2026-12-02 |
+| [1012](1012-concurrent-consolidation-of-distinct-entities.md) | Concurrent Summary Consolidation of Distinct Entities Within a Unit | 2026-12-03 |
 
 ## Historical numbering
 
