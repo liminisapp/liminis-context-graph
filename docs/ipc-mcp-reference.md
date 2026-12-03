@@ -118,11 +118,11 @@ If you time out on the client side instead, close the connection and retry on a 
   still safe: an identical resubmission is a no-op (`unchanged_noop`, issue #858) that returns the
   existing episode, and a changed one supersedes it as usual.
 
-## IPC methods (61)
+## IPC methods (62)
 
-The socket dispatch handles **61 methods**: 60 `knowledge_*` methods plus `health_check`.
+The socket dispatch handles **62 methods**: 61 `knowledge_*` methods plus `health_check`.
 `health_check` is the one method not prefixed `knowledge_*`, and it is the reason the IPC
-surface (61) and the MCP tool registry (60, below) differ by exactly one — `health_check` is
+surface (62) and the MCP tool registry (61, below) differ by exactly one — `health_check` is
 not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy` /
 `ready_for_reads` semantics they would otherwise look for are in the
 [Health check contract](#health-check-contract) below
@@ -133,7 +133,7 @@ not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy
 | Health | `health_check` |
 | Capabilities | `knowledge_capabilities` |
 | Status | `knowledge_status`, `knowledge_rebuild_status` |
-| Ingestion | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_add_episode` |
+| Ingestion | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_add_episode` |
 | Document chunking (read-only) | `knowledge_preview_chunks` |
 | Direct assertion | `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | Search | `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_search_passages`, `knowledge_query_cypher` |
@@ -249,7 +249,7 @@ during a rebuild and under any `--writable-groups` policy.
               "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
-              "origin", "passage_expansion", "passage_legs", "passage_query_variants",
+              "ordered_ingest", "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
               "short_name_resolution", "short_name_resolution_document", "status_episode_breakdown", "strict_params",
@@ -302,6 +302,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `move_document` | #903 ([ADR-0903](adr/0903-move-document-rekey.md)) | `knowledge_move_document` re-keys a document's episodes to a new `doc_id` / source path without re-extraction. |
 | `ontology_edge_direction` | #816 ([ADR-0816](adr/0816-ontology-edge-direction-check-and-repair.md)) | Ontology relation types accept `source_type` / `target_type` lists, `inverse_aliases` and `symmetric`; ingest swaps reversed edges or marks `signature_mismatch`, and `knowledge_canonicalize_relations` applies the same rules and reports `swapped_count` and `signature_mismatch_count`. |
 | `ontology_hash` | #881 ([ADR-0881](adr/0881-eval-verifies-service-reported-ontology.md)) | `knowledge_get_ontology` returns `ontology_hash`, the semantic hash of the loaded ontology (`"none"` without one). |
+| `ordered_ingest` | #1006 ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)) | `knowledge_process_batch` ingests an ordered list of document and chunk items, extracting up to `extraction_concurrency` at once and committing in list order (the N = 1 graph). `knowledge_process_document` accepts `extraction_concurrency` (default `LCG_EXTRACTION_CONCURRENCY`, else 4). Under a replayed cassette `knowledge_status` carries `cassette_misses`. |
 | `origin` | #752 ([ADR-0752](adr/0752-episode-origin-and-corroboration.md)) | Episodes record an `origin`, distinguishing primary sources from corroboration. |
 | `passage_expansion` | #796 ([ADR-0796](adr/0796-passage-rerank-and-query-expansion.md)) | `knowledge_search_passages` accepts `expand`. Whether the stage runs depends on the operator's expander configuration; each call reports it with `applied`. |
 | `passage_legs` | #871 | Hybrid passage results carry `legs` (per-leg evidence). Present on hybrid results only; absent or null in other modes. |
@@ -456,7 +457,7 @@ progress frame stops validating:
 |---|---|---|
 | `result` | `<method>.schema.json` | The JSON-RPC `result` of a successful call |
 | `params` | `<method>.params.schema.json` | The `params` object: every top-level key the method reads (aliases included), types, required-ness, defaults and units |
-| `progress` | `<method>.progress.schema.json` | The `{"type":"progress",...}` lines a streaming method writes before its result (only the nine methods that stream: `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_rebuild_from_wal`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reembed_missing`, `knowledge_backfill_summary_embeddings`, `knowledge_reprocess_relation_types`) |
+| `progress` | `<method>.progress.schema.json` | The `{"type":"progress",...}` lines a streaming method writes before its result (only the ten methods that stream: `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_rebuild_from_wal`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reembed_missing`, `knowledge_backfill_summary_embeddings`, `knowledge_reprocess_relation_types`) |
 
 A test fails when a method in the dispatch table lacks a params or result schema (or a streaming
 method lacks a progress schema), and when a schema file exists for a method that is not dispatched,
@@ -678,7 +679,7 @@ union of all active scopes.
 | Scope | Methods |
 |-------|---------|
 | `read` | `knowledge_status`, `knowledge_capabilities`, `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_search_passages`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_get_ontology`, `knowledge_walk`, `knowledge_get_entities_by_source`, `knowledge_rebuild_status`, `knowledge_validate_corrections`, `knowledge_get_correction_changes`, `knowledge_get_affected_work`, `knowledge_lint`, `knowledge_preview_chunks` |
-| `write` | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_add_episode`, `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_mark_chunk_removed`, `knowledge_supersede_document`, `knowledge_move_document`, `knowledge_retire_document`, `knowledge_clear_all`, `knowledge_apply_corrections`, `knowledge_merge_entities`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reprocess_relation_types`, `knowledge_add_cross_group_edge`, `knowledge_assert_entity`, `knowledge_assert_relationship` |
+| `write` | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_add_episode`, `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_mark_chunk_removed`, `knowledge_supersede_document`, `knowledge_move_document`, `knowledge_retire_document`, `knowledge_clear_all`, `knowledge_apply_corrections`, `knowledge_merge_entities`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reprocess_relation_types`, `knowledge_add_cross_group_edge`, `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | `cypher` | `knowledge_query_cypher` |
 | `admin` | `knowledge_dump_wal`, `knowledge_strip_wal_embeddings`, `knowledge_prepare_checkpoint`, `knowledge_wal_mark_create`, `knowledge_wal_mark_list`, `knowledge_wal_mark_delete`, `knowledge_rebuild_from_wal`, `knowledge_recover`, `knowledge_recover_full`, `knowledge_close`, `knowledge_build_indices`, `knowledge_rebind_pointers`, `knowledge_delete_by_group`, `knowledge_backfill_summary_embeddings`, `knowledge_reembed_missing`, `knowledge_reload_ontology`, `knowledge_stamp_origin` |
 | `all` | every scope above (default) |
@@ -1091,6 +1092,7 @@ each method already did. The classes:
 | `knowledge_add_episode` | default group + warning | `group_id`; write goes to `liminis` |
 | `knowledge_process_chunk` | default group + warning | `group_id`; write goes to `liminis` |
 | `knowledge_process_document` | default group + warning | `group_id`; write goes to `liminis` |
+| `knowledge_process_batch` | default group | each item's `params.group_id`; an item without one writes to `liminis` (no warning); every item's group is checked against `--writable-groups` before anything is written |
 | `knowledge_assert_entity` | default group + warning | `group_id`; write goes to `liminis` |
 | `knowledge_assert_relationship` | default group + warning | `group_id`; write goes to `liminis` |
 | `knowledge_merge_entities` | default group + warning | `group_id`; write goes to `liminis` |
@@ -1669,6 +1671,44 @@ nor the WAL. A client never needs its own chunker.
 **Cut-over.** A client moving from its own chunker to document mode sees each section re-extracted
 once (different boundaries are a new revision). The change is additive under ADR-0705 and visible
 through `knowledge_get_correction_changes`; section names are stable from then on.
+
+### Parallel extraction and ordered batches (issue #1006, feature `ordered_ingest`)
+
+Extraction (the LLM call) reads no graph state; resolution and commit do. So LCG extracts several
+units at once but resolves and commits them **one at a time, in order**, and the graph is exactly
+the one a serial run builds ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)).
+
+- **`knowledge_process_document`** takes an optional `extraction_concurrency` (N): how many of the
+  document's units extract at once. Default `LCG_EXTRACTION_CONCURRENCY`, else **4**; clamped to
+  1–32. Units commit in document order, `units_done` and the `extracting` progress frames count a
+  unit only once it is committed, and at a deadline any extraction that finished but was not yet
+  committed is discarded (a retry extracts it again; committed units are adopted, ADR-0998).
+- **`knowledge_process_batch`** (write scope, streams) takes `items: [{kind, params}]`, where
+  `kind` is `"document"` or `"chunk"` and `params` is exactly what `knowledge_process_document` or
+  `knowledge_process_chunk` takes, plus batch-level `extraction_concurrency` (one budget shared by
+  every item's units) and `deadline_ms`; an item that sets either gets a per-item error. At most
+  1,000 items. Extractions run up to N at once across items; items commit in list order.
+  - The result has one entry per item, in order: `{index, kind, status, result?, error?,
+    blocked_by_item?}` with `status` `ok`, `error`, `blocked` or `not_run`, plus `counts`,
+    `success` (every item `ok`), `extraction_concurrency` and `duration_seconds`.
+  - A failing item does not stop the others, except that a later item targeting the same
+    document (`doc_id`) or `chunk_id` is `blocked` (nothing of it is written, transitively).
+  - A deadline is reported in the result (`deadline_exceeded: true`), not as an error: committed
+    items are `ok`, the item in progress is `error` (its committed document units stay pending
+    for adoption), unstarted items are `not_run`.
+  - Progress: with a `_progress_token`, one `{"phase":"item","index","kind","status","done",
+    "total"}` frame per item as it completes, in list order.
+  - Chunk items do not join an in-flight duplicate resubmission (`chunk_join`, ADR-0914).
+
+**Host contract.** The ordered method gives the N = 1 graph for the same list, absent other
+concurrent writers. N separate connections do not: with #1005 they create no exact-name
+duplicates, but resolution then follows completion order (ADR-0029). Keep everything that targets
+the same document or `chunk_id` serial — ingest, `knowledge_supersede_document`, unlink
+(`knowledge_delete_by_source`, `knowledge_delete_chunk_episode`) and
+`knowledge_mark_chunk_removed` — or put same-key ingests in one batch. Recommended N is 4 (the
+sidecar pools are 4, ADR-0039/0042); for an HTTP extraction endpoint use its own limit. A call at
+N does roughly N times the extraction work per second up to that limit, so the same `deadline_ms`
+covers about N times as many units; above the backend's capacity extra N only queues.
 
 ### Episode origin: derived pages never corroborate themselves (issue #752)
 
