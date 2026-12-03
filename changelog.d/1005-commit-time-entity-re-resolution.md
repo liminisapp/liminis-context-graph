@@ -9,7 +9,7 @@
 
 - `dedup_paths` on `contract/knowledge_process_chunk.schema.json` and `contract/knowledge_process_document.schema.json` gains `commit_rebind` and `commit_rebind_ambiguous`, and both schemas gain the top-level `edges_endpoint_duplicate_tie` (#1005); `knowledge_process_document` sums them across its chunks.
 
-### Fixed
+### Changed
 
-- **An edge whose endpoint name is held twice under one kind is stored, not lost (#1005).** An off-list endpoint that the stored graph holds more than once with the same group, kind and case-insensitive name (a race duplicate, or one from before the commit-time re-check) is resolved to the earliest-ingested holder (`ingested_at`, then `uuid`) and counted in the new `edges_endpoint_duplicate_tie`. A name held under more than one kind is still ambiguous and dropped.
-  - Raw-socket clients: additive only (`edges_endpoint_duplicate_tie` on `knowledge_process_chunk`, summed on `knowledge_process_document`). Graphs with no same-kind duplicates are unchanged.
+- **An edge on an endpoint name held twice under one kind now goes to the earliest-ingested holder (#1005).** An off-list endpoint that the stored graph holds more than once with the same group, kind and case-insensitive name (a race duplicate, or one from before the commit-time re-check) was already stored on one holder, chosen by the extractor's `created_at`, then `uuid`. It is now chosen by commit order (`ingested_at`, then `uuid`) and counted in the new `edges_endpoint_duplicate_tie`. No edge is newly stored or dropped, so `edges_dropped_unresolvable` does not change. A name held under more than one kind is still ambiguous and dropped.
+  - Raw-socket clients: additive only (`edges_endpoint_duplicate_tie` on `knowledge_process_chunk`, summed on `knowledge_process_document`). Graphs with no same-kind duplicates are unchanged; with duplicates, an edge may now attach to a different holder than before.

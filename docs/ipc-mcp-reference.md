@@ -2987,13 +2987,14 @@ result fields exist for that, both introduced in 0.13.2.
   [Ontology → Group statements](ontology.md#group-statements-957) and
   [ADR-0957](adr/0957-group-statement-collapse.md).
 
-- **`edges_endpoint_duplicate_tie` reports edges saved from a duplicate endpoint (#1005).** An
+- **`edges_endpoint_duplicate_tie` reports edges stored on a tie-broken duplicate endpoint (#1005).** An
   additive top-level counter, always present. An edge endpoint that is not in the chunk's own
   entity list is resolved against the stored graph. When the graph holds that name more than once
   under **one kind** (same group, same kind, same case-insensitive name: a race duplicate, or one
   that predates the commit-time re-check), the edge is stored on the earliest-ingested holder
-  (earliest `ingested_at`, then lowest `uuid`) instead of being dropped, and the counter counts that
-  edge once. A name held under **more than one kind** (a `Person` "Aurora" and a project "Aurora")
+  (earliest `ingested_at`, then lowest `uuid`), and the counter counts that edge once. Such an edge
+  was already stored on one holder, chosen by `created_at`, then `uuid`; the change makes the choice
+  follow commit order and reports it, and does not change `edges_dropped_unresolvable`. A name held under **more than one kind** (a `Person` "Aurora" and a project "Aurora")
   is still ambiguous: the edge is dropped and counted in `edges_dropped_unresolvable`, as before.
   The counter is `0` when no endpoint has a same-kind duplicate. See
   [ADR-1005](adr/1005-commit-time-exact-name-re-resolution.md).

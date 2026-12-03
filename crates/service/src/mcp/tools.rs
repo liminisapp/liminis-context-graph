@@ -1016,7 +1016,7 @@ pub fn registry() -> Vec<ToolSpec> {
                            several committed entities held the name. \
                            `edges_endpoint_duplicate_tie` (issue #1005) counts edges stored on the \
                            earliest-ingested of several same-kind holders of an off-list endpoint \
-                           name instead of being dropped (a name held under more than one kind is \
+                           name, chosen by commit order (a name held under more than one kind is \
                            still dropped). \
                            Recommended maximum `chunk_text` size is 8,000 characters (default, \
                            overridable via `LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`) — extraction \

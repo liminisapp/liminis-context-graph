@@ -193,7 +193,7 @@
           "type": "integer"
         },
         "edges_endpoint_duplicate_tie": {
-          "description": "Edges stored on the earliest-ingested of several same-kind holders of an endpoint name\ninstead of being dropped (#1005).",
+          "description": "Edges stored on the earliest-ingested of several same-kind holders of an endpoint name,\nchosen by commit order (earliest `ingested_at`, then `uuid`) (#1005).",
           "minimum": 0,
           "type": "integer"
         },

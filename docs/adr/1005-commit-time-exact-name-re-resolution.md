@@ -98,11 +98,13 @@ The response schemas (`contract/knowledge_process_chunk.schema.json`,
 `contract/knowledge_process_document.schema.json`) are regenerated, additive only
 ([ADR-0937](0937-publish-params-and-result-schemas-for-every-method.md)).
 
-### Same-kind duplicate endpoints: tie-break, don't drop
+### Same-kind duplicate endpoints: choose by commit order, and count it
 
 Re-resolution prevents *new* duplicates; it does not remove ones that exist (a race that predates
 this change, or the ambiguous case above). An edge naming such an entity as an endpoint must not be
-lost, because a later merge cannot recover a dropped edge.
+dropped, because a later merge cannot recover a dropped edge. It was not dropped before this change
+either: the probe returns one row per kind, so a same-kind duplicate always resolved to a single
+holder. What changes is which holder, and that the choice is now counted.
 
 `resolve_stored_endpoint` — shared by the pre-lock exact-match probe (#666) and Phase C — probes one
 row per kind (`get_entity_by_name_ci`, `LIMIT 1`). Hits under more than one **kind** stay `Ambiguous`
@@ -116,8 +118,10 @@ first, and uncounted. The ordering is applied by the database at full timestamp 
 Rows without an `ingested_at` sort last. The probe and Phase C share the function, so they cannot
 disagree about what is an exact hit.
 
-Two halves, one guarantee: commit-time re-resolution stops new exact-name duplicates, and the
-tie-break means an existing duplicate costs no edges until a merge removes it. The batch-first
+Two halves: commit-time re-resolution stops new exact-name duplicates, and the tie-break keeps an
+existing duplicate costing no edges until a merge removes it, by choosing the holder deterministically
+by commit order and making the choice visible. It does not rescue edges that were being dropped, so
+`edges_dropped_unresolvable` is unaffected. The batch-first
 `name_to_uuid` map is unchanged: it is per kind and the last same-kind entity of one extraction wins
 (existing intra-episode behaviour), so it never drops an edge for a same-kind duplicate.
 
