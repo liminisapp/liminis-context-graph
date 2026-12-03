@@ -1405,6 +1405,8 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
         .unwrap_or(CHUNK_TEXT_ADVISORY_MAX_CHARS_DEFAULT)
 }
 
+mod chunk_ingest;
+
 async fn handle_knowledge_process_chunk(
     req: &IpcRequest,
     state: Arc<AppState>,
@@ -1415,108 +1417,12 @@ async fn handle_knowledge_process_chunk(
     // Issue #914: validated before any registration or work.
     let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
 
-    let chunk_text = p["chunk_text"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("chunk_text is required and must be non-empty".to_string()))?
-        .to_string();
-
-    // #293 / ADR-0293: refuse an oversized chunk before any splitting, extraction or write.
-    // Byte length (O(1)), like the document cap; distinct from the character-based advisory
-    // warning below, which stays unchanged for anything at or under this cap.
-    let chunk_cap = crate::request_limits::chunk_text_max_bytes();
-    if chunk_text.len() > chunk_cap {
-        return Err(Error::Ipc(format!(
-            "chunk_text_too_large: chunk_text is {} bytes, over the LCG_CHUNK_TEXT_MAX_BYTES cap \
-             of {chunk_cap} bytes; split the text into smaller chunks, use \
-             knowledge_process_document for whole documents, or raise LCG_CHUNK_TEXT_MAX_BYTES \
-             (nothing was extracted or written)",
-            chunk_text.len()
-        )));
-    }
-
-    let chunk_id = p["chunk_id"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("chunk_id is required".to_string()))?
-        .to_string();
-
-    let source_file = p["source_file"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("source_file is required".to_string()))?
-        .to_string();
-
-    let group_id = p["group_id"]
-        .as_str()
-        .unwrap_or(DEFAULT_GROUP_ID)
-        .to_string();
-    let attributes = attributes_param_to_string(&p["attributes"]);
-    let origin = crate::origin::parse_origin_param(p)?;
-
-    // `explicit_reference_time_us` is the parsed instant of a caller-supplied `reference_time`
-    // (none when omitted, i.e. "now"); the unchanged check (#858) reuses it rather than re-parsing.
-    let (ref_time, explicit_reference_time_us) = match p["reference_time"].as_str() {
-        Some(s) => {
-            let t = chrono::DateTime::parse_from_rfc3339(s)
-                .map_err(|_| Error::Ipc(format!("reference_time is not valid ISO 8601: {s}")))?;
-            (s.to_string(), Some(t.timestamp_micros()))
-        }
-        None => (chrono::Utc::now().to_rfc3339(), None),
-    };
-
-    // #407 FR-001/FR-006: purely observational — character count (not bytes), computed
-    // independent of add_episode's outcome, changing nothing about its inputs or the
-    // episode/WAL/DB path (FR-004, SC-005).
-    let chunk_text_chars = chunk_text.chars().count();
-    let threshold_chars = resolve_chunk_text_advisory_max_chars();
-
+    let ing = chunk_ingest::ChunkIngest::parse(p)?;
+    let (chunk_id, group_id) = (ing.chunk_id.clone(), ing.group_id.clone());
+    let (chunk_text_chars, threshold_chars) = (ing.chunk_text_chars, ing.threshold_chars);
+    let supersede = ing.supersede;
+    let view = ing.view();
     let start = Instant::now();
-    let source_desc = format!("{}:{}", source_file, chunk_id);
-    let source_type = if source_file.to_lowercase().ends_with(".json") {
-        SourceType::Json
-    } else {
-        SourceType::Text
-    };
-    // Issue #705, FR-003: resubmitting a `chunk_id` supersedes that chunk's earlier live episodes in
-    // this group once this ingest has fully succeeded. A multi-unit revision (one chunk split into
-    // several calls under the same `chunk_id`) sends `supersede: false` on every non-final unit and
-    // passes the episode uuids those units returned as `same_revision_episode_uuids` on the final
-    // one, which are then kept live. Stateless: a unit that fails means the final call never
-    // happens and the old episodes stay live.
-    let supersede = match &p["supersede"] {
-        Value::Null => true,
-        Value::Bool(b) => *b,
-        _ => return Err(Error::Ipc("supersede must be a boolean".to_string())),
-    };
-    let keep: Vec<String> = match &p["same_revision_episode_uuids"] {
-        Value::Null => Vec::new(),
-        Value::Array(a) => a
-            .iter()
-            .map(|v| {
-                v.as_str().map(str::to_string).ok_or_else(|| {
-                    Error::Ipc("same_revision_episode_uuids must be an array of strings".into())
-                })
-            })
-            .collect::<Result<_, _>>()?,
-        _ => {
-            return Err(Error::Ipc(
-                "same_revision_episode_uuids must be an array of strings".to_string(),
-            ))
-        }
-    };
-    // Issue #707: never defaulted from `source_file` — omitted means none (FR-001, FR-010).
-    let doc_id = optional_doc_id_param(&p["doc_id"])?;
-
-    let view = crate::chunk_unchanged::ChunkRequestView {
-        chunk_text: &chunk_text,
-        chunk_id: &chunk_id,
-        attributes: &attributes,
-        origin: origin.unwrap_or(crate::origin::Origin::Primary),
-        source_file: &source_file,
-        doc_id: doc_id.as_deref(),
-        explicit_reference_time_us,
-    };
 
     // Issue #914 (ADR-0914): the optional deadline. The clock starts here, after validation; its
     // token replaces the request's own at every pre-commit cancellation point, so it adds none.
@@ -1534,7 +1440,7 @@ async fn handle_knowledge_process_chunk(
     // It waits for that request (the leader) and returns its result, marked `joined`. Only a plain
     // supersede (`supersede` true, no `same_revision_episode_uuids`) takes part; anything else, and
     // a request that differs from the in-flight one, registers independently as before.
-    let joinable = supersede && keep.is_empty();
+    let joinable = supersede && ing.keep.is_empty();
     let fingerprint = crate::chunk_join::ChunkFingerprint::from_view(&view);
     // A leader's own `chunk_inflight` registration lives inside its `LeaderHandle` (released before
     // followers are woken); every other path holds the guard here.
@@ -1591,134 +1497,28 @@ async fn handle_knowledge_process_chunk(
     };
 
     let work = async {
-        // A resubmission identical to the chunk's single live episode is a no-op — no embed, no
-        // extract, no write, no WAL record. Runs only after every validation above (FR-008) and
-        // never for a multi-unit revision (FR-007). Fails closed: anything but one
-        // chunk-attributable live episode that matches on every compared field takes the ordinary
-        // supersede path below.
-        if supersede && keep.is_empty() && alone {
-            // Refusals (#616 identity drift) apply to a no-op exactly as to an ingest.
-            state.check_identity(&group_id)?;
-            let db = load_db(&state)?;
-            let (gid, cid) = (group_id.clone(), chunk_id.clone());
-            // Read under the shared lock, like the other read handlers, so a rebuild or clear in
-            // progress cannot be observed half-applied. Released before the ingest below, which
-            // takes the exclusive lock itself.
-            let live = {
-                let _read = state.write_lock.read().await;
-                tokio::task::spawn_blocking(move || {
-                    let conn = db.connect()?;
-                    conn.live_chunk_snapshot_for_chunk(&cid, &gid, &chrono::Utc::now().to_rfc3339())
-                })
-                .await??
-            };
-            if let Some(existing) = crate::chunk_unchanged::unchanged_episode_uuid(&live, &view) {
-                let existing = existing.to_string();
-                // "One document has one origin": a no-op must be refused exactly where the ingest
-                // it replaces would be (the matched row has the request's origin, but the
-                // document's other chunks may not).
-                if doc_id.is_some() {
-                    let db = load_db(&state)?;
-                    let (gid, cid, did) = (group_id.clone(), chunk_id.clone(), doc_id.clone());
-                    let org = origin.unwrap_or(crate::origin::Origin::Primary);
-                    let _read = state.write_lock.read().await;
-                    tokio::task::spawn_blocking(move || {
-                        let conn = db.connect()?;
-                        episode::check_origin_guards(&conn, &cid, &gid, org, did.as_deref(), true)
-                    })
-                    .await??;
-                }
-                return Ok::<Value, Error>(json!({
-                    "success": true,
-                    "status": "unchanged",
-                    "chunk_id": chunk_id,
-                    "source_file": source_file,
-                    "episode_uuid": existing,
-                }));
+        // A resubmission identical to the chunk's single live episode is a no-op. Runs only after
+        // every validation above (FR-008) and never for a multi-unit revision (FR-007).
+        if ing.noop_eligible() && alone {
+            if let Some(body) = ing.check_unchanged(&state).await? {
+                return Ok::<Value, Error>(body);
             }
         }
-        let opts = episode::EpisodeOpts {
-            supersede: if supersede {
-                episode::SupersedePolicy::ReviseChunk { keep: keep.clone() }
-            } else {
-                episode::SupersedePolicy::None
-            },
-            doc_id: doc_id.clone(),
-            origin,
-            // `chunk_id` is a chunk identity here: a derived/answer unit may not revise a primary
-            // one.
-            guard_chunk_collision: true,
-            // Issue #292: only this handler stamps `chunk`, which is what makes its own prior
-            // writes recognisable to a later revise.
-            write_path: episode::WritePath::Chunk,
-            document: None,
-            // Issue #853: store the two halves of `source_description` separately.
-            source_file: Some(source_file.clone()),
-            // Issue #861: per-request cancel (client disconnect) and phase progress. Issue #914:
-            // the cancel token is the deadline's child, and the phase cell names where a deadline
-            // landed.
-            cancel: Some(token.clone()),
-            progress: progress_tx,
-            phase: Some(phase.clone()),
-            retiring_episode_uuids: Vec::new(),
-        };
         let result = episode::add_episode_with_opts(
             Arc::clone(&state),
-            &chunk_id,
-            &chunk_text,
+            &ing.chunk_id,
+            &ing.chunk_text,
             "text",
-            &source_desc,
-            &ref_time,
-            &group_id,
-            source_type,
+            &ing.source_desc,
+            &ing.ref_time,
+            &ing.group_id,
+            ing.source_type,
             None,
-            &attributes,
-            opts,
+            &ing.attributes,
+            ing.episode_opts(token.clone(), progress_tx, Some(phase.clone())),
         )
         .await?;
-
-        let mut body = json!({
-            "success": true,
-            "chunk_id": chunk_id,
-            "superseded_episode_uuids": result.superseded_episode_uuids,
-            "source_file": source_file,
-            "episode_uuid": result.episode_uuid,
-            "nodes_extracted": result.nodes_extracted,
-            "edges_extracted": result.edges_extracted,
-            "edges_dropped_unresolvable": result.edges_dropped_unresolvable,
-            "edges_dropped_self_loop": result.edges_dropped_self_loop,
-            "dropped_edges": result.dropped_edges,
-            "edges_reclassified_unclassified": result.edges_reclassified_unclassified,
-            "edges_swapped": result.edges_swapped,
-            "edges_signature_mismatch": result.edges_signature_mismatch,
-            "edges_literal_object": result.edges_literal_object,
-            "edges_literal_repointed": result.edges_literal_repointed,
-            "edges_literal_misattached": result.edges_literal_misattached,
-            "edges_group_collapsed": result.edges_group_collapsed,
-            "edges_group_flagged": result.edges_group_flagged,
-            "edges_suspected_misattachment": result.edges_suspected_misattachment,
-            "entities_reclassified_unclassified": result.entities_reclassified_unclassified,
-            "entities_dropped_malformed": result.entities_dropped_malformed,
-            "entities_dropped_source_id": result.entities_dropped_source_id,
-            "edges_dropped_malformed": result.edges_dropped_malformed,
-            "dedup_paths": result.dedup_paths,
-        });
-        // Issue #292: present only when a same-named episode written by another path was left
-        // alone, so an unambiguous call's response is unchanged.
-        if !result.left_alone_episode_uuids.is_empty() {
-            body["left_alone_episode_uuids"] = json!(result.left_alone_episode_uuids);
-        }
-        // #407: oversize telemetry is the leader's alone — a joined request adds no extraction.
-        if chunk_text_chars > threshold_chars {
-            state.sink.emit(TelemetryEvent::ChunkTextOversized {
-                ts_ms: now_ms(),
-                chunk_id: chunk_id.clone(),
-                source_file: source_file.clone(),
-                chunk_text_chars,
-                threshold_chars,
-            });
-        }
-        Ok(body)
+        Ok(ing.result_body(&state, &result))
     };
     let outcome = work.await;
 
