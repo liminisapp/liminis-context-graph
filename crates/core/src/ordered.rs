@@ -43,16 +43,33 @@ pub const MAX_EXTRACTION_CONCURRENCY: usize = 32;
 /// Parses `LCG_EXTRACTION_CONCURRENCY`: absent or unparseable falls back to the default (the
 /// latter with a stderr line); a value below 1 is 1; above the maximum is the maximum.
 pub fn parse_concurrency_env(raw: Option<&str>) -> usize {
+    parse_concurrency_var(
+        "LCG_EXTRACTION_CONCURRENCY",
+        raw,
+        DEFAULT_EXTRACTION_CONCURRENCY,
+        MAX_EXTRACTION_CONCURRENCY,
+    )
+}
+
+/// Parses a concurrency environment variable named `var_name` (issue #1012 shares this with
+/// `LCG_CONSOLIDATION_CONCURRENCY`): absent is `default`; unparseable is `default` with a stderr
+/// line naming the variable; otherwise the value clamped to `1..=max`.
+pub fn parse_concurrency_var(
+    var_name: &str,
+    raw: Option<&str>,
+    default: usize,
+    max: usize,
+) -> usize {
     match raw {
-        None => DEFAULT_EXTRACTION_CONCURRENCY,
+        None => default,
         Some(v) => match v.trim().parse::<i64>() {
-            Ok(n) => n.clamp(1, MAX_EXTRACTION_CONCURRENCY as i64) as usize,
+            Ok(n) => n.clamp(1, max as i64) as usize,
             Err(_) => {
                 eprintln!(
-                    "liminis-context-graph: LCG_EXTRACTION_CONCURRENCY={v:?} is not an integer; \
-                     using default {DEFAULT_EXTRACTION_CONCURRENCY}"
+                    "liminis-context-graph: {var_name}={v:?} is not an integer; \
+                     using default {default}"
                 );
-                DEFAULT_EXTRACTION_CONCURRENCY
+                default
             }
         },
     }

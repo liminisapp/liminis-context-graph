@@ -191,9 +191,53 @@ pub fn finalize_consolidation(raw: &str) -> Option<String> {
     (!capped.is_empty()).then_some(capped)
 }
 
+/// Default consolidation calls in flight within one unit's Phase B (issue #1012, ADR-1012): the
+/// same as `LCG_EXTRACTION_CONCURRENCY`'s default, the sidecar pool size.
+pub const DEFAULT_CONSOLIDATION_CONCURRENCY: usize = 4;
+/// Upper bound on the consolidation concurrency.
+pub const MAX_CONSOLIDATION_CONCURRENCY: usize = 32;
+
+/// Parses `LCG_CONSOLIDATION_CONCURRENCY`: absent or unparseable falls back to the default (the
+/// latter with a stderr line); a value below 1 is 1; above the maximum is the maximum.
+pub fn parse_consolidation_concurrency_env(raw: Option<&str>) -> usize {
+    crate::ordered::parse_concurrency_var(
+        "LCG_CONSOLIDATION_CONCURRENCY",
+        raw,
+        DEFAULT_CONSOLIDATION_CONCURRENCY,
+        MAX_CONSOLIDATION_CONCURRENCY,
+    )
+}
+
+/// The effective consolidation concurrency: `requested` (an internal override, clamped), else
+/// `LCG_CONSOLIDATION_CONCURRENCY` read now, else the default. Never below 1 or above the maximum.
+/// The graph does not depend on it — each entity's consolidations stay serial, in decision order.
+pub fn resolve_consolidation_concurrency(requested: Option<usize>) -> usize {
+    match requested {
+        Some(n) => n.clamp(1, MAX_CONSOLIDATION_CONCURRENCY),
+        None => parse_consolidation_concurrency_env(
+            std::env::var("LCG_CONSOLIDATION_CONCURRENCY")
+                .ok()
+                .as_deref(),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consolidation_concurrency_parsing_and_clamping() {
+        assert_eq!(parse_consolidation_concurrency_env(None), 4);
+        assert_eq!(parse_consolidation_concurrency_env(Some("8")), 8);
+        assert_eq!(parse_consolidation_concurrency_env(Some("0")), 1);
+        assert_eq!(parse_consolidation_concurrency_env(Some("-3")), 1);
+        assert_eq!(parse_consolidation_concurrency_env(Some("100")), 32);
+        assert_eq!(parse_consolidation_concurrency_env(Some("abc")), 4);
+        assert_eq!(resolve_consolidation_concurrency(Some(0)), 1);
+        assert_eq!(resolve_consolidation_concurrency(Some(99)), 32);
+        assert_eq!(resolve_consolidation_concurrency(Some(3)), 3);
+    }
 
     #[test]
     fn mid_word_substring_is_not_containment() {
