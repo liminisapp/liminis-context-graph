@@ -244,6 +244,9 @@ impl ChunkIngest {
             progress: progress_tx,
             phase,
             retiring_episode_uuids: Vec::new(),
+            // Issue #1012: one unit per request, so Phase B reads `LCG_CONSOLIDATION_CONCURRENCY`
+            // itself; a batch overrides this with its once-per-request value.
+            consolidation_concurrency: None,
         }
     }
 

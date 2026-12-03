@@ -1,5 +1,7 @@
 # ADR-1006: Parallel Extraction With In-Order Commit — Within a Document and Across a Batch
 
+> **Amended by [ADR-1012](1012-concurrent-consolidation-of-distinct-entities.md) (issue #1012):** within one unit's Phase B, summary consolidations of *distinct* entities may run concurrently (`LCG_CONSOLIDATION_CONCURRENCY`, default 4), because none reads another's result. Each entity's chain stays serial in decision order, units still resolve one at a time in order, and the graph is unchanged. "Out of scope: parallel Phase B" below now means across units.
+
 **Status**: Accepted
 **Date**: 2026-12-02
 **Issue**: #1006 (implements #956, part 2)

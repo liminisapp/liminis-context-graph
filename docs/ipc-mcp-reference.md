@@ -164,6 +164,11 @@ it is talking to the built-in providers started with `--embedder test` / `--extr
 rather than real ones; `"none"` means no extractor is configured. See
 [Test Providers](test-providers.md).
 
+`knowledge_status` also carries an additive top-level integer `consolidation_concurrency` (#1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)), in every response shape:
+the effective `LCG_CONSOLIDATION_CONCURRENCY` (1–32, default 4), the most summary consolidations
+for different entities one unit's resolution step runs at once. The graph does not depend on it.
+
 `knowledge_status`'s WAL fields — including `wal.hydration_status` (issue #456), which
 distinguishes a genuinely empty group from one whose WAL holds unapplied content — are documented
 field-by-field in [Operations: `knowledge_status` health fields](operations.md#knowledge_status-health-fields)

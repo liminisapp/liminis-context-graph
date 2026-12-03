@@ -21,6 +21,7 @@ mod chunk_lineage_attribution;
 mod chunk_unchanged_noop;
 mod commit_rebind;
 mod common;
+mod consolidation_concurrency;
 mod contract_completeness;
 mod contract_episodes;
 mod contract_formats;

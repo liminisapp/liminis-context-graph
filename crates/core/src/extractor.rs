@@ -4917,8 +4917,8 @@ mod tests {
 
     #[tokio::test]
     async fn consolidation_failure_error_is_what_the_caller_falls_back_on() {
-        // `merged_summary_for` degrades any non-`Config` consolidation error to `fallback_merge`
-        // and logs `{e}`; assert the error is that kind and carries the diagnostic suffix.
+        // `consolidation::finish_consolidation` degrades any non-`Config` consolidation error to
+        // `fallback_merge` and logs `{e}`; assert the error is that kind and carries the diagnostic suffix.
         let (out, _reqs) = run_site(
             Site::Consolidate,
             vec![

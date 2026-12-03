@@ -214,6 +214,9 @@ pub struct StatusDegraded {
     pub cross_group_pointers: Nullable<CrossGroupPointers>,
     pub providers: Providers,
     pub search_min_score_default: f64,
+    /// Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation
+    /// calls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.
+    pub consolidation_concurrency: u64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
     #[serde(flatten)]
@@ -257,6 +260,9 @@ pub struct StatusQueryable {
     pub dedup_mode: String,
     pub providers: Providers,
     pub search_min_score_default: f64,
+    /// Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation
+    /// calls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.
+    pub consolidation_concurrency: u64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
     #[serde(flatten)]
@@ -298,6 +304,9 @@ pub struct StatusNotQueryable {
     pub dedup_mode: String,
     pub providers: Providers,
     pub search_min_score_default: f64,
+    /// Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation
+    /// calls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.
+    pub consolidation_concurrency: u64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
     #[serde(flatten)]

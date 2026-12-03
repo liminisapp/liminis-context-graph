@@ -27,6 +27,8 @@ struct ChunkJob {
     state: Arc<AppState>,
     ing: ChunkIngest,
     cancel: tokio_util::sync::CancellationToken,
+    /// `LCG_CONSOLIDATION_CONCURRENCY`, resolved once per batch (issue #1012).
+    consolidation_concurrency: usize,
     /// Set when the engine plans the item, so `duration_seconds` measures the item's own work
     /// rather than the time it spent queued behind earlier items.
     started: std::sync::OnceLock<Instant>,
@@ -131,7 +133,10 @@ impl OrderedJob for ChunkJob {
                 self.ing.source_type,
                 None,
                 &self.ing.attributes,
-                self.ing.episode_opts(self.cancel.clone(), None, None),
+                episode::EpisodeOpts {
+                    consolidation_concurrency: Some(self.consolidation_concurrency),
+                    ..self.ing.episode_opts(self.cancel.clone(), None, None)
+                },
                 *extracted,
             )
             .await?;
@@ -237,6 +242,7 @@ fn build_job(
     item: &Value,
     state: &Arc<AppState>,
     token: &tokio_util::sync::CancellationToken,
+    consolidation_concurrency: usize,
 ) -> (String, Arc<dyn OrderedJob>) {
     let kind = item["kind"].as_str().unwrap_or("").to_string();
     let p = &item["params"];
@@ -263,12 +269,14 @@ fn build_job(
                     req,
                     None,
                     token.clone(),
+                    consolidation_concurrency,
                 ) as Arc<dyn OrderedJob>)
             }
             "chunk" => Ok(Arc::new(ChunkJob {
                 state: Arc::clone(state),
                 ing: ChunkIngest::parse(p)?,
                 cancel: token.clone(),
+                consolidation_concurrency,
                 started: std::sync::OnceLock::new(),
                 planned: Mutex::new(None),
             }) as Arc<dyn OrderedJob>),
@@ -328,10 +336,13 @@ pub(super) async fn handle_knowledge_process_batch(
     let token = deadline.token();
     // Tracks a write in flight for the whole run so `rebuild_from_wal` gates on it.
     let _active = episode::active_write_guard(&state);
+    // Read once per request (issue #1012), so a long batch neither re-reads it per item nor warns
+    // once per item about an unparseable value.
+    let consolidation_concurrency = crate::summary_merge::resolve_consolidation_concurrency(None);
 
     let built: Vec<(String, Arc<dyn OrderedJob>)> = items
         .iter()
-        .map(|item| build_job(item, &state, &token))
+        .map(|item| build_job(item, &state, &token, consolidation_concurrency))
         .collect();
     let kinds: Vec<String> = built.iter().map(|(k, _)| k.clone()).collect();
     let jobs: Vec<Arc<dyn OrderedJob>> = built.into_iter().map(|(_, j)| j).collect();

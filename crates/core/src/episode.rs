@@ -8,6 +8,7 @@ use chrono::DateTime;
 use crate::{
     app_state::{build_indices_once, load_db, AppState, OntologyDriftState},
     canonicalize::build_alias_map_directed,
+    consolidation::MergeStep,
     db::Db,
     dedup_adapter::{pair_from, DedupMode},
     dedup_judge::{DedupVerdict, DuplicatePair},
@@ -605,6 +606,11 @@ pub struct EpisodeOpts {
     /// them from its candidates or it would resolve a first name against content the revision is
     /// replacing. Empty everywhere but document ingest.
     pub retiring_episode_uuids: Vec<String>,
+    /// Consolidation calls in flight within this unit's Phase B (issue #1012, ADR-1012). `None`
+    /// reads `LCG_CONSOLIDATION_CONCURRENCY` when Phase B starts; multi-unit requests resolve it
+    /// once and set `Some` on every unit. Clamped to 1..=32. Not a request parameter: the graph
+    /// does not depend on it.
+    pub consolidation_concurrency: Option<usize>,
 }
 
 /// Counts a cancellation in `cancelled_chunks` only when it was caused by process shutdown, so a
@@ -712,84 +718,6 @@ enum DedupDecision {
         // `summary_embedding` (issue #470) was added, and `Merge`'s variant is much smaller.
         row: Box<EntityRow>,
     },
-}
-
-/// Produces the summary a merge leaves behind (issue #651): `Ok(None)` when the stored summary
-/// stays as it is (empty or already-contained incoming), otherwise the new bounded summary.
-///
-/// Runs in Phase B — lock-free and cancellable, exactly like `dedup.is_duplicate`. The extractor
-/// is consulted only when both sides carry text and the incoming one adds information. Any
-/// failure — `Unconfigured` (silent), a transport/parse error, an empty reply — degrades to the
-/// deterministic `fallback_merge`; a failed consolidation never fails the chunk.
-async fn merged_summary_for(
-    state: &AppState,
-    cancel: &CancellationToken,
-    entity_name: &str,
-    current: &str,
-    incoming: &str,
-) -> Result<Option<String>, Error> {
-    use crate::summary_merge::{
-        decide_consolidation, fallback_merge, finalize_consolidation, ConsolidationPlan,
-    };
-    let merged = match decide_consolidation(current, incoming) {
-        ConsolidationPlan::Keep => return Ok(None),
-        ConsolidationPlan::UseIncoming(s) => s,
-        ConsolidationPlan::Consolidate => {
-            let reply = tokio::select! {
-                r = state.extractor.consolidate_summary(entity_name, current, incoming) => r,
-                _ = cancel.cancelled() => {
-                    note_cancelled(state);
-                    return Err(Error::Cancelled);
-                }
-            };
-            match reply {
-                Ok(text) => finalize_consolidation(&text)
-                    .unwrap_or_else(|| fallback_merge(current, incoming)),
-                Err(Error::Config(_)) => fallback_merge(current, incoming),
-                Err(e) => {
-                    eprintln!(
-                        "liminis-context-graph: summary consolidation failed for '{entity_name}', \
-                         using bounded fallback: {e}"
-                    );
-                    fallback_merge(current, incoming)
-                }
-            }
-        }
-    };
-    Ok((merged != current).then_some(merged))
-}
-
-/// Resolves one merge decision in Phase B: advances the per-uuid running summary through
-/// [`merged_summary_for`] and returns the `Merge` decision with no embedding yet (the post-loop
-/// batch attaches it to the latest merge per uuid). Records `decision_idx` as that uuid's latest.
-async fn merge_into(
-    state: &AppState,
-    cancel: &CancellationToken,
-    merge_state: &mut std::collections::HashMap<String, (String, String, usize)>,
-    decision_idx: usize,
-    existing: &EntityRow,
-    incoming: &str,
-) -> Result<DedupDecision, Error> {
-    let entry = merge_state.entry(existing.uuid.clone()).or_insert_with(|| {
-        (
-            existing.summary.clone(),
-            existing.summary.clone(),
-            decision_idx,
-        )
-    });
-    if let Some(next) =
-        merged_summary_for(state, cancel, &existing.name, &entry.1, incoming).await?
-    {
-        entry.1 = next;
-    }
-    // Pass 2 of Phase B (#652) merges judged candidates after the pass-1 ones, so decision
-    // indices arrive out of order; the *highest* index is the last Phase C write for this uuid.
-    entry.2 = entry.2.max(decision_idx);
-    Ok(DedupDecision::Merge {
-        existing_uuid: existing.uuid.clone(),
-        merged_summary: entry.1.clone(),
-        summary_embedding: None,
-    })
 }
 
 /// Phase C's commit-time re-resolution of new entities (issue #1005, ADR-1005). Runs under the
@@ -2274,13 +2202,12 @@ pub async fn resolve_and_commit_episode(
     // write lock.
     let ref_time_owned = reference_time.to_string();
     let gid_owned = group_id.to_string();
-    // Per-existing-uuid running summary (issue #651): a second merge into the same entity within
-    // this chunk consolidates on top of the first result, not on the stale pre-chunk summary
-    // (which would let the last Phase C `SET` silently discard the earlier merge).
-    // `merge_state` maps uuid → (summary before this chunk, running summary, index of the latest
-    // Merge decision for that uuid).
-    let mut merge_state: std::collections::HashMap<String, (String, String, usize)> =
-        std::collections::HashMap::new();
+    // Every merge that needs its summary consolidated, in decision order: pass-1 order, then pass-2
+    // order (issue #1012, ADR-1012). The decisions are made first; `run_consolidations` then runs
+    // each uuid's chain serially in this order — a second merge into the same entity consolidates
+    // on top of the first result, not on the stale pre-chunk summary (issue #651) — and the chains
+    // of different uuids concurrently, since none reads another's result.
+    let mut merge_steps: Vec<MergeStep<'_>> = Vec::new();
     let make_insert_row = |i: usize| {
         let extracted = &extraction.entities[i];
         let name_embedding = name_embeddings[i].clone();
@@ -2391,15 +2318,9 @@ pub async fn resolve_and_commit_episode(
                 if protected.contains(&existing.uuid) {
                     link_only(existing)
                 } else {
-                    merge_into(
-                        &state,
-                        &cancel,
-                        &mut merge_state,
-                        decisions.len(),
-                        existing,
-                        &extracted.summary,
-                    )
-                    .await?
+                    merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                    decisions.push(None);
+                    continue;
                 }
             }
             PhaseBResult::AliasMatch { existing } => {
@@ -2410,15 +2331,9 @@ pub async fn resolve_and_commit_episode(
                 if protected.contains(&existing.uuid) {
                     link_only(existing)
                 } else {
-                    merge_into(
-                        &state,
-                        &cancel,
-                        &mut merge_state,
-                        decisions.len(),
-                        existing,
-                        &extracted.summary,
-                    )
-                    .await?
+                    merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                    decisions.push(None);
+                    continue;
                 }
             }
             PhaseBResult::ShortNameDocumentMatch { existing } => {
@@ -2430,15 +2345,9 @@ pub async fn resolve_and_commit_episode(
                 if protected.contains(&existing.uuid) {
                     link_only(existing)
                 } else {
-                    merge_into(
-                        &state,
-                        &cancel,
-                        &mut merge_state,
-                        decisions.len(),
-                        existing,
-                        &extracted.summary,
-                    )
-                    .await?
+                    merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                    decisions.push(None);
+                    continue;
                 }
             }
             PhaseBResult::AliasAmbiguous => {
@@ -2457,15 +2366,9 @@ pub async fn resolve_and_commit_episode(
                     if protected.contains(&existing.uuid) {
                         link_only(existing)
                     } else {
-                        merge_into(
-                            &state,
-                            &cancel,
-                            &mut merge_state,
-                            decisions.len(),
-                            existing,
-                            &extracted.summary,
-                        )
-                        .await?
+                        merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                        decisions.push(None);
+                        continue;
                     }
                 } else if protected.contains(&existing.uuid) {
                     // A judged merge on a derived episode's authority alone is refused (FR-010):
@@ -2520,15 +2423,9 @@ pub async fn resolve_and_commit_episode(
                     } else {
                         dedup_paths.embedding_merge += 1;
                     }
-                    merge_into(
-                        &state,
-                        &cancel,
-                        &mut merge_state,
-                        *i,
-                        existing,
-                        &extracted.summary,
-                    )
-                    .await?
+                    // Consolidated below, after every pass-1 merge into the same uuid.
+                    merge_steps.push(MergeStep::new(*i, existing, &extracted.summary));
+                    continue;
                 }
                 DedupVerdict::Distinct => {
                     if llm_mode {
@@ -2551,9 +2448,33 @@ pub async fn resolve_and_commit_episode(
             });
         }
     }
+    // Consolidate (issue #1012): up to `LCG_CONSOLIDATION_CONCURRENCY` calls in flight, each
+    // uuid's chain serial. The judge above never reads a consolidated summary (its pairs come from
+    // the pre-unit rows), so running it first changes no request. Cancellation drops every
+    // in-flight call and counts once.
+    let consolidation_limit =
+        crate::summary_merge::resolve_consolidation_concurrency(opts.consolidation_concurrency);
+    let consolidated = crate::consolidation::run_consolidations(
+        state.extractor.as_ref(),
+        &cancel,
+        || note_cancelled(&state),
+        &merge_steps,
+        consolidation_limit,
+    )
+    .await?;
+    for (step, merged_summary) in merge_steps.iter().zip(consolidated.after_step) {
+        decisions[step.decision_idx] = Some(DedupDecision::Merge {
+            existing_uuid: step.uuid.to_string(),
+            merged_summary,
+            summary_embedding: None,
+        });
+    }
+    // uuid → (summary before this chunk, final running summary, index of the latest Merge
+    // decision for that uuid).
+    let merge_state = consolidated.merge_state;
     let mut decisions: Vec<DedupDecision> = decisions
         .into_iter()
-        .map(|d| d.expect("every entity resolved by pass 2"))
+        .map(|d| d.expect("every entity resolved by pass 2 or consolidation"))
         .collect();
 
     // Re-embed every merged summary that actually changed — one lock-free, cancellable batch

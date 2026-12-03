@@ -215,6 +215,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0998](0998-resume-partial-document-ingest.md) | Resuming a Partial Document Ingest — Adopt Matching Pending Units, Reclaim the Rest at Commit | 2026-12-02 |
 | [1005](1005-commit-time-exact-name-re-resolution.md) | Re-resolve New Entities Under the Write Lock at Commit (amends ADR-0029) | 2026-12-02 |
 | [1006](1006-ordered-extraction-pipeline.md) | Parallel Extraction With In-Order Commit — Within a Document and Across a Batch | 2026-12-02 |
+| [1012](1012-concurrent-consolidation-of-distinct-entities.md) | Concurrent Summary Consolidation of Distinct Entities Within a Unit | 2026-12-03 |
 
 ## Historical numbering
 

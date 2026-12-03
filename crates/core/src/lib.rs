@@ -12,6 +12,7 @@ pub(crate) mod checkpoint;
 pub mod chunk_join;
 pub mod chunk_unchanged;
 pub(crate) mod commit_rebind;
+pub(crate) mod consolidation;
 pub mod contract;
 pub mod correction_reads;
 pub mod corrections;

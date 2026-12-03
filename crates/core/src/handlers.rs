@@ -641,9 +641,9 @@ enum StatusOutcome {
     },
 }
 
-/// `knowledge_status` wrapper: adds the additive top-level `providers` (#851) and
-/// `search_min_score_default` (issue
-/// #812) to every response shape (degraded, queryable, not-queryable) in one place.
+/// `knowledge_status` wrapper: adds the additive top-level `providers` (#851),
+/// `search_min_score_default` (issue #812) and `consolidation_concurrency` (issue #1012) to every
+/// response shape (degraded, queryable, not-queryable) in one place.
 async fn handle_knowledge_status(state: Arc<AppState>, params: &Value) -> Result<Value, Error> {
     // Opt-in (issue #884): only a literal JSON `true` turns the breakdown on; absent or any
     // other value keeps the pre-existing behaviour and runs no extra query.
@@ -672,6 +672,13 @@ async fn handle_knowledge_status(state: Arc<AppState>, params: &Value) -> Result
         obj.insert(
             "search_min_score_default".to_string(),
             serde_json::json!(crate::search_config::default_min_score()),
+        );
+        // Issue #1012: the limit the next unit's Phase B would use, read the same way it does.
+        obj.insert(
+            "consolidation_concurrency".to_string(),
+            json!(crate::summary_merge::resolve_consolidation_concurrency(
+                None
+            )),
         );
     }
     Ok(result)

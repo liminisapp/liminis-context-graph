@@ -301,6 +301,10 @@ one item at a time in order ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)
   extraction endpoint use its concurrency limit. A call at N extracts roughly N times as many units
   in the same `deadline_ms`, up to that limit. At a deadline, finished-but-uncommitted extractions
   (at most N − 1) are discarded and redone on retry; committed units are adopted (ADR-0998).
+- **Consolidation runs in parallel too.** Within the unit being resolved, summary consolidations
+  for different entities run up to `LCG_CONSOLIDATION_CONCURRENCY` at once (default 4; ADR-1012),
+  with the same graph. A backend therefore sees up to N plus that limit calls at once; size the
+  two together to the backend's capacity rather than raising either alone.
 - The "same graph" guarantee assumes no other writer touches the group meanwhile; other
   connections' writes interleave under the write lock as usual.
 
