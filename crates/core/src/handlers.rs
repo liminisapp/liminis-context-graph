@@ -1696,6 +1696,7 @@ async fn handle_knowledge_process_chunk(
             "entities_dropped_malformed": result.entities_dropped_malformed,
             "entities_dropped_source_id": result.entities_dropped_source_id,
             "edges_dropped_malformed": result.edges_dropped_malformed,
+            "edges_endpoint_duplicate_tie": result.edges_endpoint_duplicate_tie,
             "dedup_paths": result.dedup_paths,
         });
         // Issue #292: present only when a same-named episode written by another path was left

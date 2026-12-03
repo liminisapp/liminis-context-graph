@@ -1485,6 +1485,7 @@ async fn test_knowledge_process_document_ok() {
         "entities_dropped_malformed",
         "entities_dropped_source_id",
         "edges_dropped_malformed",
+        "edges_endpoint_duplicate_tie",
         "dedup_paths",
         "duration_seconds",
     ] {
@@ -1647,6 +1648,8 @@ async fn test_knowledge_process_chunk_ok() {
         "short_name_document",
         "alias",
         "alias_ambiguous",
+        "commit_rebind",
+        "commit_rebind_ambiguous",
     ] {
         assert!(
             r["dedup_paths"][key].as_u64().is_some(),
