@@ -88,7 +88,7 @@ fn ontology() -> Ontology {
     }
 }
 
-fn make_state(extractor: Arc<dyn Extractor>) -> (Arc<AppState>, TempDir) {
+pub(crate) fn make_state(extractor: Arc<dyn Extractor>) -> (Arc<AppState>, TempDir) {
     let dir = TempDir::new().unwrap();
     let db = Arc::new(Db::open(dir.path().join("t.db").to_str().unwrap()).unwrap());
     db.connect().unwrap().init_schema(DIM).unwrap();
@@ -133,13 +133,13 @@ async fn call(state: &Arc<AppState>, method: &str, params: Value) -> Value {
     serde_json::to_value(handlers::dispatch(req, Arc::clone(state), None).await).unwrap()
 }
 
-async fn ok(state: &Arc<AppState>, method: &str, params: Value) -> Value {
+pub(crate) async fn ok(state: &Arc<AppState>, method: &str, params: Value) -> Value {
     let v = call(state, method, params).await;
     assert!(v.get("error").is_none(), "{method} errored: {v}");
     v["result"].clone()
 }
 
-async fn snapshot(state: &Arc<AppState>) -> GraphSnapshot {
+pub(crate) async fn snapshot(state: &Arc<AppState>) -> GraphSnapshot {
     let nodes = ok(
         state,
         "knowledge_get_nodes_by_group",
@@ -183,7 +183,7 @@ fn edge(src: &str, dst: &str, fact: &str) -> ExtractedEdge {
 }
 
 /// What the "model" extracts from `body`, by content only.
-fn script(body: &str) -> ExtractionResult {
+pub(crate) fn script(body: &str) -> ExtractionResult {
     let (entities, edges) = if body.contains("founded Acme") {
         (
             vec![
@@ -404,7 +404,7 @@ impl Extractor for DelayedReplay {
 // ── Batch corpus ────────────────────────────────────────────────────────────
 
 /// `(chunk_id, source_file, doc_id, text)`.
-fn corpus() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+pub(crate) fn corpus() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
     vec![
         (
             "note-0#0",
@@ -440,14 +440,14 @@ fn corpus() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
     ]
 }
 
-fn chunk_params(c: &(&str, &str, &str, &str)) -> Value {
+pub(crate) fn chunk_params(c: &(&str, &str, &str, &str)) -> Value {
     json!({
         "chunk_id": c.0, "source_file": c.1, "doc_id": c.2, "chunk_text": c.3,
         "group_id": G, "reference_time": REF_TIME,
     })
 }
 
-fn batch_params(items: &[Value], n: usize) -> Value {
+pub(crate) fn batch_params(items: &[Value], n: usize) -> Value {
     json!({
         "items": items.iter().map(|p| json!({"kind": "chunk", "params": p})).collect::<Vec<_>>(),
         "extraction_concurrency": n,
