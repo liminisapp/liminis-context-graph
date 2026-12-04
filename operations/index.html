@@ -325,7 +325,7 @@ gap on one mutation type can no longer hide an unrelated failure category behind
 identical samples. Use <code dir="auto">LCG_REPLAY_FAILURE_SAMPLES</code> to control how many distinct failing
 lines are retained per replay.</li>
 </ul>
-<p>See <a href="../configuration/">Configuration</a> for the full set of <code dir="auto">LCG_WAL_*</code>/<code dir="auto">LCG_REPLAY_*</code> environment
+<p>See <a href="../configuration/#environment-variables">Configuration</a> for the full set of <code dir="auto">LCG_WAL_*</code>/<code dir="auto">LCG_REPLAY_*</code> environment
 variables, and <a href="../ipc-mcp-reference/#mcp-over-stdio-transport">IPC &#x26; MCP Reference</a> for the
 <code dir="auto">knowledge_rebuild_from_wal</code> non-empty-database refusal behavior in detail.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="self-healing-and-degraded-mode">Self-healing and degraded mode</h2><a class="sl-anchor-link" href="#self-healing-and-degraded-mode"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Self-healing and degraded mode”</span></a></div>
@@ -396,7 +396,7 @@ any database is opened. It does not fall back to the default, which would reintr
 failure this setting exists to prevent.</li>
 <li><strong>Too small a pool.</strong> lbug enforces its own minimum; if it refuses to open, the error names
 <code dir="auto">LCG_BUFFER_POOL_BYTES</code> and the configured value. Raise or unset the variable.</li>
-<li><strong>It applies everywhere the DB is opened</strong>, including recovery, rebuild, <code dir="auto">knowledge_clear</code> and
+<li><strong>It applies everywhere the DB is opened</strong>, including recovery, rebuild, <code dir="auto">knowledge_clear_all</code> and
 the validation open performed by workspace migration — a very small pool can therefore also fail
 a migration.</li>
 </ul>
