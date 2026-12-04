@@ -247,3 +247,44 @@ For LLM inference at 4-bit quantization, the binding constraint is memory bandwi
 2. **If/when fully-local becomes a priority:** swap to `qwen3.6-27b` for both roles. Update `liminis-framework/framework/src/skills/knowledge-graph/scripts/graphiti_service.py:_build_role_client` and `liminis-framework/scripts/install-graphiti.sh` accordingly.
 3. **Eval harness should ship to main eventually.** It's PR-ready as `eval/extraction-quality` branch in `liminis-framework`. Bundle into the framework repo so future model questions are tractable.
 4. **Project memory updated** with cross-corpus confirmation. See `project_extraction_eval_results` for the canonical findings reference for future sessions.
+
+---
+
+## Moved from extraction-quality-evaluation (#1024)
+
+> **Superseded.** These two sections were on the published `extraction-quality-evaluation` page
+> until #1024 and were the only parts of that page's April material not already recorded above.
+> They describe the April Python-pipeline evaluation, and the model guidance has since been
+> contradicted by the July 2026 eval on this engine
+> ([`extraction-eval-2026-07.md`](extraction-eval-2026-07.md), where `qwen3.6-35b-a3b` ties
+> `qwen3.6-27b` on quality). They are kept as-is; only the relative links were adjusted to
+> resolve from `docs/history/`.
+
+### Apple Foundation Models: assessed and not recommended for extraction
+
+Apple Foundation Models were assessed for entity/relationship extraction as part of this evaluation
+and are **not recommended** — the model's context window and general capability were judged
+insufficient for this task's quality bar.
+
+This matters concretely for this repo: Apple Foundation Models are the backend served by the
+bundled CoreML sidecar's `/v1/chat/completions` route — the same route an operator would get if
+that socket were auto-selected for extraction. This finding is why [ADR-0041](../adr/0041-local-openai-compatible-extraction-adapter.md)
+deliberately does **not** include a default-socket auto-detection tier for extraction (unlike the
+embedder, which does auto-detect the same sidecar): a live sidecar being present is not, by itself,
+evidence that its default model is a good extraction choice.
+
+### Guidance
+
+- **Quality-first, fully local**: `qwen3.6-27b`. The best-scoring local candidate on both corpora,
+  roughly 7-9 points of judged F1 below the hosted noise floor depending on corpus and metric.
+- **Speed-first, fully local**: `qwen3.6-35b-a3b`. Roughly 4x faster than `qwen3.6-27b` at a
+  further quality cost (~14 points off the noise floor) — a reasonable trade for high-volume
+  indexing where throughput matters more than the last few points of extraction fidelity.
+- **Hosted (Anthropic) remains the quality baseline.** Nothing in this evaluation argues for
+  moving away from the hosted API when quality is the priority; it exists to make the *local*
+  trade-off legible, not to unseat the hosted default.
+
+Both local recommendations are reachable today via `--extractor-uds`/`--extractor-http` pointed at
+an OpenAI-compatible server running the chosen model (e.g. `mlx_lm.server`) — see
+[Configuration: Extractor: local or hosted](../configuration.md#extractor-local-or-hosted) for the
+flags and selection precedence.
