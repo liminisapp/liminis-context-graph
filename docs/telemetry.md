@@ -88,6 +88,25 @@ Example:
 {"type":"short_call_cap_hit","ts_ms":1716100000003,"call":"consolidate_summary","model":"claude-haiku-5-5","max_tokens":2048,"thinking_default":true}
 ```
 
+### `llm_retry`
+
+Emitted for each transient-failure retry and each give-up of an extractor call, on every extractor backend (#1015, [ADR-1015](adr/1015-shared-transient-retry-for-extractor-backends.md); policy: `LCG_EXTRACTION_RETRIES`, `LCG_EXTRACTION_RETRY_MAX_BACKOFF_MS`). A retry that then succeeds is invisible to the caller, so this is how an operator sees that a backend is throttling or the network is unreliable, and whether to lower `LCG_EXTRACTION_CONCURRENCY` / `LCG_CONSOLIDATION_CONCURRENCY`. A call that fails with a non-retryable error emits nothing.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `call` | string | `"extract_entities"`, `"extract_edges"`, `"consolidate_summary"`, `"judge_duplicates"`, `"classify_entities"` or `"classify_relations"` |
+| `backend` | string | `"anthropic"`, `"oai_http"` or `"oai_uds"` |
+| `reason` | string | `"rate_limited"` (HTTP 429, 503, or 529 on Anthropic) or `"transport"` (no HTTP response arrived) |
+| `status` | u16 \| null | The HTTP status for `rate_limited`; `null` for `transport` |
+| `outcome` | string | `"retry"` (a wait then another attempt) or `"give_up"` (the retry or wait budget is spent; the call fails) |
+| `attempt` | u32 | For `retry`, the number of the retry about to be made (1-based); for `give_up`, the number of retries already made |
+| `delay_ms` | u64 | For `retry`, the wait before the next attempt (including any `Retry-After`); `0` for `give_up` |
+
+Example:
+```json
+{"type":"llm_retry","ts_ms":1716100000004,"call":"extract_entities","backend":"oai_http","reason":"rate_limited","status":429,"outcome":"retry","attempt":1,"delay_ms":1180}
+```
+
 ### `extraction_truncated`
 
 Emitted when `do_extract` detects a `stop_reason: "max_tokens"` response and triggers a budget-doubling retry. Emitted once per chunk, after the retry resolves (either with success or with a second budget overflow). If `retry_succeeded` is `false`, the chunk was lost and an error was returned to the caller.

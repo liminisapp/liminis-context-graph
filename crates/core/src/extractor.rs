@@ -4,7 +4,6 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use reqwest::Client;
 use serde_json::{json, Value};
-use tokio::time::sleep;
 
 use crate::{
     anthropic_config::{AnthropicAuth, AnthropicEndpointConfig, VersionPlacement},
@@ -12,6 +11,10 @@ use crate::{
     dedup_judge::{self, DedupVerdict, DuplicatePair},
     env::lcg_env_var,
     error::Error,
+    llm_retry::{
+        is_retryable_status, is_transport_failure, retries_suffix, retry_after_from_headers,
+        retry_transient, Cause, RetryCtx, RetryPolicy, Retryable,
+    },
     ontology::{normalize_relation_type, Ontology},
     prompts,
     telemetry::{cost_for_usage, now_ms, TelemetryEvent, TelemetrySink},
@@ -287,6 +290,17 @@ impl AnthropicExtractor {
         self
     }
 
+    /// Sets a client-side request timeout (default: none, as before). A timeout is never retried
+    /// (ADR-0040): it surfaces as a failure after exactly one request. Used by tests; production
+    /// keeps the historical "no client timeout".
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.client = Client::builder()
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        self
+    }
+
     /// Pins the `LCG_SHORT_CALL_EFFORT` setting instead of reading the environment (#991).
     pub fn with_short_call_effort(mut self, effort: ShortCallEffort) -> Self {
         self.short_call_effort = Some(effort);
@@ -384,47 +398,61 @@ impl AnthropicExtractor {
         }
     }
 
-    /// Sends `body` to the Anthropic Messages API, retrying up to 3 times on 429/529 with
-    /// exponential backoff. Reads the response body as text before checking status (#306
-    /// FR-001: `.error_for_status()` used to discard the body on a non-2xx status before any
-    /// caller could see it), so a caller can capture the complete raw body for
+    /// Sends `body` to the Anthropic Messages API under the shared transient-failure retry policy
+    /// (#1015, ADR-1015): 429, 503 and 529 and pre-response transport failures are retried with
+    /// jittered exponential backoff, honouring `Retry-After`. `call` names the call type for
+    /// telemetry. The retry sits inside every caller's one-shot output-token-cap loop, so the two
+    /// budgets are independent (FR-017).
+    async fn send_with_retry(
+        &self,
+        call: &'static str,
+        body: &Value,
+    ) -> Result<Value, ChatFailure> {
+        let ctx = RetryCtx {
+            sink: self.sink.clone(),
+            call,
+            backend: "anthropic",
+        };
+        retry_transient(
+            RetryPolicy::from_env(),
+            &ctx,
+            || self.send_once(body),
+            |f| classify_failure(f, true),
+        )
+        .await
+        .map_err(|f| f.err.with_retries(f.retries))
+    }
+
+    /// One attempt. Reads the response body as text before checking status (#306 FR-001:
+    /// `.error_for_status()` used to discard the body on a non-2xx status before any caller could
+    /// see it), so a caller can capture the complete raw body for
     /// `TelemetryEvent::ExtractionFailure` on failure. A connection-level failure (no response
-    /// ever received) propagates directly as `SendOutcome::Transport` — there is no body to
-    /// capture for that case, distinct from a *received* response with an empty or malformed
-    /// body, which lands in `SendOutcome::HttpFailure`.
-    async fn send_with_retry(&self, body: &Value) -> SendOutcome {
-        let mut attempt = 0u32;
-        loop {
-            let req = self.post();
-
-            let http_resp = match req.json(body).send().await {
-                Ok(r) => r,
-                Err(e) => return SendOutcome::Transport(scrub_err(e)),
-            };
-            let status = http_resp.status();
-
-            if (status == 429 || status == 529) && attempt < 3 {
-                let delay = Duration::from_secs(1u64 << attempt);
-                sleep(delay).await;
-                attempt += 1;
-                continue;
+    /// ever received) is `ChatFailure::Transport` — there is no body to capture for that case,
+    /// distinct from a *received* response with an empty or malformed body.
+    async fn send_once(&self, body: &Value) -> Result<Value, ChatFailure> {
+        let http_resp = self.post().json(body).send().await.map_err(|e| {
+            let retryable = is_transport_failure(&e);
+            ChatFailure::Transport {
+                err: scrub_err(e),
+                retryable,
+                retries: 0,
             }
-
-            let text = match http_resp.text().await {
-                Ok(t) => t,
-                Err(e) => format!("<failed to read response body: {e}>"),
-            };
-            if !status.is_success() {
-                return SendOutcome::HttpFailure {
-                    status: status.as_u16(),
-                    body: text,
-                };
-            }
-            return match serde_json::from_str::<Value>(&text) {
-                Ok(v) => SendOutcome::Ok(v),
-                Err(_) => SendOutcome::MalformedBody { body: text },
-            };
+        })?;
+        let status = http_resp.status();
+        let retry_after = retry_after_from_headers(http_resp.headers());
+        let text = match http_resp.text().await {
+            Ok(t) => t,
+            Err(e) => format!("<failed to read response body: {e}>"),
+        };
+        if !status.is_success() {
+            return Err(ChatFailure::Http {
+                status: status.as_u16(),
+                body: text,
+                retry_after,
+                retries: 0,
+            });
         }
+        serde_json::from_str::<Value>(&text).map_err(|_| ChatFailure::Malformed { body: text })
     }
 
     async fn do_extract_entities(
@@ -487,9 +515,14 @@ impl AnthropicExtractor {
             let current_max_tokens = body["max_tokens"]
                 .as_u64()
                 .unwrap_or(initial_max_tokens as u64) as u32;
-            let resp = match self.send_with_retry(&body).await {
-                SendOutcome::Ok(v) => v,
-                SendOutcome::HttpFailure { status, body: raw } => {
+            let resp = match self.send_with_retry("extract_entities", &body).await {
+                Ok(v) => v,
+                Err(ChatFailure::Http {
+                    status,
+                    body: raw,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -502,9 +535,12 @@ impl AnthropicExtractor {
                         max_tokens: current_max_tokens,
                         entities_extracted: None,
                     });
-                    return Err(Error::Ipc(format!("entity extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "entity extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
-                SendOutcome::MalformedBody { body: raw } => {
+                Err(ChatFailure::Malformed { body: raw }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -521,7 +557,9 @@ impl AnthropicExtractor {
                         "entity extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                SendOutcome::Transport(e) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("entity extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
             let resp_for_failure = resp.clone();
@@ -657,9 +695,14 @@ impl AnthropicExtractor {
             let current_max_tokens = body["max_tokens"]
                 .as_u64()
                 .unwrap_or(initial_max_tokens as u64) as u32;
-            let resp = match self.send_with_retry(&body).await {
-                SendOutcome::Ok(v) => v,
-                SendOutcome::HttpFailure { status, body: raw } => {
+            let resp = match self.send_with_retry("extract_edges", &body).await {
+                Ok(v) => v,
+                Err(ChatFailure::Http {
+                    status,
+                    body: raw,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -672,9 +715,12 @@ impl AnthropicExtractor {
                         max_tokens: current_max_tokens,
                         entities_extracted,
                     });
-                    return Err(Error::Ipc(format!("edge extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "edge extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
-                SendOutcome::MalformedBody { body: raw } => {
+                Err(ChatFailure::Malformed { body: raw }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -691,7 +737,9 @@ impl AnthropicExtractor {
                         "edge extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                SendOutcome::Transport(e) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("edge extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
             let resp_for_failure = resp.clone();
@@ -844,21 +892,11 @@ impl AnthropicExtractor {
         self.apply_short_call_effort(&mut body, plan);
 
         let mut cap_retried = false;
-        let mut attempt = 0u32;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
-            if (status == 429 || status == 529) && attempt < 3 {
-                sleep(Duration::from_secs(1u64 << attempt)).await;
-                attempt += 1;
-                continue;
-            }
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
+            let resp = self
+                .send_with_retry("consolidate_summary", &body)
                 .await
-                .map_err(scrub_err)?;
+                .map_err(Error::from)?;
             self.emit_token_usage_for("consolidate", &resp);
             let content = match anthropic_answer_text(&resp) {
                 Ok(text) => text,
@@ -931,25 +969,12 @@ impl AnthropicExtractor {
         self.shape_body(&mut body);
         self.apply_short_call_effort(&mut body, plan);
 
-        let mut attempt = 0u32;
         let mut truncation_retried = false;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
-
-            if (status == 429 || status == 529) && attempt < 3 {
-                let delay = Duration::from_secs(1u64 << attempt);
-                sleep(delay).await;
-                attempt += 1;
-                continue;
-            }
-
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
+            let resp = self
+                .send_with_retry("classify_entities", &body)
                 .await
-                .map_err(scrub_err)?;
+                .map_err(Error::from)?;
             self.emit_token_usage_for("classify", &resp);
 
             // A response cut off by the output-token limit is never parsed as a complete result
@@ -1025,21 +1050,11 @@ impl AnthropicExtractor {
         self.apply_short_call_effort(&mut body, plan);
 
         let mut cap_retried = false;
-        let mut attempt = 0u32;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
-            if (status == 429 || status == 529) && attempt < 3 {
-                sleep(Duration::from_secs(1u64 << attempt)).await;
-                attempt += 1;
-                continue;
-            }
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
+            let resp = self
+                .send_with_retry("judge_duplicates", &body)
                 .await
-                .map_err(scrub_err)?;
+                .map_err(Error::from)?;
             self.emit_token_usage_for("dedup", &resp);
             let content = match anthropic_answer_text(&resp) {
                 Ok(text) => text,
@@ -1113,25 +1128,12 @@ impl AnthropicExtractor {
         self.shape_body(&mut body);
         self.apply_short_call_effort(&mut body, plan);
 
-        let mut attempt = 0u32;
         let mut truncation_retried = false;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
-
-            if (status == 429 || status == 529) && attempt < 3 {
-                let delay = Duration::from_secs(1u64 << attempt);
-                sleep(delay).await;
-                attempt += 1;
-                continue;
-            }
-
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
+            let resp = self
+                .send_with_retry("classify_relations", &body)
                 .await
-                .map_err(scrub_err)?;
+                .map_err(Error::from)?;
             self.emit_token_usage_for("classify", &resp);
 
             // A response cut off by the output-token limit is never parsed as a complete result
@@ -1292,26 +1294,6 @@ impl Extractor for AnthropicExtractor {
     }
 }
 
-// ── SendOutcome (AnthropicExtractor::send_with_retry) ─────────────────────────
-
-/// Outcome of one `AnthropicExtractor::send_with_retry` call, after the internal 429/529
-/// backoff loop has already run its course.
-enum SendOutcome {
-    /// A 2xx response with a valid JSON body.
-    Ok(Value),
-    /// A non-2xx status was returned. Carries the complete raw body either way (#306 FR-002),
-    /// even when it's empty (Edge Case: "HTTP-level failures with no body").
-    HttpFailure { status: u16, body: String },
-    /// A 2xx status whose body isn't valid JSON — distinct from `HttpFailure` because the HTTP
-    /// layer itself succeeded; classified `"malformed"`, not `"http_error"`, so the sidecar and
-    /// any error message don't claim a successful status failed.
-    MalformedBody { body: String },
-    /// No response was ever received (connection refused, timeout, etc.) — there is nothing
-    /// to capture as a raw body, so this propagates directly rather than through
-    /// `TelemetryEvent::ExtractionFailure`.
-    Transport(Error),
-}
-
 // ── EntityOutcome / EdgeOutcome ───────────────────────────────────────────────
 
 enum EntityOutcome {
@@ -1459,25 +1441,119 @@ fn parse_edge_response(mut resp: Value) -> EdgeOutcome {
 /// Outcome of a failed `OaiExtractor::send_chat`/`send_chat_uds` call.
 enum ChatFailure {
     /// A non-2xx status was returned. Carries the complete raw body either way (#306 FR-002).
-    Http { status: u16, body: String },
+    /// `retry_after` is the parsed `Retry-After` header, if any; `retries` is how many shared
+    /// transient retries were made before this became the final failure (#1015).
+    Http {
+        status: u16,
+        body: String,
+        retry_after: Option<Duration>,
+        retries: u32,
+    },
     /// A 2xx status whose body isn't valid JSON — distinct from `Http` because the HTTP layer
     /// itself succeeded; classified `"malformed"`, not `"http_error"`, at the call site.
     Malformed { body: String },
     /// No response was ever received (connection refused, dial failure, etc.) — there is
-    /// nothing to capture as a raw body.
-    Transport(Error),
+    /// nothing to capture as a raw body. `retryable` is true for a failure the shared policy
+    /// retries (connect/send failure, UDS dial or re-dial failure) and false for one it must not
+    /// (a request-build or serialisation error, a client-side timeout); `retries` as for `Http`.
+    Transport {
+        err: Error,
+        retryable: bool,
+        retries: u32,
+    },
+}
+
+impl ChatFailure {
+    /// A retryable pre-response failure.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the UDS transport constructs it
+    fn transport(err: Error) -> Self {
+        ChatFailure::Transport {
+            err,
+            retryable: true,
+            retries: 0,
+        }
+    }
+
+    /// A pre-response failure no retry can fix.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the UDS transport constructs it
+    fn fatal_transport(err: Error) -> Self {
+        ChatFailure::Transport {
+            err,
+            retryable: false,
+            retries: 0,
+        }
+    }
+
+    /// Records how many retries preceded this final failure.
+    fn with_retries(mut self, n: u32) -> Self {
+        match &mut self {
+            ChatFailure::Http { retries, .. } | ChatFailure::Transport { retries, .. } => {
+                *retries = n
+            }
+            ChatFailure::Malformed { .. } => {}
+        }
+        self
+    }
+}
+
+/// The shared policy's classification of an OpenAI-compatible failure: 429 and 503, and a
+/// pre-response transport failure (529 is Anthropic-only, FR-003).
+fn classify_chat_failure(f: &ChatFailure) -> Option<Retryable> {
+    classify_failure(f, false)
+}
+
+/// As [`classify_chat_failure`], with 529 also retryable when `anthropic` (FR-003).
+fn classify_failure(f: &ChatFailure, anthropic: bool) -> Option<Retryable> {
+    match f {
+        ChatFailure::Http {
+            status,
+            retry_after,
+            ..
+        } if is_retryable_status(*status, anthropic) => Some(Retryable {
+            cause: Cause::Status(*status),
+            retry_after: *retry_after,
+        }),
+        ChatFailure::Transport {
+            retryable: true, ..
+        } => Some(Retryable {
+            cause: Cause::Transport,
+            retry_after: None,
+        }),
+        _ => None,
+    }
+}
+
+/// The final error for a transport failure: the bare cause when nothing was retried, else it says
+/// the call was retried and names the last cause (FR-021).
+fn transport_error(label: &str, err: Error, retries: u32) -> Error {
+    if retries == 0 {
+        err
+    } else {
+        Error::Ipc(format!(
+            "{label} failed after {retries} {}: transport error: {err}",
+            if retries == 1 { "retry" } else { "retries" }
+        ))
+    }
 }
 
 impl From<ChatFailure> for Error {
     fn from(e: ChatFailure) -> Self {
         match e {
-            ChatFailure::Http { status, body } => {
-                Error::Ipc(format!("chat completion HTTP {status}: {body}"))
-            }
+            ChatFailure::Http {
+                status,
+                body,
+                retries,
+                ..
+            } => Error::Ipc(format!(
+                "chat completion HTTP {status}{}: {body}",
+                retries_suffix(retries)
+            )),
             ChatFailure::Malformed { body } => Error::Ipc(format!(
                 "chat completion: response body was not valid JSON: {body}"
             )),
-            ChatFailure::Transport(e) => e,
+            ChatFailure::Transport { err, retries, .. } => {
+                transport_error("chat completion", err, retries)
+            }
         }
     }
 }
@@ -1570,6 +1646,7 @@ enum UdsAttemptError {
     HttpStatus {
         status: u16,
         body: String,
+        retry_after: Option<Duration>,
     },
     /// A 2xx status whose body isn't valid JSON — distinct from `HttpStatus` because the HTTP
     /// layer itself succeeded; classified `"malformed"`, not `"http_error"`, at the call site.
@@ -1605,6 +1682,8 @@ async fn send_and_read_uds(
     })?;
 
     let status = resp.status();
+    // Headers are dropped by `into_body()`, so read `Retry-After` first (#1015).
+    let retry_after = retry_after_from_headers(resp.headers());
     // Read the body before checking status (#306 FR-001): with HTTP/1.1 keep-alive, leaving
     // it unread would desync framing for the next request reusing this pooled connection —
     // and a non-2xx/malformed body must still be preserved for `ExtractionFailure` rather
@@ -1620,6 +1699,7 @@ async fn send_and_read_uds(
         return Err(UdsAttemptError::HttpStatus {
             status: status.as_u16(),
             body: String::from_utf8_lossy(&bytes).into_owned(),
+            retry_after,
         });
     }
 
@@ -1761,6 +1841,21 @@ impl OaiExtractor {
         self
     }
 
+    /// Sets a client-side request timeout on the HTTP transport (default: none, as before). A
+    /// timeout is never retried (ADR-0040). Used by tests; a UDS extractor has no client timeout
+    /// and ignores this.
+    // On non-unix targets `Http` is the only variant, so the pattern is irrefutable.
+    #[cfg_attr(not(unix), allow(irrefutable_let_patterns))]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        if let ExtractTransport::Http { client, .. } = &mut self.transport {
+            *client = Client::builder()
+                .timeout(timeout)
+                .build()
+                .unwrap_or_else(|_| Client::new());
+        }
+        self
+    }
+
     pub fn model_name(&self) -> &str {
         &self.model
     }
@@ -1774,8 +1869,23 @@ impl OaiExtractor {
         }
     }
 
+    /// Telemetry label for the configured transport.
+    fn backend_label(&self) -> &'static str {
+        match &self.transport {
+            ExtractTransport::Http { .. } => "oai_http",
+            #[cfg(unix)]
+            ExtractTransport::Uds { .. } => "oai_uds",
+        }
+    }
+
+    /// Sends one chat-completion request under the shared transient-failure retry policy
+    /// (#1015, ADR-1015): 429/503 and pre-response transport failures are retried with jittered
+    /// exponential backoff, honouring `Retry-After`. The retry wraps [`Self::send_chat_once`], so
+    /// a UDS pool slot is released while sleeping and the slot's one-shot re-dial stays inside a
+    /// single attempt. `call` names the call type for telemetry.
     async fn send_chat(
         &self,
+        call: &'static str,
         system_text: &str,
         user_text: &str,
         max_tokens: u32,
@@ -1789,19 +1899,43 @@ impl OaiExtractor {
                 {"role": "user", "content": user_text}
             ]
         });
+        let ctx = RetryCtx {
+            sink: self.sink.clone(),
+            call,
+            backend: self.backend_label(),
+        };
+        retry_transient(
+            RetryPolicy::from_env(),
+            &ctx,
+            || self.send_chat_once(&body),
+            classify_chat_failure,
+        )
+        .await
+        .map_err(|f| f.err.with_retries(f.retries))
+    }
+
+    /// One attempt: a single request and its response, with no retry of its own (UDS aside, see
+    /// [`Self::send_chat_uds`]).
+    async fn send_chat_once(&self, body: &Value) -> Result<Value, ChatFailure> {
         match &self.transport {
             ExtractTransport::Http { client, url } => {
-                let mut req = client.post(url).json(&body);
+                let mut req = client.post(url).json(body);
                 if let Some(key) = &self.api_key {
                     req = req.bearer_auth(key);
                 }
-                let resp = req
-                    .send()
-                    .await
-                    .map_err(|e| ChatFailure::Transport(Error::from(e)))?;
+                let resp = req.send().await.map_err(|e| {
+                    let retryable = is_transport_failure(&e);
+                    // Scrubbed: `reqwest`'s Display embeds the URL (#346 FR-010).
+                    ChatFailure::Transport {
+                        err: scrub_err(e),
+                        retryable,
+                        retries: 0,
+                    }
+                })?;
                 // Read the body before checking status (#306 FR-001): `.error_for_status()`
                 // discards it on a non-2xx status before any caller could see it.
                 let status = resp.status();
+                let retry_after = retry_after_from_headers(resp.headers());
                 let text = match resp.text().await {
                     Ok(t) => t,
                     Err(e) => format!("<failed to read response body: {e}>"),
@@ -1810,13 +1944,15 @@ impl OaiExtractor {
                     return Err(ChatFailure::Http {
                         status: status.as_u16(),
                         body: text,
+                        retry_after,
+                        retries: 0,
                     });
                 }
                 serde_json::from_str::<Value>(&text)
                     .map_err(|_| ChatFailure::Malformed { body: text })
             }
             #[cfg(unix)]
-            ExtractTransport::Uds { path, pool } => self.send_chat_uds(path, pool, &body).await,
+            ExtractTransport::Uds { path, pool } => self.send_chat_uds(path, pool, body).await,
         }
     }
 
@@ -1839,13 +1975,13 @@ impl OaiExtractor {
         let mut slot = pool.slots[idx].lock().await;
 
         let body_bytes = hyper::body::Bytes::from(serde_json::to_vec(body).map_err(|e| {
-            ChatFailure::Transport(Error::Ipc(format!(
+            ChatFailure::fatal_transport(Error::Ipc(format!(
                 "serialize chat completion request: {e}"
             )))
         })?);
 
         if slot.is_none() {
-            *slot = Some(dial_uds(path).await.map_err(ChatFailure::Transport)?);
+            *slot = Some(dial_uds(path).await.map_err(ChatFailure::transport)?);
         }
 
         let first = {
@@ -1861,33 +1997,47 @@ impl OaiExtractor {
 
         match first {
             Ok(resp) => Ok(resp),
-            Err(UdsAttemptError::HttpStatus { status, body }) => {
-                Err(ChatFailure::Http { status, body })
-            }
+            Err(UdsAttemptError::HttpStatus {
+                status,
+                body,
+                retry_after,
+            }) => Err(ChatFailure::Http {
+                status,
+                body,
+                retry_after,
+                retries: 0,
+            }),
             Err(UdsAttemptError::Malformed { body }) => Err(ChatFailure::Malformed { body }),
-            Err(UdsAttemptError::Other(e)) => Err(ChatFailure::Transport(e)),
+            Err(UdsAttemptError::Other(e)) => Err(ChatFailure::fatal_transport(e)),
             Err(UdsAttemptError::ConnectionBroken(_)) => {
                 *slot = None;
-                *slot = Some(dial_uds(path).await.map_err(ChatFailure::Transport)?);
+                *slot = Some(dial_uds(path).await.map_err(ChatFailure::transport)?);
                 let mut guard = PoisonGuard::new(&mut slot);
                 let result = send_and_read_uds(guard.sender_mut(), body_bytes).await;
                 guard.disarm();
                 drop(guard);
                 match result {
                     Ok(resp) => Ok(resp),
-                    Err(UdsAttemptError::HttpStatus { status, body }) => {
-                        Err(ChatFailure::Http { status, body })
-                    }
+                    Err(UdsAttemptError::HttpStatus {
+                        status,
+                        body,
+                        retry_after,
+                    }) => Err(ChatFailure::Http {
+                        status,
+                        body,
+                        retry_after,
+                        retries: 0,
+                    }),
                     Err(UdsAttemptError::Malformed { body }) => {
                         Err(ChatFailure::Malformed { body })
                     }
-                    Err(UdsAttemptError::Other(e)) => Err(ChatFailure::Transport(e)),
+                    Err(UdsAttemptError::Other(e)) => Err(ChatFailure::fatal_transport(e)),
                     Err(UdsAttemptError::ConnectionBroken(e)) => {
                         // The redial-and-retry also failed against a fresh
                         // connection — don't leave the known-bad sender in
                         // the slot for the next unrelated call to trip over.
                         *slot = None;
-                        Err(ChatFailure::Transport(e))
+                        Err(ChatFailure::transport(e))
                     }
                 }
             }
@@ -1978,9 +2128,17 @@ impl OaiExtractor {
         let mut max_tokens_retried = false;
 
         loop {
-            let resp = match self.send_chat(&system_text, &user_text, max_tokens).await {
+            let resp = match self
+                .send_chat("extract_entities", &system_text, &user_text, max_tokens)
+                .await
+            {
                 Ok(v) => v,
-                Err(ChatFailure::Http { status, body }) => {
+                Err(ChatFailure::Http {
+                    status,
+                    body,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -1993,7 +2151,10 @@ impl OaiExtractor {
                         max_tokens,
                         entities_extracted: None,
                     });
-                    return Err(Error::Ipc(format!("entity extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "entity extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
                 Err(ChatFailure::Malformed { body }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
@@ -2012,7 +2173,9 @@ impl OaiExtractor {
                         "entity extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                Err(ChatFailure::Transport(e)) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("entity extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
 
@@ -2138,9 +2301,17 @@ impl OaiExtractor {
         let mut max_tokens_retried = false;
 
         loop {
-            let resp = match self.send_chat(&system_text, &user_text, max_tokens).await {
+            let resp = match self
+                .send_chat("extract_edges", &system_text, &user_text, max_tokens)
+                .await
+            {
                 Ok(v) => v,
-                Err(ChatFailure::Http { status, body }) => {
+                Err(ChatFailure::Http {
+                    status,
+                    body,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -2153,7 +2324,10 @@ impl OaiExtractor {
                         max_tokens,
                         entities_extracted,
                     });
-                    return Err(Error::Ipc(format!("edge extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "edge extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
                 Err(ChatFailure::Malformed { body }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
@@ -2172,7 +2346,9 @@ impl OaiExtractor {
                         "edge extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                Err(ChatFailure::Transport(e)) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("edge extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
 
@@ -2319,7 +2495,9 @@ impl OaiExtractor {
     ) -> Result<String, Error> {
         let (system_text, user_text) =
             crate::summary_merge::consolidation_prompts(entity_name, existing, incoming);
-        let resp = self.send_chat(&system_text, &user_text, 512).await?;
+        let resp = self
+            .send_chat("consolidate_summary", &system_text, &user_text, 512)
+            .await?;
         self.emit_token_usage(&resp);
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("consolidate_summary response missing message content".to_string())
@@ -2372,7 +2550,9 @@ impl OaiExtractor {
         let mut max_tokens = classify_max_tokens(entities.len(), 512);
         let mut truncation_retried = false;
         let resp = loop {
-            let resp = self.send_chat(&system_text, &user_text, max_tokens).await?;
+            let resp = self
+                .send_chat("classify_entities", &system_text, &user_text, max_tokens)
+                .await?;
             self.emit_token_usage_for("classify", &resp);
             // A response cut off by the output-token limit is never parsed as a complete result
             // (issue #936): retry once with a larger limit, else report truncation.
@@ -2423,6 +2603,7 @@ impl OaiExtractor {
         }
         let resp = self
             .send_chat(
+                "judge_duplicates",
                 dedup_judge::JUDGE_SYSTEM_PROMPT,
                 &dedup_judge::user_prompt(pairs),
                 dedup_judge::JUDGE_MAX_TOKENS,
@@ -2478,7 +2659,9 @@ impl OaiExtractor {
         let mut max_tokens = classify_max_tokens(edges.len(), 1024);
         let mut truncation_retried = false;
         let resp = loop {
-            let resp = self.send_chat(&system_text, &user_text, max_tokens).await?;
+            let resp = self
+                .send_chat("classify_relations", &system_text, &user_text, max_tokens)
+                .await?;
             self.emit_token_usage_for("classify", &resp);
             // A response cut off by the output-token limit is never parsed as a complete result
             // (issue #936): retry once with a larger limit, else report truncation.

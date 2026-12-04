@@ -391,9 +391,11 @@ effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012,
 consolidations for different entities one unit's resolution step runs at once. It is read when
 the status call runs, the same way the next unit will read it, so it confirms what a change to the
 variable will do. The graph never depends on it. If consolidation calls per minute stay flat on a
-rebuild while units merge into several entities, check this first; if the backend is rejecting
-calls (429/529, 5xx), lower it or `LCG_EXTRACTION_CONCURRENCY`, since a refused consolidation falls
-back to the bounded merge.
+rebuild while units merge into several entities, check this first; if the backend is
+throttling (429/503/529), the extractor retries with backoff (`LCG_EXTRACTION_RETRIES`) and reports each
+retry as an `llm_retry` event ([Telemetry](telemetry.md#llm_retry)); a steady stream of them, or any
+`give_up`, means lowering this or `LCG_EXTRACTION_CONCURRENCY`, since a consolidation that still fails
+after its retries falls back to the bounded merge.
 
 The veto also keeps distinct short all-caps codes apart (issue #666,
 [ADR-0666](adr/0666-exact-graph-match-and-uuid-self-loop-guard.md)): `ACDS` / `ACDM`, `UK` / `USA`

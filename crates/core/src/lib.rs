@@ -45,6 +45,7 @@ pub(crate) mod lbug_extension_home;
 pub(crate) mod legacy_wal;
 pub mod lint;
 pub mod literal;
+pub mod llm_retry;
 pub mod llm_router;
 pub mod methods;
 pub mod ontology;
