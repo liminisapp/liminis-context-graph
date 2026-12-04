@@ -273,7 +273,7 @@ the running embedder — a database-side check, not a property of the WAL or the
   identical samples. Use `LCG_REPLAY_FAILURE_SAMPLES` to control how many distinct failing
   lines are retained per replay.
 
-See [Configuration](configuration.md) for the full set of `LCG_WAL_*`/`LCG_REPLAY_*` environment
+See [Configuration](configuration.md#environment-variables) for the full set of `LCG_WAL_*`/`LCG_REPLAY_*` environment
 variables, and [IPC & MCP Reference](ipc-mcp-reference.md#mcp-over-stdio-transport) for the
 `knowledge_rebuild_from_wal` non-empty-database refusal behavior in detail.
 
@@ -355,7 +355,7 @@ LCG_BUFFER_POOL_BYTES=2GiB LCG_MAX_THREADS=2 liminis-context-graph ...
   failure this setting exists to prevent.
 - **Too small a pool.** lbug enforces its own minimum; if it refuses to open, the error names
   `LCG_BUFFER_POOL_BYTES` and the configured value. Raise or unset the variable.
-- **It applies everywhere the DB is opened**, including recovery, rebuild, `knowledge_clear` and
+- **It applies everywhere the DB is opened**, including recovery, rebuild, `knowledge_clear_all` and
   the validation open performed by workspace migration — a very small pool can therefore also fail
   a migration.
 

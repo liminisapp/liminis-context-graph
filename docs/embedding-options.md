@@ -71,7 +71,7 @@ for the remedy (full re-ingest, or `knowledge_recover` with `rebuild_from_worksp
 **Even a same-dimension model swap invalidates stored vectors.** Changing the embedding
 *model* — even to one that happens to produce the same dimension — means your existing vectors
 were computed by a different model and are no longer comparable to freshly-embedded ones.
-Issue [#440](https://github.com/verveguy/liminis-context-graph/issues/440) added model-identity
+Issue [#440](https://github.com/liminisapp/liminis-context-graph/issues/440) added model-identity
 stamping and mismatch detection for exactly this case (`knowledge_status`'s
 `embedding_model_status` field, and the `embeddings_recompute_failed` /
 `embeddings_recompute_skipped_no_text` counters, and per-group `zero_vector_rows` for rows left
@@ -82,19 +82,13 @@ for the full mechanics.
 ## Recommended instruction profile per embedder
 
 Asymmetric models want a role prefix on queries (and sometimes documents). LCG adds it when you
-select an [instruction profile](configuration.md#embedding-instruction-profiles); the default
-`none` changes nothing.
-
-| Embedder / model | Recommended `LCG_EMBEDDING_PROFILE` | Re-embed to adopt it on an existing workspace? |
-|---|---|---|
-| Ollama `nomic-embed-text` v1.5 | `nomic-v1.5` | **Yes** (document prefix) |
-| e5 family | `e5` | **Yes** (document prefix) |
-| Swift CoreML sidecar (BGE-base-en-v1.5) | `none` by default; `bge-v1.5` or `embedder` available | No (query instruction only) |
-| Hosted OpenAI models, other symmetric models | `none` | n/a |
-
-BGE's query instruction showed no clear gain on the v1 retrieval fixture (see the
-[configuration note](configuration.md#does-the-bge-instruction-help)), so it is available but not
-the default. LCG does not validate that a profile suits the configured model.
+set `LCG_EMBEDDING_PROFILE`; the default `none` changes nothing. Use `nomic-v1.5` for Ollama
+`nomic-embed-text` v1.5, `e5` for the e5 family, and `none` for hosted OpenAI and other symmetric
+models. The BGE sidecar works with `none`; its query-only instruction (`bge-v1.5`) showed no clear
+gain on the v1 retrieval fixture, so it is not the default. A profile with a document prefix needs
+a re-embed to adopt on an existing workspace, and LCG does not check that a profile suits the
+model. The profiles, overrides and re-embed rules are in
+[Configuration: Embedding instruction profiles](configuration.md#embedding-instruction-profiles).
 
 ## Embedding is not extraction
 
@@ -110,13 +104,8 @@ full extraction configuration guidance.
 
 ## The macOS socket path is not shared with the Electron app
 
-`liminis-context-graph`'s own default UDS auto-discovery path is
-`/tmp/liminis-inference.sock` — a single, well-known, machine-wide path. The Electron
-`liminis` app does **not** use that path: it launches its own sidecar process bound to a
-separate, per-workspace socket at `<workspaceRoot>/.liminis/local-inference.sock`.
-
-**These are two different sockets serving two different processes' sidecars — never one shared
-socket.** A `liminis-context-graph` binary started by hand does not see, and cannot reach, the
-sidecar the Electron app started for its own workspace, and vice versa. If you run a manual
-CLI session alongside the app, expect to start (or point at) your own sidecar rather than
-assuming the app's is reachable at the well-known path.
+The default auto-discovered socket, `/tmp/liminis-inference.sock`, is not the one the Electron
+`liminis` app uses: the app starts its own sidecar on a per-workspace socket. A
+`liminis-context-graph` started by hand cannot reach the app's sidecar, so start (or point at)
+your own. See
+[Configuration: macOS: Swift CoreML sidecar](configuration.md#macos-swift-coreml-sidecar-default).

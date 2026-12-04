@@ -723,7 +723,13 @@ declared.
   [`knowledge_reload_ontology`](#reloading-a-groups-ontology) accepts it. Ontologies with no
   `extract: false` type hash exactly as before.
 
-See [`docs/examples/ontology.example.yaml`](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/examples/ontology.example.yaml) for a fully annotated scientific-paper-domain example.
+For a complete file, see
+[`docs/examples/ontology.example.yaml`](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/examples/ontology.example.yaml),
+a short scientific-paper-domain example with a `parent` hierarchy and relation signatures. It
+does not use the newer optional fields on this page (such as `inverse_aliases`, `symmetric`,
+`literal_object` and `extract: false`), and two of its comments are out of date: strict mode does not drop out-of-vocabulary entities and edges (see
+[Modes](#modes)), and signatures are not merely informational (see [Edge direction](#edge-direction)).
+Where the example and this page disagree, this page is current.
 
 ### Extracted entities named after a source note ID
 
