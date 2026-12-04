@@ -12,7 +12,7 @@
       "type": "string"
     },
     "fields": {
-      "description": "Optional projection (issue #667): return only these keys per item. Allowed: uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions. Unknown names are rejected. Embeddings are never returned. Omitted: the full shape.",
+      "description": "Optional projection (issue #667): return only these keys per item. Allowed: uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions, aliases, mention_count, mentions_truncated. Unknown names are rejected. Embeddings are never returned. Omitted: the full shape.",
       "items": {
         "type": "string"
       },
@@ -29,6 +29,12 @@
     "kind": {
       "description": "Optional entity kind filter (issue #615). Omitted: all kinds are returned (reads are broad). Given: only entities of that kind.",
       "type": "string"
+    },
+    "mentions_limit": {
+      "default": 20,
+      "description": "Cap on each entity's `episode_uuids` / `source_descriptions` (issue #1033): the newest N mentions, newest first, index-aligned. Default 20; values above 500 are clamped to 500. Each entity also carries `mention_count` (the total) and, only when the list was cut, `mentions_truncated: true`. To read every mention, page `knowledge_get_episodes` with `entity_uuid` and `fields`.",
+      "minimum": 0,
+      "type": "integer"
     },
     "name_prefix": {
       "description": "Only entities whose name starts with this prefix (case-insensitive, matched literally).",

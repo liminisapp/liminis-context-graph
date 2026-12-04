@@ -861,11 +861,18 @@ pub struct SourceEntity {
     pub summary: String,
     /// The entity's attributes: a JSON object serialized as a string.
     pub attributes: String,
-    /// UUIDs of the episodes mentioning the entity (all of them, not only the requested
-    /// source's).
+    /// UUIDs of the episodes mentioning the entity (any episode, not only the requested
+    /// source's): the newest `mentions_limit` (default 20, at most 500), newest first. See
+    /// `mention_count` for the total. With `fields`, only the named keys are present.
     pub episode_uuids: Vec<String>,
-    /// The `source_description` of each mentioning episode.
+    /// The `source_description` of each mentioning episode, index-aligned with `episode_uuids`.
     pub source_descriptions: Vec<SourceDescription>,
+    /// Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mention_count: Option<u64>,
+    /// Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions_truncated: Option<bool>,
 }
 
 /// Result of `knowledge_get_entities_by_source`: the entities mentioned by the live episodes of

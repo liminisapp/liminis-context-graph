@@ -60,6 +60,7 @@ pub const FEATURES: &[&str] = &[
     "group_statement_collapse",
     "hybrid_passage_search",
     "implicit_default_group_warning",
+    "lean_reads",
     "lint",
     "literal_object_edges",
     "literal_object_repoint",

@@ -1500,12 +1500,16 @@ impl<'db> Conn<'db> {
         name_prefix: Option<&str>,
         after: Option<(i64, &str)>,
     ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
-        self.retrieve_episodes_page_by_uuids(groups, limit, name_prefix, after, None)
+        self.retrieve_episodes_page_by_uuids(groups, limit, name_prefix, after, None, None)
     }
 
     /// [`Self::retrieve_episodes_page`] narrowed to `uuids` (issue #857). `None` applies no
     /// uuid filter; `Some(&[])` matches nothing. Group scope is still enforced by `groups`, so a
     /// uuid from another group is never returned, and an unknown uuid is simply absent.
+    ///
+    /// `entity_uuid` (issue #1033) keeps only the episodes that `MENTIONS` that entity (superseded
+    /// ones included, so the set equals what an entity's `mention_count` counts); an unknown
+    /// entity yields an empty page. Order and keyset paging are unchanged.
     pub fn retrieve_episodes_page_by_uuids(
         &self,
         groups: Option<&[&str]>,
@@ -1513,6 +1517,7 @@ impl<'db> Conn<'db> {
         name_prefix: Option<&str>,
         after: Option<(i64, &str)>,
         uuids: Option<&[&str]>,
+        entity_uuid: Option<&str>,
     ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
         if uuids.is_some_and(|u| u.is_empty()) {
             return Ok(vec![]);
@@ -1531,6 +1536,10 @@ impl<'db> Conn<'db> {
             preds.push("ep.uuid IN $uuids");
             params["uuids"] = serde_json::json!(u);
         }
+        if let Some(e) = entity_uuid {
+            preds.push("en.uuid = $entity_uuid");
+            params["entity_uuid"] = serde_json::json!(e);
+        }
         if let Some((us, uuid)) = after {
             preds.push(
                 "(ep.created_at < $created_at \
@@ -1548,9 +1557,15 @@ impl<'db> Conn<'db> {
         } else {
             format!("WHERE {} ", preds.join(" AND "))
         };
+        // The entity filter joins through MENTIONS; DISTINCT guards duplicate relationships.
+        let (match_clause, distinct) = if entity_uuid.is_some() {
+            ("MATCH (ep:Episodic)-[:MENTIONS]->(en:Entity)", "DISTINCT ")
+        } else {
+            ("MATCH (ep:Episodic)", "")
+        };
         let cypher = format!(
-            "MATCH (ep:Episodic) {where_clause}\
-             RETURN ep.uuid, ep.name, ep.group_id, ep.created_at, ep.source, \
+            "{match_clause} {where_clause}\
+             RETURN {distinct}ep.uuid, ep.name, ep.group_id, ep.created_at, ep.source, \
              ep.source_description, ep.content, ep.valid_at, ep.entity_edges, ep.attributes, \
              ep.ingested_at, ep.superseded_at, ep.superseded_by, ep.superseded_by_kind, \
              ep.supersession_reason, ep.doc_id, ep.origin, ep.revision_id, \

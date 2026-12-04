@@ -46,6 +46,15 @@
           },
           "type": "array"
         },
+        "mention_count": {
+          "description": "Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.\nAbsent on reads that never populate mentions.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_truncated": {
+          "description": "Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.",
+          "type": "boolean"
+        },
         "name": {
           "description": "Entity name as stored.",
           "type": "string"

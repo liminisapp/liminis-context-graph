@@ -20,6 +20,14 @@
       ],
       "type": "string"
     },
+    "fields": {
+      "description": "Optional projection (issue #667): return only these keys per item. Allowed: uuid, relation_type, fact, source, target, valid_at, invalid_at, score, direction_matched, signature_mismatch, episodes, source_files, episodes_truncated. Unknown names are rejected. Embeddings are never returned. Omitted: the full shape.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "group_ids": {
       "description": "Groups to walk in (names are resolved in each). Omitted: the default group `liminis`.",
       "items": {
@@ -57,6 +65,16 @@
           "phrase"
         ],
         "type": "object"
+      },
+      "type": "array"
+    },
+    "include": {
+      "description": "Accepted for uniformity with the other edge reads (issue #1033) and otherwise ignored: walk edges never carry endpoint mentions, so the reply does not change. Use `include_provenance` for sources.",
+      "items": {
+        "enum": [
+          "endpoint_mentions"
+        ],
+        "type": "string"
       },
       "type": "array"
     },

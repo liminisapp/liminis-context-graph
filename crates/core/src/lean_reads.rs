@@ -63,6 +63,48 @@ pub const EDGE_FIELDS: &[&str] = &[
     "corroboration",
 ];
 
+/// Serialized keys of a `knowledge_find_entities` hit: the entity keys plus `source_files`,
+/// `episodes_truncated` (both `include_episodes` only) and the search annotations.
+pub const FIND_ENTITY_FIELDS: &[&str] = &[
+    "uuid",
+    "name",
+    "group_id",
+    "labels",
+    "kind",
+    "created_at",
+    "ingested_at",
+    "summary",
+    "attributes",
+    "episode_uuids",
+    "source_descriptions",
+    "aliases",
+    "mention_count",
+    "mentions_truncated",
+    "source_files",
+    "episodes_truncated",
+    "search",
+    "support",
+    "corroboration",
+];
+
+/// Serialized keys of a `knowledge_walk` edge (`WalkEdgeOut`), including the `include_provenance`
+/// keys. Walk edges carry no endpoint mentions.
+pub const WALK_EDGE_FIELDS: &[&str] = &[
+    "uuid",
+    "relation_type",
+    "fact",
+    "source",
+    "target",
+    "valid_at",
+    "invalid_at",
+    "score",
+    "direction_matched",
+    "signature_mismatch",
+    "episodes",
+    "source_files",
+    "episodes_truncated",
+];
+
 /// Parses `include`: absent / null ⇒ `false`; an array whose only allowed value is
 /// `"endpoint_mentions"` ⇒ `true` when present. Anything else is an invalid-params error.
 pub fn parse_include(v: &Value) -> Result<bool, Error> {

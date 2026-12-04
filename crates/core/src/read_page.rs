@@ -186,6 +186,15 @@ pub fn episodes_uuids_shape_hash(base: &str, uuids: &[String]) -> String {
     hex_encode(&Sha256::digest(canonical.as_bytes()))
 }
 
+/// Shape of a `knowledge_get_episodes` query narrowed to the mentions of one entity (issue
+/// #1033): the base shape folded with `entity_uuid`, so a cursor minted without the filter, or
+/// under another entity, is rejected. Used only when `entity_uuid` is present, so every existing
+/// cursor shape is untouched.
+pub fn episodes_entity_shape_hash(base: &str, entity_uuid: &str) -> String {
+    let canonical = json!([base, "entity_uuid", entity_uuid]).to_string();
+    hex_encode(&Sha256::digest(canonical.as_bytes()))
+}
+
 /// Shape of a `knowledge_lint` query (issue #755). Covers everything that changes which findings
 /// exist or in what order: the groups, the selected categories, the near-duplicate threshold, the
 /// minimum-mentions bound and the normalised single-valued relation set. The page `limit` is

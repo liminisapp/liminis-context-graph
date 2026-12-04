@@ -256,7 +256,7 @@ during a rebuild and under any `--writable-groups` policy.
               "document_max_bytes_env", "document_resume_partial", "edge_provenance_descriptions",
               "embedding_profiles",
               "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
-              "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lint",
+              "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lean_reads", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "ordered_ingest", "origin", "passage_expansion", "passage_legs", "passage_query_variants",
               "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
@@ -305,6 +305,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `group_statement_collapse` | #957 ([ADR-0957](adr/0957-group-statement-collapse.md)) | Under an ontology, a pairwise clique of edges between the members of a group (one relation, one fact text, every pair of three or more entities; detection does not look at entity types) extracted from a group statement is dropped when every participant has an edge to the topic or meeting, and stored flagged `group_statement` otherwise. `knowledge_process_chunk` reports `edges_group_collapsed` and `edges_group_flagged`. |
 | `hybrid_passage_search` | #789 ([ADR-0789](adr/0789-hybrid-passage-search-rrf-top-rank-bonus.md)) | Passage search offers the hybrid BM25 + vector mode. |
 | `implicit_default_group_warning` | #856 | A write that omits `group_id` gets a `warnings` entry; pass an explicit `group_id` to avoid it. |
+| `lean_reads` | #1033 ([ADR-1033](adr/1033-lean-edge-and-entity-reads.md)) | Edge reads omit `episode_uuids` / `source_descriptions` unless `include: ["endpoint_mentions"]`; entity reads cap their mention lists (default 20, `mentions_limit` up to 500) and carry `mention_count` / `mentions_truncated`; `fields` projects edge and entity reads; `knowledge_get_episodes` gains `entity_uuid`. |
 | `lint` | #755 ([ADR-0755](adr/0755-knowledge-lint-deterministic-health.md)) | `knowledge_lint` deterministic graph-health checks. |
 | `literal_object_edges` | #823 ([ADR-0823](adr/0823-literal-object-edges-as-self-loops.md)) | Under an ontology, a literal-valued fact can be stored as a self-loop on its entity marked `literal_object`, and an edge whose value fact names only one endpoint is marked `suspected_misattachment`. `knowledge_walk` returns such self-loops on the last hop of a value walk. |
 | `literal_object_repoint` | #950 ([ADR-0950](adr/0950-literal-object-repoint-and-flag.md)) | A literal-object self-loop whose fact names exactly one other entity of the episode is re-pointed at it (`repointed_from_literal`); one naming several is kept and flagged `suspected_misattachment`. Relation types gain `literal_object` and `literal_target`. `knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached`; `knowledge_get_ontology` relation entries carry `literal_object` and `literal_target`. |

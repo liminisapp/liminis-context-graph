@@ -29,7 +29,7 @@
           "type": "string"
         },
         "episode_uuids": {
-          "description": "UUIDs of the episodes that mention the entity. Populated only by reads that enrich it\n(`knowledge_get_entity_neighbors`, `knowledge_list_entities`); empty for\n`knowledge_get_nodes_by_group` and `knowledge_resolve_entity`.",
+          "description": "UUIDs of the episodes that mention the entity, newest first: at most `mentions_limit`\n(default 20, maximum 500); see `mention_count` for the total. Populated only by reads that\nenrich it (`knowledge_get_entity_neighbors`, `knowledge_list_entities`,\n`knowledge_get_entities_by_source`); empty for `knowledge_get_nodes_by_group` and\n`knowledge_resolve_entity`. With `fields` (or `node_fields`), only the named keys are\npresent.",
           "items": {
             "type": "string"
           },
@@ -53,6 +53,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "mention_count": {
+          "description": "Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.\nAbsent on reads that never populate mentions.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_truncated": {
+          "description": "Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.",
+          "type": "boolean"
         },
         "name": {
           "description": "Entity name as stored (case preserved).",

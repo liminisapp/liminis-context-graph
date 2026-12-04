@@ -7,6 +7,14 @@
       "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
       "type": "boolean"
     },
+    "fields": {
+      "description": "Optional projection (issue #667): return only these keys per item. Allowed: uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions, aliases, mention_count, mentions_truncated. Unknown names are rejected. Embeddings are never returned. Omitted: the full shape.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "group_ids": {
       "description": "Optional group IDs to scope the operation to. Omitting this searches or lists across every group present in the graph — not a default group.",
       "items": {

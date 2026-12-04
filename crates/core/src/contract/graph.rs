@@ -33,9 +33,12 @@ pub struct GraphEntity {
     pub summary: String,
     /// JSON object serialized as a string.
     pub attributes: String,
-    /// UUIDs of the episodes that mention the entity. Populated only by reads that enrich it
-    /// (`knowledge_get_entity_neighbors`, `knowledge_list_entities`); empty for
-    /// `knowledge_get_nodes_by_group` and `knowledge_resolve_entity`.
+    /// UUIDs of the episodes that mention the entity, newest first: at most `mentions_limit`
+    /// (default 20, maximum 500); see `mention_count` for the total. Populated only by reads that
+    /// enrich it (`knowledge_get_entity_neighbors`, `knowledge_list_entities`,
+    /// `knowledge_get_entities_by_source`); empty for `knowledge_get_nodes_by_group` and
+    /// `knowledge_resolve_entity`. With `fields` (or `node_fields`), only the named keys are
+    /// present.
     pub episode_uuids: Vec<String>,
     /// `source_description` of each mentioning episode, index-aligned with `episode_uuids` when
     /// both are populated; empty otherwise.
@@ -45,6 +48,13 @@ pub struct GraphEntity {
     /// `knowledge_assert_entity`. A short-name merge records none.
     /// Empty when none, including for every entity written before aliases existed.
     pub aliases: Vec<String>,
+    /// Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.
+    /// Absent on reads that never populate mentions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mention_count: Option<u64>,
+    /// Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions_truncated: Option<bool>,
 }
 
 /// One entity of a `knowledge_list_entities` page. With the `fields` parameter only the
@@ -89,6 +99,13 @@ pub struct ListedEntity {
     /// Alternative names the entity answers to (issue #959); empty when none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aliases: Option<Vec<String>>,
+    /// Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.
+    /// Absent on reads that never populate mentions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mention_count: Option<u64>,
+    /// Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions_truncated: Option<bool>,
 }
 
 /// Stored supersession state of a fact (present only when it has been superseded).
@@ -174,12 +191,15 @@ pub struct GraphEdge {
     pub relation_type: Nullable<String>,
     /// Episodes mentioning either endpoint entity (deduplicated): endpoint mentions, NOT
     /// provenance. Use `episodes` (with `episode_source_descriptions`) or
-    /// `belief.producing_episode_uuids` for provenance. Populated
-    /// only by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`; empty
-    /// otherwise.
-    pub episode_uuids: Vec<String>,
-    /// `source_description` of each episode in `episode_uuids`; empty when that is.
-    pub source_descriptions: Vec<SourceDescription>,
+    /// `belief.producing_episode_uuids` for provenance. **Opt-in** (issue #1033): present only
+    /// with `include: ["endpoint_mentions"]`, and then populated only by
+    /// `knowledge_list_relationships` and `knowledge_get_entity_neighbors` (empty otherwise).
+    /// Uncapped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_uuids: Option<Vec<String>>,
+    /// `source_description` of each episode in `episode_uuids`; present only with the include.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_descriptions: Option<Vec<SourceDescription>>,
     /// The producing episode(s): provenance. Omitted when empty, and not read by every method;
     /// `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return it, with
     /// `episode_source_descriptions` index-aligned beside it. Unlike `episode_uuids`, these are

@@ -116,9 +116,11 @@ pub const METHODS: &[MethodSpec] = &[
     MethodSpec {
         name: "knowledge_find_entities",
         params: &[
+            "fields",
             "group_ids",
             "include_episodes",
             "kind",
+            "mentions_limit",
             "min_similarity",
             "num_results",
             "origins",
@@ -128,7 +130,7 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "knowledge_resolve_entity",
-        params: &["group_id", "kind", "name"],
+        params: &["fields", "group_id", "kind", "name"],
         streams: false,
     },
     MethodSpec {
@@ -136,7 +138,9 @@ pub const METHODS: &[MethodSpec] = &[
         params: &[
             "as_of",
             "believed_only",
+            "fields",
             "group_ids",
+            "include",
             "min_similarity",
             "num_results",
             "origins",
@@ -148,6 +152,7 @@ pub const METHODS: &[MethodSpec] = &[
         name: "knowledge_get_episodes",
         params: &[
             "cursor",
+            "entity_uuid",
             "fields",
             "group_id",
             "group_ids",
@@ -178,17 +183,17 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "knowledge_get_nodes_by_group",
-        params: &["group_ids"],
+        params: &["fields", "group_ids"],
         streams: false,
     },
     MethodSpec {
         name: "knowledge_get_edges_by_group",
-        params: &["as_of", "believed_only", "group_ids"],
+        params: &["as_of", "believed_only", "fields", "group_ids", "include"],
         streams: false,
     },
     MethodSpec {
         name: "knowledge_get_edges_by_uuids",
-        params: &["as_of", "believed_only", "uuids"],
+        params: &["as_of", "believed_only", "fields", "include", "uuids"],
         streams: false,
     },
     MethodSpec {
@@ -345,6 +350,7 @@ pub const METHODS: &[MethodSpec] = &[
             "fields",
             "group_ids",
             "kind",
+            "mentions_limit",
             "name_prefix",
             "num_results",
         ],
@@ -352,7 +358,14 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "knowledge_list_relationships",
-        params: &["as_of", "believed_only", "group_ids", "num_results"],
+        params: &[
+            "as_of",
+            "believed_only",
+            "fields",
+            "group_ids",
+            "include",
+            "num_results",
+        ],
         streams: false,
     },
     MethodSpec {
@@ -361,7 +374,11 @@ pub const METHODS: &[MethodSpec] = &[
             "as_of",
             "believed_only",
             "entity_uuid",
+            "fields",
             "group_ids",
+            "include",
+            "mentions_limit",
+            "node_fields",
             "num_results",
         ],
         streams: false,
@@ -376,8 +393,10 @@ pub const METHODS: &[MethodSpec] = &[
         params: &[
             "answer_type",
             "direction_mode",
+            "fields",
             "group_ids",
             "hops",
+            "include",
             "include_provenance",
             "mode",
             "query",
@@ -387,7 +406,13 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "knowledge_get_entities_by_source",
-        params: &["group_ids", "num_results", "source"],
+        params: &[
+            "fields",
+            "group_ids",
+            "mentions_limit",
+            "num_results",
+            "source",
+        ],
         streams: false,
     },
     MethodSpec {

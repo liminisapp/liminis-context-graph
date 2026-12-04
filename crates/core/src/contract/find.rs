@@ -42,7 +42,8 @@ pub struct EntityNode {
     /// JSON object serialized as a string.
     pub attributes: String,
     /// Mentioning episodes. With `include_episodes` (#857) these are the live episodes, newest
-    /// first, capped; `episode_uuids` and `source_descriptions` are then index-aligned.
+    /// first, capped (50, or `mentions_limit`); `episode_uuids` and `source_descriptions` are
+    /// then index-aligned. `[]` without it.
     pub episode_uuids: Vec<String>,
     /// One per entry of `episode_uuids`. `<source_file>:<chunk_id>` for chunk writes, free-form for
     /// `knowledge_add_episode`.
@@ -55,6 +56,14 @@ pub struct EntityNode {
     /// Present (`true`) only when `include_episodes` was capped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episodes_truncated: Option<bool>,
+    /// Present only with `include_episodes` (issue #1033): the total number of live mentioning
+    /// episodes (the same set as `episode_uuids`), however many it lists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mention_count: Option<u64>,
+    /// Present (`true`) only when `include_episodes` was capped; the same flag as
+    /// `episodes_truncated`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions_truncated: Option<bool>,
     pub search: EntitySearchEvidence,
     pub support: Support,
     pub corroboration: u64,
@@ -133,9 +142,14 @@ pub struct RelationshipEdge {
     pub invalid_at: Nullable<ZonelessTimestamp>,
     pub attributes: String,
     pub relation_type: Nullable<String>,
-    pub episode_uuids: Vec<String>,
+    /// Endpoint mentions: opt-in (issue #1033), present only with
+    /// `include: ["endpoint_mentions"]`, and always `[]` on this read (ADR-0012).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_uuids: Option<Vec<String>>,
     /// `<source_file>:<chunk_id>` for chunk writes, free-form for `knowledge_add_episode`.
-    pub source_descriptions: Vec<SourceDescription>,
+    /// Present only with the include.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_descriptions: Option<Vec<SourceDescription>>,
     /// Producing episode(s); omitted when empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episodes: Option<Vec<String>>,
