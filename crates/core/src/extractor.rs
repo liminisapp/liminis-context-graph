@@ -1465,6 +1465,7 @@ enum ChatFailure {
 
 impl ChatFailure {
     /// A retryable pre-response failure.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the UDS transport constructs it
     fn transport(err: Error) -> Self {
         ChatFailure::Transport {
             err,
@@ -1474,6 +1475,7 @@ impl ChatFailure {
     }
 
     /// A pre-response failure no retry can fix.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the UDS transport constructs it
     fn fatal_transport(err: Error) -> Self {
         ChatFailure::Transport {
             err,
@@ -1842,6 +1844,8 @@ impl OaiExtractor {
     /// Sets a client-side request timeout on the HTTP transport (default: none, as before). A
     /// timeout is never retried (ADR-0040). Used by tests; a UDS extractor has no client timeout
     /// and ignores this.
+    // On non-unix targets `Http` is the only variant, so the pattern is irrefutable.
+    #[cfg_attr(not(unix), allow(irrefutable_let_patterns))]
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         if let ExtractTransport::Http { client, .. } = &mut self.transport {
             *client = Client::builder()
