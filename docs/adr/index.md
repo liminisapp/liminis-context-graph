@@ -217,6 +217,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [1006](1006-ordered-extraction-pipeline.md) | Parallel Extraction With In-Order Commit — Within a Document and Across a Batch | 2026-12-02 |
 | [1012](1012-concurrent-consolidation-of-distinct-entities.md) | Concurrent Summary Consolidation of Distinct Entities Within a Unit | 2026-12-03 |
 | [1015](1015-shared-transient-retry-for-extractor-backends.md) | One Transient-Failure Retry Policy for Every Extractor Backend | 2026-12-03 |
+| [1033](1033-lean-edge-and-entity-reads.md) | Lean Edge and Entity Reads: Opt-In Endpoint Mentions, Capped Entity Mentions, `fields` | 2026-12-04 |
 
 ## Historical numbering
 

@@ -891,8 +891,10 @@ object — and it acts before fusion and per path rather than as a post-filter o
 |---|---|---|---|
 | `knowledge_find_entities` (default) | **Always `[]`** — not computed | absent | n/a |
 | `knowledge_find_entities` with `include_episodes: true` | Filled | Filled | **Excluded** (live only; pending document revisions excluded too) |
-| `knowledge_get_entity_neighbors` | Filled | absent | **Included** |
-| `knowledge_get_entities_by_source` | Filled | absent | Included |
+| `knowledge_get_entity_neighbors` (nodes) | Filled, **capped** (below) | absent | **Included** |
+| `knowledge_get_entities_by_source` | Filled, **capped** | absent | Included |
+| `knowledge_list_entities` | Filled, **capped** | absent | Included |
+| `knowledge_get_nodes_by_group`, `knowledge_resolve_entity` | **Always `[]`**, no `mention_count` | absent | n/a |
 
 `knowledge_find_entities` takes an opt-in boolean **`include_episodes`** (default `false`; any
 non-boolean is a validation error). Without it the response is byte-for-byte what it was before:
@@ -935,6 +937,61 @@ agree. `get_entity_neighbors` and `get_entities_by_source` do not filter superse
 To turn the UUIDs into episodes, call `knowledge_get_episodes` with `uuids` (see the paging
 table below) — two calls from a free-text query to every mentioning episode.
 See [ADR-0857](adr/0857-find-entities-episode-provenance.md).
+
+### Lean reads: capped entity mentions, opt-in endpoint mentions, `fields` (issue #1033, feature `lean_reads`)
+
+On a hub entity the mention lists run to thousands of entries, and every edge used to repeat both
+endpoints' lists, so one `knowledge_get_entity_neighbors` reply could reach tens of megabytes
+([ADR-1033](adr/1033-lean-edge-and-entity-reads.md)). Three changes keep replies proportional to
+the number of edges and nodes.
+
+**Entity mention lists are capped, with a count.** Every read that fills an entity's mentions
+(`knowledge_get_entity_neighbors` nodes, `knowledge_list_entities`,
+`knowledge_get_entities_by_source`, and `knowledge_find_entities` with `include_episodes`) returns
+at most **`mentions_limit`** mentions, **newest first** (`created_at` descending, `uuid`
+descending), with `episode_uuids` and `source_descriptions` index-aligned:
+
+| Param | Meaning |
+|---|---|
+| `mentions_limit` | Non-negative integer, default **20**, maximum **500**. A larger value is **clamped** to 500, not rejected; a negative or non-integer value is an invalid-params error. `0` lists no mentions but still returns the count. |
+
+| Key | Meaning |
+|---|---|
+| `mention_count` | The total number of mentioning episodes (distinct; superseded ones included, except on `find_entities`, where it is the live total). |
+| `mentions_truncated` | `true` only when the list was cut; **absent** otherwise. `find_entities` also keeps `episodes_truncated` with the same meaning. |
+
+`find_entities`: `mentions_limit` replaces its fixed cap of 50 when `include_episodes` is set;
+without `include_episodes` the lists are `[]` and there is no `mention_count`. To read **every**
+mention of an entity, page `knowledge_get_episodes` with **`entity_uuid`** (below).
+
+**Endpoint mentions are opt-in on edge reads.** `knowledge_get_entity_neighbors`,
+`knowledge_find_relationships`, `knowledge_list_relationships`, `knowledge_get_edges_by_uuids` and
+`knowledge_get_edges_by_group` omit each edge's `episode_uuids` and `source_descriptions` unless
+the request carries **`include: ["endpoint_mentions"]`** (the only defined value; anything else is
+an invalid-params error). With it they are returned exactly as before, **uncapped**: a hub still
+produces a large reply, and bounding it is the follow-up #1023. On `find_relationships`,
+`get_edges_by_group` and `get_edges_by_uuids` they were always `[]` (ADR-0012, #410), so the
+include returns `[]` there; use `list_relationships` or `get_entity_neighbors` for populated
+lists. The edge's own provenance (`episodes`, `episode_source_descriptions`, `belief`, `warrant`,
+`valid_at_source`) is always returned. `knowledge_walk` edges never carried endpoint mentions: it
+accepts `include` and ignores it.
+
+**`fields` projects edge and entity reads.** Only the named keys are returned, per item
+([ADR-0667](adr/0667-read-path-paging-cursor-and-status-label.md)); unknown keys are an
+invalid-params error. It is accepted on the five edge reads, `knowledge_walk` (each hop's edges;
+`facts_text` is unaffected), `knowledge_list_entities`, `knowledge_get_entities_by_source`,
+`knowledge_get_nodes_by_group`, `knowledge_resolve_entity` (the `node`) and
+`knowledge_find_entities`. `knowledge_get_entity_neighbors` takes `fields` for **edges** and
+**`node_fields`** for nodes. `fields` alone never adds `next_cursor` on a read without `cursor`.
+**`fields` composes with `include` by erroring:** naming `episode_uuids` or `source_descriptions`
+on an edge without the include is an invalid-params error that names the include; it is never
+silently dropped and never silently enables the include. `mentions_truncated` is absent when
+false, so projecting it on an untruncated entity yields nothing. With `fields`, a reply no longer
+has the keys the result schema lists as always present.
+
+**Upgrading.** For the old shapes pass `include: ["endpoint_mentions"]` (edges) and
+`mentions_limit: 500` (entities, up to the maximum). Detect the feature with `lean_reads` in
+`knowledge_capabilities`. Entity mention lists are now newest first on every read that fills them.
 
 ### Hybrid passage search (`knowledge_search_passages`, issue #789)
 
@@ -1260,8 +1317,10 @@ every edge that has a producing episode:
 - Only the episodes in `episodes` are looked up, never the endpoints' episodes.
 - An edge with no producing episode (a direct assertion, or a legacy row) carries neither key.
   `episode_source_descriptions` is never an empty array.
-- `episode_uuids` and `source_descriptions` are unchanged. The feature string
-  `edge_provenance_descriptions` lets a client detect the fields.
+- `episode_uuids` and `source_descriptions` are **opt-in since #1033**: omitted unless
+  `include: ["endpoint_mentions"]` (see [Lean reads](#lean-reads-capped-entity-mentions-opt-in-endpoint-mentions-fields-issue-1033-feature-lean_reads)),
+  and then unchanged. The feature string `edge_provenance_descriptions` lets a client detect the
+  provenance fields.
 
 ### Belief time: corrections supersede, they do not delete (issue #705)
 
@@ -2153,6 +2212,7 @@ additive parameters; with none of them the response is exactly `{<collection>, c
 | `fields` (array) | both | Return only these keys per item. Episodes: `uuid, name, group_id, created_at, ingested_at, source, source_description, content, valid_at, entity_edges, attributes, superseded_at, superseded_by, superseded_by_kind, supersession_reason, doc_id, origin, revision_id, revision_committed_at, byte_start, byte_end, heading_path, chunk_hash, source_file, chunk_id` (the document-mode keys from `revision_id` to `chunk_hash` are present only on document-mode episodes). Entities: `uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions, aliases`. Unknown or empty `fields` is an error; embeddings are never returned. |
 | `name_prefix` | both | Names starting with this prefix, matched literally. Case-insensitive for entities (via Cypher `lower()`, so non-ASCII folds only as far as lbug does); case-sensitive for episodes. |
 | `uuids` (array of strings) | episodes | Return exactly these episodes (issue #857), still within the `group_ids` scope: a uuid in another group, or an unknown one, is simply absent — never an error. An empty array returns no episodes (not all). Duplicates return each episode once. Superseded episodes are returned like any other. Combines with `name_prefix`; `last_n` defaults to the number of uuids (so 50+ uuids are not truncated) and an explicit `last_n` still caps the result. `uuids` alone does not enable paging; a `cursor` is bound to the `uuids` set it was minted under. A non-array or non-string item is a validation error. |
+| `entity_uuid` (string) | episodes | Return only the episodes that **mention this entity** (issue #1033), newest first, superseded ones included: exactly the set behind the entity's `mention_count`. Composes with `cursor`, `fields`, `group_ids`, `name_prefix` and `uuids` (AND). An unknown entity returns an empty page, not an error. The cursor is bound to the entity. To page every mention of a hub, send `cursor: ""`, a `fields` such as `["uuid", "source_description"]` and follow `next_cursor`. |
 
 `next_cursor` appears only when the request contained `cursor`, `fields` or `name_prefix`; it is
 `null` on the last page. Order is deterministic (episodes newest first with a `uuid` tiebreaker;
