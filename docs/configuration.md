@@ -483,12 +483,13 @@ than what it is called ("the initiative covering shift rostering"). Both are **o
 switched on per call, and are independent of each other. A client that sets neither sees no change in
 results, ordering, response shape or latency.
 
-> **Status: rerank measured, expansion not.** The maintainer measured rerank on corpus v2 (and the v1
+> **Status: rerank measured; expansion measured once and not adopted.** The maintainer measured rerank on corpus v2 (and the v1
 > holdout) with the default model: with a belief-aware first stage it scores 0.759 nDCG@10 against 0.653
 > for `lcg-passages-belief` (+0.106 [+0.073, +0.142]), but at about 1.9 s p50, far over the 150 ms budget (see
 > [ADR-0796](adr/0796-passage-rerank-and-query-expansion.md#belief-aware-first-stage-maintainer-head-2471ad5d)).
-> Both stages stay off by default. Query expansion's per-category verdict is not yet recorded, so treat
-> it as experimental.
+> Both stages stay off by default. Query expansion has one recorded run, on PR #800's head
+> (experiment E6 in [Retrieval experiments](retrieval-experiments.md)): `lcg-passages-expand` scored
+> 0.545 nDCG@10 against 0.574 for `lcg-passages`, so treat it as experimental.
 
 | Stage | Turn on | What it does | Cost | Use it for |
 |-------|---------|--------------|------|------------|
