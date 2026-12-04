@@ -149,7 +149,9 @@ pub fn backoff_for(
     let half = ceiling / 2;
     let jittered = half + (ceiling - half).mul_f64(unit);
     let wait = match retry_after {
-        Some(ra) => ra.max(jittered) + (ceiling / 4).mul_f64(unit),
+        // `ra` comes from a remote header and may be arbitrarily large: clamp it to the budget
+        // before adding, so the addition cannot overflow `Duration` (which panics).
+        Some(ra) => ra.min(remaining).max(jittered) + (ceiling / 4).mul_f64(unit),
         None => jittered,
     };
     wait.min(remaining)
@@ -423,6 +425,26 @@ mod tests {
         assert_eq!(
             backoff_for(0, ra, Duration::from_secs(30), 0.5),
             Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn huge_retry_after_does_not_overflow() {
+        let remaining = Duration::from_secs(30);
+        for secs in [u64::MAX, u64::MAX - 1, u64::MAX / 2] {
+            let ra = Some(Duration::from_secs(secs));
+            for unit in [0.0, 0.5, 1.0] {
+                for retries_done in [0, 3, 25] {
+                    assert_eq!(backoff_for(retries_done, ra, remaining, unit), remaining);
+                }
+            }
+        }
+        // The same value arrives through the header parser.
+        let parsed = parse_retry_after("18446744073709551615", Utc::now());
+        assert_eq!(
+            backoff_for(0, parsed, remaining, 1.0),
+            remaining,
+            "u64::MAX seconds must clamp to the budget, not panic"
         );
     }
 
