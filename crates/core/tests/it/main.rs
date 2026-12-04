@@ -77,6 +77,7 @@ mod knowledge_lint;
 mod knowledge_walk;
 mod lbug_tuning_open;
 mod ldb_spike_ipc;
+mod lean_reads;
 mod literal_object_edges;
 mod llm_dedup;
 mod lookup_key_index;

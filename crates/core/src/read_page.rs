@@ -60,6 +60,10 @@ pub const ENTITY_FIELDS: &[&str] = &[
     "source_descriptions",
     // Alternative names (issue #959, ADR-0959); `[]` when none.
     "aliases",
+    // Mention total and the cut flag (issue #1033): `mentions_truncated` is present only when
+    // the list was cut, so projecting it on an untruncated entity yields nothing.
+    "mention_count",
+    "mentions_truncated",
 ];
 
 pub const EPISODES_TAG: &str = "episodes";
