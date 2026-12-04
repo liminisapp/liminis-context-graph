@@ -150,6 +150,7 @@ pub(crate) enum Backend {
 }
 
 pub(crate) fn backends() -> Vec<Backend> {
+    #[cfg_attr(not(unix), allow(unused_mut))] // only the unix-only UDS backend is pushed
     let mut v = vec![Backend::Anthropic, Backend::OaiHttp];
     #[cfg(unix)]
     v.push(Backend::OaiUds);
@@ -325,6 +326,7 @@ pub(crate) async fn fixture(
 ) -> Fixture {
     let sink = Arc::new(CaptureSink::new());
     let dyn_sink: Arc<dyn TelemetrySink> = sink.clone();
+    #[cfg_attr(not(unix), allow(unused_mut))] // assigned only by the unix-only UDS arm
     let mut dir = None;
     let ex: Box<dyn Extractor> = match backend {
         Backend::Anthropic => {
