@@ -57,6 +57,7 @@ mod escape_chars;
 mod exact_match_before_salvage;
 mod extract_false;
 mod extraction_quality;
+mod extractor_retry;
 mod extractor_transport;
 mod fts_lbug020_migration;
 mod group_purge;
