@@ -166,8 +166,9 @@ rather than real ones; `"none"` means no extractor is configured. See
 
 `knowledge_status` also carries an additive top-level integer `consolidation_concurrency` (#1012,
 [ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)), in every response shape:
-the effective `LCG_CONSOLIDATION_CONCURRENCY` (1–32, default 4), the most summary consolidations
-for different entities one unit's resolution step runs at once. The graph does not depend on it.
+the effective `LCG_CONSOLIDATION_CONCURRENCY` (see [Configuration](configuration.md#environment-variables)),
+the most summary consolidations for different entities one unit's resolution step runs at once.
+The graph does not depend on it.
 
 `knowledge_status`'s WAL fields — including `wal.hydration_status` (issue #456), which
 distinguishes a genuinely empty group from one whose WAL holds unapplied content — are documented
@@ -206,9 +207,11 @@ query and is unchanged. With it, the response gains:
 - A workspace rebuilt from `knowledge_dump_wal` has no native `MENTIONS` (ADR-0828 finding F1), so
   `only_superseded_entities` reads `0` there.
 
-Every long-running method above (the six WAL/recovery/reclassification operations most likely
-to run for a while) accepts a `_progress_token` and streams `{"type":"progress",...}` frames
-before the terminal result — see [Progress notifications](#progress-notifications) below.
+The ten long-running methods above (the three ingestion methods `knowledge_process_chunk`,
+`knowledge_process_document` and `knowledge_process_batch`, plus the seven WAL-rebuild,
+reclassification and re-embedding operations listed under [Response contract](#response-contract-json-schemas-issues-852-and-937))
+accept a `_progress_token` and stream `{"type":"progress",...}` frames before the terminal
+result — see [Progress notifications](#progress-notifications) below.
 
 ### Readiness
 
@@ -242,11 +245,12 @@ only reads gates on `result.ready_for_reads == true` instead, which stays `true`
 
 `knowledge_capabilities` (read scope; IPC and MCP; [ADR-0854](adr/0854-knowledge-capabilities-protocol-version-and-feature-registry.md), #854)
 lets a client ask the running service what it is and what it supports. It takes no parameters
-(unknown ones are ignored), reads no database and takes no lock, so it answers in degraded mode,
+(an unknown one adds a `warnings` entry, as on every method; see
+[Unknown params](#unknown-params-warnings-and-_strict)), reads no database and takes no lock, so it answers in degraded mode,
 during a rebuild and under any `--writable-groups` policy.
 
 ```json
-{"server_version": "0.20.0", "protocol_version": 1,
+{"server_version": "0.24.2", "protocol_version": 1,
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
               "document_max_bytes_env", "document_resume_partial", "edge_provenance_descriptions",
@@ -295,7 +299,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
 | `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; `knowledge_merge_entities` and `same_as` corrections record the merged-away name (a short-name merge records no alias); the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
-| `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance and filter by `uuids`. |
+| `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance, and `knowledge_get_episodes` can filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |
 | `group_statement_collapse` | #957 ([ADR-0957](adr/0957-group-statement-collapse.md)) | Under an ontology, a pairwise clique of edges between the members of a group (one relation, one fact text, every pair of three or more entities; detection does not look at entity types) extracted from a group statement is dropped when every participant has an edge to the topic or meeting, and stored flagged `group_statement` otherwise. `knowledge_process_chunk` reports `edges_group_collapsed` and `edges_group_flagged`. |
@@ -414,13 +418,14 @@ Notes:
 
 Two size limits protect the service from a request it should not have to buffer or process
 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md), #293). Both are operator settings,
-validated once at startup (see [Configuration](configuration.md)); a client cannot change them.
-Detect them with the `request_size_limits` capability feature.
+validated once at startup; a client cannot change them. Their defaults, maxima and value grammar
+are in [Configuration](configuration.md#environment-variables). Detect them with the
+`request_size_limits` capability feature.
 
-| Limit | Setting | Default | At most | Applies to |
-|-------|---------|---------|---------|------------|
-| Request line | `LCG_REQUEST_MAX_BYTES` | 16 MiB | 2 GiB | every method on the socket / named pipe, including `--connect` attached clients (not `--mcp-stdio`) |
-| `chunk_text` | `LCG_CHUNK_TEXT_MAX_BYTES` | 512 KiB | 256 MiB | `knowledge_process_chunk` |
+| Limit | Setting | Applies to |
+|-------|---------|------------|
+| Request line | `LCG_REQUEST_MAX_BYTES` (default 16 MiB) | every method on the socket / named pipe, including `--connect` attached clients (not `--mcp-stdio`) |
+| `chunk_text` | `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) | `knowledge_process_chunk` |
 
 **Request line.** The limit is on the bytes of one request line before its `\n`; the terminator does
 not count, a trailing `\r` does. A line of exactly the limit is accepted and one byte more is
@@ -445,8 +450,8 @@ times the limit without a newline, the connection is closed instead. When a requ
 running on the connection (`knowledge_process_chunk` or `knowledge_process_document`) and a client
 pipelines an oversized line behind it, the refusal is written after that request's response, so
 responses stay in order. The default carries a maximal `knowledge_process_document` (2 MiB of body,
-about 12 MiB after worst-case JSON escaping). Startup refuses a configuration where
-`LCG_REQUEST_MAX_BYTES < 6 x LCG_DOCUMENT_MAX_BYTES + 64 KiB`.
+about 12 MiB after worst-case JSON escaping); startup refuses a request-line limit too small to carry
+the configured document cap (see [Configuration](configuration.md#environment-variables)).
 
 **`chunk_text`.** A `chunk_text` over the cap is refused before any extraction or write with a
 `-32000` error whose message starts `chunk_text_too_large:` and names the size, the cap, the
@@ -488,7 +493,7 @@ two manifests that name the lcg version they belong to:
   tagged with its `kind`.
 
 ```json
-{ "lcg_version": "0.22.0", "tag": "v0.22.0", "draft": "draft-07",
+{ "lcg_version": "0.24.2", "tag": "v0.24.2", "draft": "draft-07",
   "schemas": [ { "method": "knowledge_lint", "kind": "result", "file": "knowledge_lint.schema.json", "sha256": "..." },
                { "method": "knowledge_lint", "kind": "params", "file": "knowledge_lint.params.schema.json", "sha256": "..." } ] }
 ```
@@ -500,7 +505,7 @@ one entry per method.
 **Fetch them at the version you pin**, exactly as you fetch the binary:
 
 ```sh
-V=v0.22.0   # the lcg version you run
+V=v0.24.2   # the lcg version you run
 BASE=https://github.com/liminisapp/liminis-context-graph/releases/download/$V
 curl -fsSLO $BASE/contract-manifest-v2.json
 for f in $(jq -r '.schemas[].file' contract-manifest-v2.json); do curl -fsSLO "$BASE/$f"; done
@@ -531,7 +536,7 @@ What the schemas say, and do not say:
   objects or the MCP envelope (the MCP tools return the same result inside their own wrapper).
 - Params schemas are **open** too: a key that is not listed still validates, because the run-time
   contract for a stray key is a `warnings` entry (or a rejection under `_strict`), described
-  [below](#unknown-params-warnings-and-strict-mode), not a schema failure. Use the params schema to
+  [below](#unknown-params-warnings-and-_strict), not a schema failure. Use the params schema to
   check the names and shapes *you* send; a key it does not list is a key lcg does not read.
 - Every result schema carries an optional `warnings` array of strings (see below).
 - A field that is always present is `required`. A field that is sometimes omitted is optional
@@ -627,6 +632,9 @@ that file is the canonical source for per-tool descriptions; they are not duplic
 
 ### Flags
 
+This table lists the MCP-specific flags; [Configuration: CLI flags](configuration.md#cli-flags) is
+the complete list of service flags.
+
 | Flag | Description |
 |------|-------------|
 | `--mcp-stdio` | Starts the MCP server over stdin/stdout instead of binding the Unix socket. |
@@ -657,14 +665,16 @@ that file is the canonical source for per-tool descriptions; they are not duplic
     startup and exiting immediately (before `initialize`) if the socket is unreachable — useful
     if you rely on that fail-fast behavior as an external health check (e.g. a supervisor that
     restarts the front until the daemon is ready).
-  - **Idle timeout.** `LCG_ATTACHED_CALL_TIMEOUT_MS` (default 30s) is a **per-read-line** idle
+  - **Idle timeout.** `LCG_ATTACHED_CALL_TIMEOUT_MS` (default in
+    [Configuration](configuration.md#environment-variables)) is a **per-read-line** idle
     timeout, not a whole-call timeout: it resets on every line read off the socket, including
     `{"type":"progress"}` lines. A call that keeps emitting progress is never bounded by it, no
     matter how long the call runs in total — only genuine silence (no output at all for the full
     timeout window) trips it. If the remote stops responding mid-call (e.g. it crashes), the
     attached client fails that call with a clean timeout error rather than blocking forever.
-    Keep it comfortably **above 10 s**: for `knowledge_process_chunk` and
-    `knowledge_process_document` the attached client asks the remote for progress frames, and the
+    Keep it comfortably **above 10 s**: for `knowledge_process_chunk`,
+    `knowledge_process_document` and `knowledge_process_batch` the attached client asks the remote
+    for progress frames, and the
     remote's only sign of life during a long silent stretch (e.g. LLM extraction) is a fixed
     10 s `heartbeat` frame. A shorter timeout drops the connection mid-ingest, and the remote
     then cancels that ingest before commit (cancel-on-disconnect, ADR-0861) instead of finishing
@@ -935,9 +945,8 @@ See [ADR-0857](adr/0857-find-entities-episode-provenance.md).
 | `vector` | Vector cosine, then belief-aware re-ranking by default (see `belief_aware`); with `belief_aware: false` it is cosine only, exactly the behaviour before #789. | Cosine similarity (`1 - distance`); a demoted passage's score is lowered to just below the passage it ranks under. | Not present. |
 | `hybrid` | BM25 over episode text (the existing `episode_content` full-text index) and the vector ranking, fused with **weighted** Reciprocal Rank Fusion (`weight/(rank+60)` per list; the lexical list has weight 0.4, the vector list 1.0), then belief-aware re-ranking (see `belief_aware`). | The **fused rank score** (at most about 0.0233). It orders results; it is a rank-only fusion value, not a relevance, not a cosine and not comparable across queries. | Cosine similarity where the vector retriever matched the passage; absent for a passage only the lexical retriever found. **This is the relevance signal.** |
 
-- **`mode`** is optional. Omitted, the service default applies: the `LCG_PASSAGE_SEARCH_MODE`
-  environment variable (`vector` or `hybrid`; an unrecognised value warns on stderr and falls back
-  to `vector`), else `vector`. An unknown or non-string `mode` is an invalid-params error. Callers
+- **`mode`** is optional. Omitted, the service default applies: the operator's
+  `LCG_PASSAGE_SEARCH_MODE` (see [Configuration](configuration.md#environment-variables)), else `vector`. An unknown or non-string `mode` is an invalid-params error. Callers
   that need plain cosine scores or a strict similarity floor should send `mode: "vector"` **and**
   `belief_aware: false` explicitly: `mode: "vector"` alone is belief-aware by default (since #806),
   which lowers a demoted passage's `score`. Sending both also makes them unaffected if the service
@@ -958,11 +967,12 @@ See [ADR-0857](adr/0857-find-entities-episode-provenance.md).
   rules run on the vector ranking (`score` stays a cosine otherwise). `belief_aware: false` turns
   the rules off and returns, byte-for-byte, what the same request returned before #806 (cosine
   order and scores in `vector`; weighted RRF without the rules in `hybrid`). The workspace
-  switch `LCG_PASSAGE_BELIEF_AWARE` (`off`, `0` or `false` disable; `on`, `1` or `true` enable;
-  case-insensitive; anything else warns once on stderr and is ignored) sets the default for
+  switch `LCG_PASSAGE_BELIEF_AWARE` (values in [Configuration](configuration.md#environment-variables)) sets the default for
   requests that omit `belief_aware`; an explicit request value always wins. With the switch off,
   `hybrid` gives weighted RRF without the rules, which is not the pre-#806 hybrid default (rules on).
-  A non-boolean value is an invalid-params error. The removed `top_rank_bonus` parameter is ignored.
+  A non-boolean value is an invalid-params error. The removed `top_rank_bonus` parameter is no
+  longer read: sending it adds an unknown-param `warnings` entry (see
+  [Unknown params](#unknown-params-warnings-and-_strict)).
 - **`legs`** and **`lexical_score`** (issue #871, additive, hybrid mode only): each hybrid passage
   carries `legs`, which retrievers found it: `dense` (vector only), `lexical` (BM25 only) or
   `both` (at any rank in each list). `dense` and `both` hold exactly when `similarity` is present,
@@ -977,8 +987,8 @@ See [ADR-0857](adr/0857-find-entities-episode-provenance.md).
   result only through an `expand` HyDE variant (a vector-only search) carries no `legs`; a passage
   keeps the `legs` of the first stage list that returned it. `legs` does not change ranking,
   scores or membership.
-- **`min_score`** (default `LCG_SEARCH_MIN_SCORE`, else 0.5; clamped 0–1) floors the *vector
-  retriever's* cosine similarity before fusion, as `min_similarity` does for entity search. A
+- **`min_score`** (default: the operator's `LCG_SEARCH_MIN_SCORE`, else 0.5; clamped 0–1) floors
+  the *vector retriever's* cosine similarity before fusion, as `min_similarity` does for entity search. A
   passage found only by the lexical retriever is **not** excluded by it, so hybrid mode can still
   return hits for an off-topic query (E15: 25 of 34 off-topic queries, against 13 in `vector`
   mode); use `similarity` and `legs` to tell them apart. This is a deliberate change
@@ -986,8 +996,7 @@ See [ADR-0857](adr/0857-find-entities-episode-provenance.md).
   `min_score` (or sends `null` or a non-number), the operator-configured default applies; an
   explicit number, including `0.0`, always wins. The effective default is reported by
   `knowledge_status` as `search_min_score_default` (additive, top-level, present in every status
-  response shape). `LCG_SEARCH_MIN_SCORE` is validated once at startup: an empty, non-numeric, NaN
-  or infinite value fails startup, and a finite out-of-range value is clamped to 0–1.
+  response shape). How `LCG_SEARCH_MIN_SCORE` is validated is in [Configuration](configuration.md#environment-variables).
 - **Fallbacks.** A query with no lexical tokens (punctuation or stop words only), or no lexical
   match, returns the vector ranking. If the episode full-text index is missing or inconsistent
   (for example right after an lbug upgrade, before the index is rebuilt) hybrid search silently
@@ -1013,8 +1022,8 @@ exactly as before (same results, order, response shape and latency).
 
 | Param | Type | Meaning |
 |-------|------|---------|
-| `rerank` | boolean | Rescore the top candidates with a local cross-encoder, blended with belief and recency. Overrides the workspace default (`LCG_RERANK`, default off). Latency (default model, Core ML, one maintainer machine): about 1.1 s p50 at 25 candidates and 1.9 s at 50 (the default), well over the 150 ms target; p95 not measured. The earlier ~587 ms figure was a Python/MPS run. See ADR-0796. |
-| `rerank_candidates` | integer 1–50 | Candidates rescored (default 50, which is also the maximum; `LCG_RERANK_CANDIDATES`). Validated only when a stage runs (`rerank` / `expand` effective for the call), where a non-integer, negative or `null` value is an error; a call that runs no stage ignores it, so the default path is unchanged. An out-of-range integer is clamped to 1–50 and a warning is logged. Results beyond it follow in first-stage order, with no duplicates. |
+| `rerank` | boolean | Rescore the top candidates with a local cross-encoder, blended with belief and recency. Overrides the workspace default (`LCG_RERANK`, off unless the operator sets it; see [Configuration](configuration.md#environment-variables)). Latency (default model, Core ML, one maintainer machine): about 1.1 s p50 at 25 candidates and 1.9 s at 50 (the default), well over the 150 ms target; p95 not measured. The earlier ~587 ms figure was a Python/MPS run. See ADR-0796. |
+| `rerank_candidates` | integer 1–50 | Candidates rescored (default 50, which is also the maximum; the operator can lower the default with `LCG_RERANK_CANDIDATES`). Validated only when a stage runs (`rerank` / `expand` effective for the call), where a non-integer, negative or `null` value is an error; a call that runs no stage ignores it, so the default path is unchanged. An out-of-range integer is clamped to 1–50 and a warning is logged. Results beyond it follow in first-stage order, with no duplicates. |
 | `expand` | boolean | Rewrite the query with a local LLM into lexical, semantic and hypothetical-answer variants and RRF-fuse their results (before rerank). Never a default; expected to cost on the order of a second (not yet measured). |
 
 A non-boolean, non-null `rerank`/`expand` is an invalid-params error on every call, including one that would otherwise run no stage; omit the key or send `null` for "not specified". When a stage is requested the response
@@ -1036,11 +1045,14 @@ replacement above the note it supersedes when both are among the reranked candid
 
 ### group_ids semantics: omitted vs. empty
 
-Every read tool that accepts `group_ids` treats an **omitted or `null` `group_ids` uniformly as
-"all groups"** (issue #413) — this holds across all 10 read tools: `knowledge_find_entities`,
-`knowledge_find_relationships`, `knowledge_search_passages`, `knowledge_list_entities`,
-`knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_get_entities_by_source`,
-`knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_episodes`.
+Every read tool that accepts `group_ids`, except `knowledge_walk`, treats an **omitted or `null`
+`group_ids` uniformly as "all groups"** (issue #413) — this holds across 11 read tools:
+`knowledge_find_entities`, `knowledge_find_relationships`, `knowledge_search_passages`,
+`knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`,
+`knowledge_get_entities_by_source`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`,
+`knowledge_get_episodes`, `knowledge_lint`. `knowledge_walk` is the exception: an omitted, `null` or
+empty `group_ids` walks the default group only (`["liminis"]`; see the
+[omitted-group table](#omitted-group-behaviour-per-method-issue-856)).
 
 **An explicit `group_ids: []` does not mean the same thing on every tool**, and this split is
 deliberate, not an inconsistency to be fixed here:
@@ -1048,15 +1060,15 @@ deliberate, not an inconsistency to be fixed here:
 - On `knowledge_find_entities`, `knowledge_find_relationships`, `knowledge_get_nodes_by_group`,
   and `knowledge_get_edges_by_group`, an explicit `group_ids: []` is preserved as "exactly these
   groups" — i.e. **zero rows**, a filter matching nothing.
-- On the other six read tools (`knowledge_search_passages`, `knowledge_list_entities`,
+- On the other seven read tools (`knowledge_search_passages`, `knowledge_list_entities`,
   `knowledge_list_relationships`, `knowledge_get_entity_neighbors`,
-  `knowledge_get_entities_by_source`, `knowledge_get_episodes`), an explicit `group_ids: []` collapses to the same
-  behavior as omitting it — **all groups**.
+  `knowledge_get_entities_by_source`, `knowledge_get_episodes`, `knowledge_lint`), an explicit
+  `group_ids: []` collapses to the same behavior as omitting it — **all groups**.
 
 If you need "zero rows" as a filter result, use one of the four tools in the first list, or check
 the tool's own `ToolSpec` description in
 [`crates/service/src/mcp/tools.rs`](https://github.com/liminisapp/liminis-context-graph/blob/main/crates/service/src/mcp/tools.rs)
-before relying on `[]` to mean "nothing" — on the other six it doesn't.
+before relying on `[]` to mean "nothing" — on the other seven it doesn't.
 
 This section is the single, central statement of that contract; individual tool entries on this
 page don't restate it.
@@ -1666,9 +1678,9 @@ superseded episode keeps the span of the last revision it was live in. Episodes 
 Its `write_path` is `document`, so a chunk-mode revise of the same name never touches it.
 
 **Limits.** A document over the size cap is refused with `document_too_large` before any work,
-and is never truncated: the cap is `LCG_DOCUMENT_MAX_BYTES` in UTF-8 **bytes** (default **2 MiB**,
-at most 256 MiB, a byte count or a `KiB`/`MiB` suffix such as `4MiB`), validated once at startup
-(an invalid value fails startup; see [Configuration](configuration.md) and
+and is never truncated: the cap is the operator setting `LCG_DOCUMENT_MAX_BYTES`, in UTF-8 bytes
+(default 2 MiB; grammar and startup validation in
+[Configuration](configuration.md#environment-variables); see also
 [ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)). The message names the cap and the
 variable. A document exactly at the cap is accepted. An empty, whitespace-only or headings-only document is refused
 with `empty_document`. To retire a whole document use `knowledge_retire_document` (or
@@ -1691,8 +1703,8 @@ units at once but resolves and commits them **one at a time, in order**, and the
 the one a serial run builds ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)).
 
 - **`knowledge_process_document`** takes an optional `extraction_concurrency` (N): how many of the
-  document's units extract at once. Default `LCG_EXTRACTION_CONCURRENCY`, else **4**; clamped to
-  1–32. Units commit in document order, `units_done` and the `extracting` progress frames count a
+  document's units extract at once. Default: the operator's `LCG_EXTRACTION_CONCURRENCY` (see
+  [Configuration](configuration.md#environment-variables)), else 4; clamped to 1–32. Units commit in document order, `units_done` and the `extracting` progress frames count a
   unit only once it is committed, and at a deadline any extraction that finished but was not yet
   committed is discarded (a retry extracts it again; committed units are adopted, ADR-0998).
 - **`knowledge_process_batch`** (write scope, streams) takes `items: [{kind, params}]`, where
@@ -1712,7 +1724,7 @@ the one a serial run builds ([ADR-1006](adr/1006-ordered-extraction-pipeline.md)
     for adoption), unstarted items are `not_run`.
   - Progress: with a `_progress_token`, one `{"phase":"item","index","kind","status","done",
     "total"}` frame per item as it completes, in list order.
-  - Chunk items do not join an in-flight duplicate resubmission (`chunk_join`, ADR-0914).
+  - Chunk items do not join an in-flight duplicate resubmission (`chunk_join_inflight`, ADR-0914).
 
 **Host contract.** The ordered method gives the N = 1 graph for the same list, absent other
 concurrent writers. N separate connections do not: with #1005 they create no exact-name
@@ -2006,9 +2018,10 @@ Without `queries` (or with `[]` / `null`) the response is byte-for-byte what it 
 `matched_queries` key.
 
 Why a fixed variant budget: with one weight per variant, five variants outweighed `query` 5 : 2, and on the v2
-retrieval eval that cost 0.046 overall nDCG@10 (ADR-0802). Rerank-on-fused-candidates and
-`knowledge_graph_search` `queries` are follow-ups
-([ADR-0802](adr/0802-caller-supplied-query-variants-weighted-rrf.md)).
+retrieval eval that cost 0.046 overall nDCG@10
+([ADR-0802](adr/0802-caller-supplied-query-variants-weighted-rrf.md)). `queries` compose with
+`rerank`: the cross-encoder reorders the fused candidates (see
+[Optional rerank and expansion stages](#optional-rerank-and-expansion-stages-on-knowledge_search_passages-issue-796)).
 
 ### Notebook health: `knowledge_lint` (issue #755)
 
@@ -2136,7 +2149,7 @@ additive parameters; with none of them the response is exactly `{<collection>, c
 | `group_ids` (array) | both | Groups to read. `knowledge_get_episodes` also accepts the single-group alias `group_id`; both given ⇒ their deduplicated union. **Neither given ⇒ every group** (episodes used to default to `liminis`). An explicit `[]` also means all groups. |
 | `last_n` / `num_results` | episodes / entities | Page size (defaults 50 / 500, unchanged). |
 | `cursor` | both | Opaque keyset cursor. Send `""` for the first page, then send back each response's `next_cursor` until it is `null`. |
-| `fields` (array) | both | Return only these keys per item. Episodes: `uuid, name, group_id, created_at, ingested_at, source, source_description, content, valid_at, entity_edges, attributes, superseded_at, superseded_by, superseded_by_kind, supersession_reason, doc_id, source_file, chunk_id`. Entities: `uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions`. Unknown or empty `fields` is an error; embeddings are never returned. |
+| `fields` (array) | both | Return only these keys per item. Episodes: `uuid, name, group_id, created_at, ingested_at, source, source_description, content, valid_at, entity_edges, attributes, superseded_at, superseded_by, superseded_by_kind, supersession_reason, doc_id, origin, revision_id, revision_committed_at, byte_start, byte_end, heading_path, chunk_hash, source_file, chunk_id` (the document-mode keys from `revision_id` to `chunk_hash` are present only on document-mode episodes). Entities: `uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions, aliases`. Unknown or empty `fields` is an error; embeddings are never returned. |
 | `name_prefix` | both | Names starting with this prefix, matched literally. Case-insensitive for entities (via Cypher `lower()`, so non-ASCII folds only as far as lbug does); case-sensitive for episodes. |
 | `uuids` (array of strings) | episodes | Return exactly these episodes (issue #857), still within the `group_ids` scope: a uuid in another group, or an unknown one, is simply absent — never an error. An empty array returns no episodes (not all). Duplicates return each episode once. Superseded episodes are returned like any other. Combines with `name_prefix`; `last_n` defaults to the number of uuids (so 50+ uuids are not truncated) and an explicit `last_n` still caps the result. `uuids` alone does not enable paging; a `cursor` is bound to the `uuids` set it was minted under. A non-array or non-string item is a validation error. |
 
@@ -2298,11 +2311,14 @@ you already know exactly which entity or edge you want to write.
   than leaving it untouched — both fields are always overwritten with whatever the call supplies:
   `summary` defaults to `""` if omitted, `attributes` defaults to `"{}"` (an empty JSON object,
   not an empty string) if omitted or non-object, matching how `labels`/`name` are handled.
-- **Only `name` is embedded for semantic search** (`name_embedding`). `summary` is stored and is
-  full-text searchable (it's part of `Entity`'s `[name, summary]` FTS index), but is **not**
-  semantically searchable — a `knowledge_find_entities` vector query will not match on `summary`
-  content until issue #470 lands. `attributes` is not indexed at all — full-text or semantic — and
-  is retrievable only via direct UUID lookup or `knowledge_query_cypher`.
+- **`name` and `summary` are embedded on create** (`name_embedding`, and `summary_embedding` since
+  issue #470; an empty `summary` gets a zero vector and is never sent to the embedder). `summary` is
+  also full-text searchable (it's part of `Entity`'s `[name, summary]` FTS index), and
+  `knowledge_find_entities` fuses the summary-vector match into its retrieval. A re-assert does not
+  refresh `summary_embedding`; see
+  [Semantic search maintenance](#semantic-search-maintenance-backfill_summary_embeddings).
+  `attributes` is not indexed at all — full-text or semantic — and is retrievable only via direct
+  UUID lookup or `knowledge_query_cypher`.
 - **An update never re-embeds `name_embedding` — only a create does** (ADR-0379 Decision 6, forced
   by a lbug constraint: the embedded column sits under an HNSW index once indexes are built, and
   lbug rejects a plain `SET` on an indexed column). Re-asserting an existing entity with a changed
@@ -3054,11 +3070,11 @@ result fields exist for that, both introduced in 0.13.2.
   [ADR-1005](adr/1005-commit-time-exact-name-re-resolution.md).
 
 - **`warning` reports oversized input.** A `chunk_text` longer than the advisory threshold
-  (`LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`, default 8,000 characters — see
-  [Configuration](configuration.md)) adds a `warning` field naming the actual and recommended
+  (`LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`; see [Configuration](configuration.md#environment-variables))
+  adds a `warning` field naming the actual and recommended
   character counts, and emits a `chunk_text_oversized` telemetry event. This is visibility only:
   nothing is truncated or split, and the call succeeds as it did before, unless `chunk_text` is
-  over the hard cap `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB), which is refused with
+  over the hard cap `LCG_CHUNK_TEXT_MAX_BYTES`, which is refused with
   `chunk_text_too_large` (see [Request limits](#request-limits), #293). The
   `warning.message` points at `knowledge_process_document` (issue #862): send a whole document or
   a long page there and the server chunks it for you (see
@@ -3134,16 +3150,18 @@ result fields exist for that, both introduced in 0.13.2.
 Every frame a streaming method writes has a published schema,
 `<method>.progress.schema.json`, a `oneOf` over the frame shapes that method emits (each requires
 `type: "progress"`; where the code sets `phase`, `phase` is required with its literal value). For
-`knowledge_process_chunk` and `knowledge_process_document` the transport also writes
-`{"type":"progress","phase":"heartbeat"}` frames to keep the call alive; those two schemas include
-that variant (the other seven streaming methods forward handler frames only). `knowledge_rebuild_from_wal`'s frames count replayed
+`knowledge_process_chunk`, `knowledge_process_document` and `knowledge_process_batch` the transport
+also writes `{"type":"progress","phase":"heartbeat"}` frames to keep the call alive; those three
+schemas include that variant (the other seven streaming methods forward handler frames only). `knowledge_rebuild_from_wal`'s frames count replayed
 mutations as `mutations_replayed_so_far`; its final result and `health_check`'s busy `progress`
 object use the different name `mutations_replayed`. Each is documented in its own schema, so check the
 right one.
 
-Over the socket, `knowledge_process_chunk` and `knowledge_process_document` also stream progress
-when given `_progress_token`; see [Ingestion results](#ingestion-results-process_chunk). Those two
-are not bridged to MCP progress notifications.
+Over the socket, `knowledge_process_chunk`, `knowledge_process_document` and
+`knowledge_process_batch` also stream progress when given `_progress_token`; see
+[Ingestion results](#ingestion-results-process_chunk) and
+[Parallel extraction and ordered batches](#parallel-extraction-and-ordered-batches-issue-1006-feature-ordered_ingest).
+Those three are not bridged to MCP progress notifications.
 
 The seven long-running operations — `knowledge_rebuild_from_wal`, `knowledge_canonicalize_relations`,
 `knowledge_backfill_relation_types`, `knowledge_backfill_summary_embeddings`,

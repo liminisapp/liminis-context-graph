@@ -5,14 +5,20 @@ title: Retrieval Experiments
 
 # Retrieval experiments: master record
 
-This is the record of every retrieval experiment and its result: what was tried, what it scored, and what was decided. Add a new entry for every eval run that informs a decision, including the ones that fail.
+This page is the record of retrieval and graph experiments on this engine: what was tried, what it scored, and what was decided. It holds three kinds of result:
 
-**Goal:** LCG retrieval should beat qmd for the Liminis Notes agent.
+- passage and fact retrieval, scored as nDCG@10 by `lcg-eval retrieval`;
+- graph question answering, scored as answer accuracy by `lcg-eval graph-qa`;
+- graph integrity against the fixture skeleton, from `lcg-eval graph-integrity`.
+
+[Current standing](#current-standing) is the one table of the latest recorded results, each with its source run. The other evaluation pages quote their headline rows from it. Below it, the entries E1–E17 are the dated record, newest first. They describe what was true when each ran, so they are not rewritten. The early entries were measured against qmd as the baseline, which is why qmd rows appear.
+
+Add a new entry for every eval run that informs a decision, including the ones that fail.
 
 ## Standard setup (unless an entry says otherwise)
 
 - **Harness:** `lcg-eval retrieval --k 10 --embedding-profile bge-v1.5 --replay-cassette … --embedder-uds …`
-  - Extraction is replayed from a committed Haiku 4.5 cassette, so ingest is deterministic.
+  - Extraction is replayed from a committed Haiku 4.5 cassette, so ingest is deterministic. An entry that used anything else says so: E15 used a stub extractor, and E16 and E17 extracted live. That cassette was recorded on 2026-11-18, before 0.20.0 changed the edge prompt, and the [0.20.0 release notes](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.20.0.md) say recorded cassettes must be re-recorded (#816).
   - Runs with `--no-grounded` use label-based nDCG and need no judge.
   - Judged runs use a Sonnet 4.6 judge with a judge cache.
 - **Embedder:** BGE base v1.5, Core ML, in the LocalInference sidecar.
@@ -35,7 +41,32 @@ This is the record of every retrieval experiment and its result: what was tried,
 
   Report `route` on E13 (all 129 questions) and on E13/test. Graph-QA uses answer accuracy, not nDCG. See [Standard setup for graph-QA results](retrieval-quality-evaluation.md#standard-setup-for-graph-qa-results).
 
-## Current standing (2026-11-20, main after [#806](https://github.com/liminisapp/liminis-context-graph/issues/806), [#796](https://github.com/liminisapp/liminis-context-graph/issues/796) and [#802](https://github.com/liminisapp/liminis-context-graph/issues/802))
+## Current standing
+
+These are the latest recorded results, each with its source. Every figure is copied from the entry or release note it cites; none is re-derived. The runs differ in model, build and ingest path, so rows from different runs are not a like-for-like comparison.
+
+### Retrieval: v2 nDCG@10
+
+**Latest run: E17.**
+- **When and what:** 2026-11-22, main `4555d308`.
+- **Extraction:** live Haiku 4.5, ontology v3.1 strict.
+- **Embedder:** BGE base v1.5.
+- **Build:** lbug 0.22.3 rather than the pinned 0.21.2 (see E17's build caveat).
+- **Cost:** not recorded.
+
+| config | overall | by category (only these were recorded) |
+|---|---|---|
+| `lcg-passages` (default, belief-aware) | 0.653 | — |
+| `lcg-passages-belief-rerank` (opt-in) | 0.757 | — |
+| `lcg-entities-facts` | 0.515 | direct 0.774, answer 0.667, passage 0.734 |
+
+- `lcg-entities-facts` against `lcg-passages-belief-rerank`: −0.242 [−0.291, −0.194].
+- E10 recorded 0.759 for `lcg-passages-belief-rerank` on the free-form graph. E17 records the passage configs as unchanged, because passage search doesn't use edges. The records don't explain the 0.002 difference.
+
+**Per-category standing: E1, E9 and E10.**
+- **When and what:** 2026-11-20, main after [#806](https://github.com/liminisapp/liminis-context-graph/issues/806), [#796](https://github.com/liminisapp/liminis-context-graph/issues/796) and [#802](https://github.com/liminisapp/liminis-context-graph/issues/802).
+- **Setup:** the standard setup above: replayed Haiku 4.5 cassette, free-form graph, BGE base v1.5.
+- **Cost:** not recorded.
 
 | v2 nDCG@10 | overall | direct | paraphrase | temporal | answer | multi-hop | passage | p50 |
 |---|---|---|---|---|---|---|---|---|
@@ -47,6 +78,50 @@ This is the record of every retrieval experiment and its result: what was tried,
 
 - **v1:** the default scores 0.894 and belief plus rerank 0.935. The qmd row on v1 (0.834 / 0.836) is from the Ollama-embedder era, so it doesn't compare directly.
 - **Per-question oracle on v2:** 0.814. The remaining gap is mostly **paraphrase**, where qmd-rerank still leads (0.475 against 0.328).
+
+### Graph question answering
+
+**Source: E17.**
+- **Questions:** `lcg-eval graph-qa` on the E17 ontology graph, 144 questions: the 129 E13 questions plus 15 inverse.
+- **Models:** live Haiku planner and reader, with 0 reader parse errors.
+- **Cost:** not recorded.
+
+| runner | e13 (129) | e13 test half | all (144) |
+|---|---|---|---|
+| `passages` | 0.339 | 0.349 | 0.359 |
+| `walk` | **0.886** | 0.903 | 0.896 |
+| `route` | **0.964** | 0.968 | 0.965 |
+
+- **Route against walk:** +0.078 [+0.031, +0.124].
+- **E13 reference:** route v5 scored 0.915 (E13) and 0.940 (E13 test) in the probe.
+- **Unexplained difference:** E17's table gives route 0.907 for the E13 graph, against the probe's 0.915. The records don't explain the difference.
+
+### Graph integrity
+
+Each run ingested all 408 v2 notes under a strict ontology and was scored against the v2 skeleton. E17 and 0.24.0 used `ontology-v3.1.yaml`; the 0.22.1 notes say only "strict ontology". A cell reads *not recorded* where the source gives no figure.
+
+| metric | E17 | [0.22.1 release check](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.22.1.md#what-was-verified) | [0.24.0 release check](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.24.0.md#what-was-verified) |
+|---|---|---|---|
+| date | 2026-11-22 | 2026-12-01 | 2026-12-03 |
+| build | main `4555d308` (lbug 0.22.3, see E17) | 0.22.1 | 0.24.0 |
+| extraction model | Haiku 4.5, live | Haiku 5.5, live | `claude-haiku-4-5`, live |
+| ingest | serial (about one of 6 bridge slots busy) | LLM dedup judge on; path not recorded | ordered path, N = 4; LLM dedup judge on |
+| skeleton entities typed as expected | 47/48 | not recorded | not recorded |
+| skeleton entities, none split | not recorded | not recorded | 48/48 |
+| skeleton links typed as expected | 60/60 | 60/60 | 60/60 |
+| skeleton links directed correctly | 60/60 | 60/60 | 60/60 |
+| value facts stated on the right entity | 392/440 | 406/440 (0.22.0: 399/440) | not recorded |
+| value facts misattached to another entity | 0/440 | not recorded | 0 |
+| exact-name duplicates | not recorded | not recorded | 0 |
+| junk note-ID nodes | 0 | not recorded | not recorded |
+| graph size | 1,189 nodes / 3,113 edges | not recorded | 1,562 entities / 3,190 edges |
+| cost | not recorded | consolidation $0.15, dedup judge $0.016 | not recorded |
+
+- **0.24.0 speed:** N = 4 ingested all 408 notes in 2,591 s. N = 1 took 6,665 s for 400 of them before a transient network error stopped it.
+- **0.24.0 graph check:** a replay of its cassette through the ordered path at N = 1 and N = 8 gave the same graph fingerprint, with 0 cassette misses.
+- **Graph sizes:** E17 counts nodes and the 0.24.0 fingerprint counts entities. The records don't explain the difference between the two.
+- **Earlier runs:** E13 is the earlier baseline, recorded before #816, #823 and #824.
+- **Method:** see [Graph-Integrity Evaluation](graph-integrity-evaluation.md).
 
 ## Experiments
 
@@ -90,7 +165,7 @@ Newest first. **Δ** is against the stated baseline, paired on v2 unless marked.
 
 ### E16: summary units in the service ([#850](https://github.com/liminisapp/liminis-context-graph/issues/850), PR #866 @ `c064669c` on main `1b1444c6`, live Haiku 4.5 v2 extraction, 2026-11-21/22). Rejected; closed 2026-11-22
 
-- **Setup:** `lcg-passages-belief-rerank` against `lcg-passages-belief-rerank-summaries`, paired on the same graph. Because of #881 the service extracted free-form, not under the ontology. Passage and summary retrieval are scored on note text and don't use edges, so the comparison stands. The run's graph numbers don't measure #823 or #824; E17 does.
+- **Setup:** `lcg-passages-belief-rerank` against `lcg-passages-belief-rerank-summaries` (branch-only, not on `main`: PR #866 was closed unmerged), paired on the same graph. Because of #881 the service extracted free-form, not under the ontology. Passage and summary retrieval are scored on note text and don't use edges, so the comparison stands. The run's graph numbers don't measure #823 or #824; E17 does.
 
 | category | Δ nDCG@10 (summaries − baseline) | 95% interval | bar | |
 |---|---|---|---|---|
@@ -339,6 +414,8 @@ The question: does the graph answer what chunk search can't (chains, joins, inve
 
 ### E12: graph search plus rerank ([#797](https://github.com/liminisapp/liminis-context-graph/issues/797), PR [#801](https://github.com/liminisapp/liminis-context-graph/issues/801) @ `672c6de3`). Rejected, closed 2026-11-20
 
+The `lcg-graph*` config ids in E4, E11 and E12 are branch-only, not on `main`. They exist only on PR #801's branch `fabrik/issue-797`, which was closed unmerged.
+
 | config | v2 | v1 | paraphrase (v2) | temporal (v2) |
 |---|---|---|---|---|
 | `lcg-passages-belief-rerank` | **0.757** | **0.935** | 0.328 | 0.793 |
@@ -356,7 +433,7 @@ The question: does the graph answer what chunk search can't (chains, joins, inve
 
 ### E11: graph search before rerank ([#797](https://github.com/liminisapp/liminis-context-graph/issues/797), PR [#801](https://github.com/liminisapp/liminis-context-graph/issues/801) @ `a3a1e155`). Not distinguishable
 
-- **Result:** `lcg-graph` 0.661 against `lcg-passages-belief` 0.653 on v2: −0.008 [−0.033, +0.018]. On v1 it scored 0.863 against 0.894.
+- **Result:** `lcg-graph` (branch-only, not on `main`) 0.661 against `lcg-passages-belief` 0.653 on v2: −0.008 [−0.033, +0.018]. On v1 it scored 0.863 against 0.894.
 - **Oracle:** 0.795, of which `lcg-graph` captures 83%.
 - **Decision:** hold until rerank lands (that became E12).
 
@@ -451,6 +528,8 @@ The question: does the graph answer what chunk search can't (chains, joins, inve
 
 ### E4: graph search, seed gate ([#797](https://github.com/liminisapp/liminis-context-graph/issues/797), PR [#801](https://github.com/liminisapp/liminis-context-graph/issues/801) @ `d7078ccd` / `e002f128`, v2)
 
+The `lcg-graph*` configs below are branch-only, not on `main` (see E12).
+
 | config | overall | direct | paraphrase | temporal | passage | p50 |
 |---|---|---|---|---|---|---|
 | `lcg-passages` (no instruction) | 0.568 | 0.756 | 0.150 | 0.628 | 0.477 | 25 ms |
@@ -499,9 +578,22 @@ The question: does the graph answer what chunk search can't (chains, joins, inve
 
 ## Open threads
 
-1. **Paraphrase recall,** the main remaining gap: 0.328 against qmd-rerank's 0.475. Next step: regenerate the variants so they keep named entities, then feed them into `lcg-passages-belief-rerank`.
+Closed since the entries above were written:
+- summary units (#850) were rejected in E16;
+- `knowledge_walk` (#820) and `lcg-eval --ontology` (#821) are on `main`;
+- E15's measurement is done.
+
+1. **Paraphrase recall,** the main remaining gap: 0.328 against qmd-rerank's 0.475. Next step: regenerate the variants so they keep named entities, then feed them into `lcg-passages-belief-rerank`. The committed `query-variants.jsonl` has not been regenerated.
 2. **Temporal with rerank:** 0.800 on v2 against the 0.85 target. The cross-encoder alone reaches 0.904–0.932 (E8). Consider a belief-aware first stage that is stronger on time, or ordering by belief after rerank.
-3. **Router idea:** graph search wins on direct questions and passage lookups (E12). A per-question router could take some of the oracle headroom (0.814).
+3. **Router idea:** graph search wins on direct questions and passage lookups (E12, with the branch-only `lcg-graph*` configs). A per-question router could take some of the oracle headroom (0.814).
 4. **Notes:** rerank is opt-in, and Notes needs a release, then to opt in. When it sends `queries`, its agent prompt needs the rule to keep named entities.
-5. **Lexical leg and abstention (E15, next probe):** the lexical leg is any-term and unfloored, so hybrid answers 25 of 34 off-topic queries under the 0.5 floor. Probe an all-terms leg and a "BM25 must agree with the vector leg" gate (design in [`docs/research/webbrain-retrieval-suggestions.md`](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/research/webbrain-retrieval-suggestions.md)).
-6. **Extraction quality after E17:** join questions score 0.833 on route. 184 edges are `UNCLASSIFIED` (74 in E13), and 148 carry `signature_mismatch` marks, 53 of them on `APPLIES_TO`. Next step: hand-label a sample of each to decide between an ontology change, a prompt change or neither. Re-extraction runs are slow because ingest makes one extraction call at a time.
+5. **Lexical leg and abstention** ([#843](https://github.com/liminisapp/liminis-context-graph/issues/843), open):
+   - E15 measured the problem. The lexical leg is any-term and unfloored, so hybrid answers 25 of 34 off-topic queries under the 0.5 floor.
+   - Next step: probe an all-terms leg and a "BM25 must agree with the vector leg" gate.
+   - Design: [`docs/research/webbrain-retrieval-suggestions.md`](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/research/webbrain-retrieval-suggestions.md).
+6. **Extraction quality after E17:**
+   - Join questions score 0.833 on route.
+   - 184 edges are `UNCLASSIFIED` (74 in E13).
+   - 148 edges carry `signature_mismatch` marks, 53 of them on `APPLIES_TO`.
+   - Next step: hand-label a sample of each to decide between an ontology change, a prompt change or neither.
+   - Re-extraction no longer has to be serial. `lcg-eval retrieval --ordered-ingest --ingest-concurrency N` (#1006, [ADR-1006](adr/1006-ordered-extraction-pipeline.md)) extracts N chunks at once but commits in manifest order, so it gives the N = 1 graph. The 0.24.0 release check is the timing record (see [Current standing](#current-standing)).

@@ -21,6 +21,10 @@ trustworthy going forward, but grepping the log is still the documented step her
 defense in depth: the whole point of #430 is that "the conclusion looked right" was
 already true of the runs that turned out to be broken.
 
+The page also covers the release's schema assets, post-merge packaging verification and docs
+publishing. The cut sequence itself (version bump, changelog assembly, tag, announcement) is the
+[release runbook in CONTRIBUTING.md](https://github.com/liminisapp/liminis-context-graph/blob/main/CONTRIBUTING.md#release-runbook-maintainers).
+
 ## Before cutting a release
 
 For the release commit's CI run on `main`, check **both** of the following — a passing
@@ -36,7 +40,8 @@ conclusion alone is not sufficient. Set `RELEASE_SHA` to the exact commit being 
    completed run, then check the six jobs by name — `test (ubuntu-latest)` and the five
    real-corpus e2e jobs (`real_corpus_e2e`, `mcp_real_corpus_e2e`,
    `mcp_real_corpus_mutation_e2e`, `mcp_real_corpus_admin_data_e2e`,
-   `mcp_real_corpus_admin_lifecycle_e2e`) must each show `conclusion: success`:
+   `mcp_real_corpus_admin_lifecycle_e2e`, each reported with an ` (ubuntu-latest)` suffix)
+   must each show `conclusion: success`:
 
    ```bash
    run_id=$(gh run list --workflow ci.yml --commit "$RELEASE_SHA" --status completed \
@@ -144,11 +149,14 @@ To verify the guard without a real release:
 
 ## Docs publishing
 
-The docs site is **no longer published from `main`**. Every merge to `main` that
-touches `docs/` still runs the PR-time checks below, but does not change the live
-site. Publishing happens only when a release is cut, via
+The docs site is **not published from `main`**. A pull request runs the docs checks in
+`.github/workflows/docs-drift.yml` (the `llms-full.txt` generator, and the site build and
+internal-link check at the root and under a versioned base), but merging it does not change
+the live site. Publishing happens only when a release is cut, via
 `.github/workflows/docs-publish.yml`. See
-[ADR-0477](adr/0477-tag-based-versioned-docs-publishing.md) for the full design.
+[ADR-0477](adr/0477-tag-based-versioned-docs-publishing.md) for the full design. GitHub Pages
+serves the site from the `gh-pages` branch at `/` (`build_type` `legacy`, which is why the build
+script writes a `.nojekyll` file).
 
 ### What happens automatically when you cut a release
 
@@ -165,17 +173,25 @@ Either way, `docs-publish.yml`:
 1. Skips entirely if the release's tag doesn't match the `vX.Y.Z` version-tag
    scheme (e.g. a non-version release like `eval-artifacts-2026-07`) — no docs
    action is taken.
-2. Builds that tag's `docs/` tree with Jekyll, `--baseurl`-overridden to
-   `/liminis-context-graph/v<version>/`, and publishes it to the `gh-pages`
-   branch at that path. Every previously published version's path is left
-   untouched.
-3. Recomputes "latest stable release" fresh from the GitHub Releases API
+2. Recomputes "latest stable release" fresh from the GitHub Releases API
    (`scripts/docs-publish-latest-stable-version.sh`) — never trusting the
-   triggering event alone. If the just-published tag **is** the latest stable
-   (non-prerelease) release, its build is also promoted to the site root. A
-   prerelease tag only ever gets its own versioned path; it never becomes root.
+   triggering event alone.
+3. Runs `scripts/docs-publish-build.sh` on that tag's checkout. The script first
+   generates `docs/llms-full.txt` from that checkout's `docs/` (the file is
+   generated at publish time and never committed —
+   [ADR-0904](adr/0904-changelog-fragments-and-generated-llms-full.md)), then builds the
+   Astro site in `site/` with `pnpm build`, with `DOCS_BASE=/liminis-context-graph/v<version>`
+   and `DOCS_VERSION=<version>` in the environment, and copies the result to
+   `v<version>/` on the `gh-pages` branch. Every previously published version's
+   path is left untouched. If the tag **is** the latest stable (non-prerelease)
+   release, the script builds the site a second time with
+   `DOCS_BASE=/liminis-context-graph` and replaces the site root with it,
+   leaving the `v*/` directories alone. A prerelease tag only ever gets its own
+   versioned path; it never becomes root. A tag that predates the Astro site
+   (no `site/package.json`) fails the build with that message.
 4. Regenerates `gh-pages/versions.json` from what's actually on disk, which
-   drives the version switcher in the page footer.
+   drives the version switcher in the page footer, then commits and pushes
+   `gh-pages`.
 
 ### What to check after a release publishes
 
@@ -196,11 +212,11 @@ If the workflow run failed (e.g. a transient build error), re-run it with
 `workflow_dispatch` rather than cutting a new release — see the republish
 procedure below, which uses the exact same mechanism.
 
-### Republishing a correction without a new release (FR-006)
+### Republishing a correction without a new release
 
 Use this when the docs for an **already-released** version are wrong about
 behaviour that has already shipped — the exact situation
-[#473](https://github.com/verveguy/liminis-context-graph/issues/473) dealt with by
+[#473](https://github.com/liminisapp/liminis-context-graph/issues/473) dealt with by
 hand before this workflow existed. This procedure needs no new git tag and no new
 GitHub Release.
 
@@ -208,52 +224,34 @@ GitHub Release.
 2. Run the publish workflow manually for the affected version:
 
    ```bash
-   gh workflow run docs-publish.yml -f version=0.13.3
+   gh workflow run docs-publish.yml -f version=0.24.2
    ```
 
-   By default this builds `refs/tags/v0.13.3` — i.e. it rebuilds the tag's own
+   By default this builds `refs/tags/v0.24.2` — i.e. it rebuilds the tag's own
    `docs/` tree, so it only picks up your fix if you've already fast-forwarded or
    cherry-picked it onto that tag. To publish a fix that lives on `main` instead
    (the common case), pass the ref explicitly:
 
    ```bash
-   gh workflow run docs-publish.yml -f version=0.13.3 -f ref=main
+   gh workflow run docs-publish.yml -f version=0.24.2 -f ref=main
    ```
 
-   `docs-publish-build.sh` passes `DOCS_VERSION=0.13.3` to the site build
+   `docs-publish-build.sh` passes `DOCS_VERSION=0.24.2` to the site build
    regardless of which ref you build from, so the published page footer still
    reads the correct version even though the content came from `main`. (It used
    to patch `docs/_config.yml` for this; the Astro site takes the value from the
    environment instead, leaving the working tree alone.)
 
 3. "Latest stable" is recomputed fresh from the Releases API on this run too, so
-   the root URL is updated automatically if (and only if) `0.13.3` is still the
+   the root URL is updated automatically if (and only if) `0.24.2` is still the
    current latest stable release. Republishing an older version never touches
    root.
 4. Verify using the same steps as "What to check after a release publishes" above.
 
-### One-time manual steps (required once, after this mechanism first ships)
-
-Two follow-ups are manual repo-settings / one-off actions outside any PR diff
-(the same category as GitHub Pages' original enablement — see ADR-0295). Until
-both are done, this workflow builds and pushes to `gh-pages` correctly, but the
-live site keeps serving from `main` as before:
-
-1. **Pages source switch.** In the repository's Settings → Pages, switch
-   `source.branch` from `main` to `gh-pages` (`source.path` to `/`,
-   `build_type` left as `legacy`).
-2. **Backfill.** Only tags carrying `site/` can be built by this workflow, since
-   that is what it runs. Every tag up to and including `v0.13.3` shipped the
-   Jekyll site instead and cannot be rebuilt under this scheme — the build script
-   says so and exits rather than producing something misleading. Publish from the
-   first release that includes the Astro site onward; there is nothing to
-   backfill before it.
-
-   Backfilling the Jekyll-era versions would mean building them with a site they
-   never shipped with, which is the opposite of what per-version copies are for.
-
-If Pages ever needs to be re-pointed (e.g. after a repository transfer), redo
-step 1; the `gh-pages` branch itself is unaffected by that setting.
+The ref being built must carry the Astro site (`site/package.json`), which every tag from
+`v0.14.0` onward does. Earlier tags shipped the Jekyll site, and `docs-publish-build.sh` exits
+with an error for them rather than building them with a site they never shipped with; their
+published copies on `gh-pages` are left untouched.
 
 ## Related
 
@@ -265,4 +263,6 @@ step 1; the `gh-pages` branch itself is unaffected by that setting.
 - `.github/workflows/docs-publish.yml` — the docs publishing workflow
 - #428 — the regression that shipped behind these jobs while conclusion-only
   verification was in use
-- #473 — the docs-drift audit that motivated the FR-006 republish procedure above
+- #473 — the docs-drift audit that motivated the republish procedure above
+- [CONTRIBUTING.md: Release runbook](https://github.com/liminisapp/liminis-context-graph/blob/main/CONTRIBUTING.md#release-runbook-maintainers)
+  — the release cut sequence

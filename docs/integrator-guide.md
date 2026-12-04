@@ -99,25 +99,18 @@ order (considered and declined, [ADR-0914](adr/0914-declined-pipelining-on-one-c
 [Connections, concurrency and timeouts](ipc-mcp-reference.md#connections-concurrency-and-timeouts-issue-861).
 
 **Timeouts.** Ingest time is dominated by the embedder and the LLM, so there is no fixed bound.
-Set the client timeout to the slowest ingest you expect, or send `"_progress_token": "x"` with
-`knowledge_process_chunk` or `knowledge_process_document` and treat silence between lines as the
-timeout: the service streams `{"type":"progress",...}` lines and a `heartbeat` about every 10
-seconds, then the terminal result. Better still, pass the same budget as **`deadline_ms`** (when
-`knowledge_capabilities` lists `process_deadline`): a request that cannot reach commit in time
-returns a structured error, code `-32006` with `reason: "deadline_exceeded"` and the `phase`
-reached, and **writes nothing**, so you know the retry is safe; if the deadline passes after commit
-has begun, the commit finishes and the result says `"deadline_exceeded": true`. A
-`knowledge_process_document` that hits its deadline is **resumable** (feature
-`document_resume_partial`): its `-32006` carries `partial: true`, `units_done` and `units_remaining`;
-resubmit the same document and the retry adopts the units already extracted instead of extracting
-them again. Keep retrying while `units_done` grows; stop when it does not. Retrying a chunk
-that is still in flight is cheap: an identical `knowledge_process_chunk` on another connection
-**joins** the running one instead of extracting again and returns the same result with
-`"joined": true` (feature `chunk_join_inflight`). If a call times out client-side instead,
-**close the connection** and retry on a new one: closing cancels the original before its commit,
-and an identical resubmission is a no-op (see
-[Ingest, update, retire, delete](#ingest-update-retire-delete)). Keep reading while a
-request runs; a client that stops reading is treated as disconnected. See
+Pass your budget as **`deadline_ms`** (feature `process_deadline`): a request that cannot reach
+commit in time fails with code `-32006` (if the deadline passes after commit has begun, the commit
+finishes and the result says `"deadline_exceeded": true`). A `knowledge_process_chunk` that fails
+this way has written nothing, so a retry is safe. A `knowledge_process_document` leaves the units it
+already extracted as pending (never believed) rows and is resumable: resend the same document while
+`units_done` grows. Alternatively, send `"_progress_token": "x"` and treat silence as the timeout;
+the service streams progress lines and a `heartbeat` about every 10 seconds. If a call times out
+client-side, **close the connection** and retry on a new one: closing cancels the original if it
+has not reached commit (a commit already under way finishes, and the identical retry is then a
+no-op, `unchanged_noop`), and an identical `knowledge_process_chunk` still in flight is joined
+rather than extracted twice (`"joined": true`, feature `chunk_join_inflight`). Keep reading while a request
+runs; a client that stops reading is treated as disconnected. See
 [Deadline](ipc-mcp-reference.md#deadline-deadline_ms-issue-914) and
 [Joining a duplicate in-flight request](ipc-mcp-reference.md#joining-a-duplicate-in-flight-request-issue-914).
 
@@ -131,7 +124,7 @@ Call `knowledge_capabilities` first. It takes no parameters, reads no database a
 when the service is degraded:
 
 ```json
-{"server_version": "0.19.1", "protocol_version": 1,
+{"server_version": "0.24.2", "protocol_version": 1,
  "features": ["cancel_on_disconnect", "…"], "methods": ["health_check", "…"]}
 ```
 
@@ -156,7 +149,7 @@ behaviours help while you do:
   where lcg reads `cursor`) is **not** silently dropped: the result carries a `warnings` entry naming
   it. Treat a `warnings` entry on a call you wrote as a bug in the call. In tests, send
   `"_strict": true` to have such a request rejected (`-32602`) before it does anything.
-  See [Unknown params](ipc-mcp-reference.md#unknown-params-warnings-and-strict-mode).
+  See [Unknown params](ipc-mcp-reference.md#unknown-params-warnings-and-_strict).
 - A method lcg does not have answers `Method not found: <name>` even when the database is degraded,
   so a missing method is never mistaken for an outage.
 
@@ -165,8 +158,9 @@ behaviours help while you do:
 A **group** (`group_id`) is a separate graph inside one workspace, with its own entities, episodes
 and WAL stream. **Always pass your own `group_id`.** The default group `liminis` is the Liminis
 app's own graph: anything you write there is entity-resolved together with the user's notes.
-Omitting `group_id` on a write still works, goes to `liminis` and returns an
-`implicit_default_group_warning`, so you see it in testing.
+Omitting `group_id` on a write still works and goes to `liminis`, but the result carries a
+`warnings` entry saying so, so you see it in testing (feature `implicit_default_group_warning`;
+[Implicit default-group writes](ipc-mcp-reference.md#implicit-default-group-writes)).
 
 What an omitted group means differs by method; for the profile methods:
 
@@ -225,23 +219,16 @@ How to choose:
   `knowledge_process_document` uses `source_path` (or `doc_id`) as the episode's source, so
   `delete_by_source` on that value removes the document's episodes. Pick ids you can reproduce.
 
-**Document size.** `knowledge_process_document` accepts up to **2 MiB** (2,097,152 bytes of
-UTF-8) by default, enough for a web page of about 600,000 characters. A larger document is
-**refused** with `document_too_large`, the message names the cap and `LCG_DOCUMENT_MAX_BYTES`, and
-nothing is written or truncated. The operator raises or lowers the cap with that variable
-(`4MiB`, `1024KiB` or a plain byte count, up to 256 MiB), which is checked once at startup. A
-client cannot change it; detect the feature with `document_max_bytes_env` and cut the document at
-a section boundary yourself if you must stay under a smaller cap. See
-[Configuration](configuration.md) and [Document mode](ipc-mcp-reference.md#document-mode-send-the-whole-document-the-server-does-the-diff-issue-785).
-
-**Request size.** Every request is one line, and the service refuses a line over
-`LCG_REQUEST_MAX_BYTES` (default **16 MiB**, enough for a maximal 2 MiB document after JSON
-escaping) with error `-32005` and `id: null`: handle it by `error.code`, since the line was never
-parsed. The same connection keeps working afterwards. `knowledge_process_chunk` also refuses a
-`chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default **512 KiB**) with `chunk_text_too_large`;
-send long texts to `knowledge_process_document` instead. Both are operator settings, detected with
-the `request_size_limits` feature. See
-[Request limits](ipc-mcp-reference.md#request-limits).
+**Size limits.** By default `knowledge_process_document` accepts up to **2 MiB** of UTF-8 and
+refuses a larger document with `document_too_large`, writing and truncating nothing. A request
+line over **16 MiB** is refused with `-32005` and `id: null` (handle it by `error.code`; the
+connection keeps working), and a `chunk_text` over **512 KiB** with `chunk_text_too_large`, so send
+long texts to `knowledge_process_document`. The operator sets all three caps
+(`LCG_DOCUMENT_MAX_BYTES`, `LCG_REQUEST_MAX_BYTES`, `LCG_CHUNK_TEXT_MAX_BYTES`;
+[Configuration](configuration.md#environment-variables)); a client cannot change them, so cut a
+document at a section boundary yourself if you must stay under a smaller cap. See
+[Request limits](ipc-mcp-reference.md#request-limits) and
+[Document mode](ipc-mcp-reference.md#document-mode-send-the-whole-document-the-server-does-the-diff-issue-785).
 
 **Aliases and duplicate entities (#959).** If your app already knows alternative names for an
 entity (a person page's `aliases:` frontmatter, say), pass them when you assert it:
@@ -275,38 +262,16 @@ call("knowledge_delete_by_source", {
 
 ### Ingesting faster: parallel extraction, in-order commit
 
-A rebuild is bound by extraction calls. LCG can run several at once without changing the graph:
-extraction reads no graph state, so it runs up to N at a time, while resolution and commit stay
-one item at a time in order ([ADR-1006](adr/1006-ordered-extraction-pipeline.md), feature
-`ordered_ingest`).
-
-- **One document.** `knowledge_process_document` already extracts up to N of its units at once
-  (`extraction_concurrency`, default `LCG_EXTRACTION_CONCURRENCY`, else 4). A large note that
-  needed several deadline-bounded calls now needs fewer.
-- **Many documents.** Send an ordered list to `knowledge_process_batch`: `items: [{kind:
-  "document" | "chunk", params: {...the existing method's params...}}]`, with one batch-level
-  `extraction_concurrency` and `deadline_ms`. You get the graph that ingesting the same list one
-  at a time builds, with per-item results (`ok`, `error`, `blocked`, `not_run`).
-- **Not N connections.** N connections each calling `knowledge_process_document` are faster too,
-  and with #1005 create no exact-name duplicates, but resolution follows whichever call commits
-  first (ADR-0029), so the graph can differ from run to run. Prefer the batch.
-- **Keep same-key work serial.** Never run two operations on the same document or `chunk_id` at
-  once: ingest, `knowledge_supersede_document`, unlink (`knowledge_delete_by_source`,
-  `knowledge_delete_chunk_episode`) and `knowledge_mark_chunk_removed`. Inside one batch, list
-  order handles it: a later item it conflicts with waits for the earlier one and is `blocked` if
-  it failed. Items conflict on the same `chunk_id`, and a document item conflicts with every item
-  of its `doc_id`; two chunk items that only share a `doc_id` do not conflict, so they extract in
-  parallel and a failed one does not block its siblings.
-- **Choosing N and the deadline.** N = 4 matches the sidecar pools (ADR-0039/0042); for an HTTP
-  extraction endpoint use its concurrency limit. A call at N extracts roughly N times as many units
-  in the same `deadline_ms`, up to that limit. At a deadline, finished-but-uncommitted extractions
-  (at most N − 1) are discarded and redone on retry; committed units are adopted (ADR-0998).
-- **Consolidation runs in parallel too.** Within the unit being resolved, summary consolidations
-  for different entities run up to `LCG_CONSOLIDATION_CONCURRENCY` at once (default 4; ADR-1012),
-  with the same graph. A backend therefore sees up to N plus that limit calls at once; size the
-  two together to the backend's capacity rather than raising either alone.
-- The "same graph" guarantee assumes no other writer touches the group meanwhile; other
-  connections' writes interleave under the write lock as usual.
+A large import is bound by extraction calls. `knowledge_process_document` already extracts up to
+N of one document's units at once (`extraction_concurrency`, default 4). For many documents, send
+them as one ordered list to `knowledge_process_batch` (feature `ordered_ingest`): it extracts in
+parallel but commits in list order, so you get the graph that ingesting the list one at a time
+builds. Prefer it to N parallel connections, whose resolution follows commit order and can differ
+from run to run, and never run two operations on the same document or `chunk_id` at once outside a
+batch. N = 4 matches the sidecar pools; for an HTTP extraction endpoint use its concurrency limit,
+remembering that summary consolidation (`LCG_CONSOLIDATION_CONCURRENCY`) adds its own calls on
+top. See [Parallel extraction and ordered batches](ipc-mcp-reference.md#parallel-extraction-and-ordered-batches-issue-1006-feature-ordered_ingest)
+and [ADR-1006](adr/1006-ordered-extraction-pipeline.md).
 
 ## Search
 
@@ -319,7 +284,7 @@ Two searches, for two questions.
 | `query` | Required. A natural-language question or phrase. |
 | `group_ids` | **Always set**, for example `["my-app"]`. Omitted means every group. |
 | `num_results` | Default 10, at most 100. Ask for what you will show. |
-| `min_score` | The floor on the vector cosine similarity (0.0 to 1.0). Omit it to use the server default, `LCG_SEARCH_MIN_SCORE`, which is **0.5** when unset. A model that scores relevant text high and unrelated text only slightly lower needs a higher floor (0.7 or so); the operator who chose the embedder sets it for everyone, and your explicit value, including `0.0`, always wins. `knowledge_status` reports the effective default as `search_min_score_default`. |
+| `min_score` | The floor on the vector cosine similarity (0.0 to 1.0). Omit it to use the operator's default (`LCG_SEARCH_MIN_SCORE`, **0.5** when unset; `knowledge_status` reports it as `search_min_score_default`). Your explicit value, including `0.0`, always wins. |
 | `mode` | `vector` or `hybrid`; omit it to use the server default. In `hybrid`, `score` is a rank-only value (at most about 0.023) and is **not** a relevance. Use `similarity` (the cosine, present when the vector leg matched) and `legs` to judge a hit. `min_score` does not stop lexical-only hits. |
 
 The result is `{passages, count}`. Each passage carries the `attributes` and `origin` of its
@@ -328,11 +293,11 @@ below their successor); see [Hybrid passage search](ipc-mcp-reference.md#hybrid-
 
 **Entities: "what do I know about X?"** `knowledge_find_entities` finds entities by name or
 meaning and returns each one's `uuid`. Set `group_ids` and `num_results` (`num_results`, not
-`limit`; an unknown key is ignored and the default of 10 applies). Add **`include_episodes:
-true`** to get, for each entity, the live episodes that mention it: `episode_uuids`,
-`source_descriptions` and `source_files` (at most 50 per entity, newest first; `episodes_truncated`
-says when it was cut). Without the flag those fields are empty lists, which is the single most
-common thing integrators trip over. Feature `entity_provenance`
+`limit`: an unknown key is not applied, so the default of 10 is used and the result carries a
+`warnings` entry naming `limit`). Add **`include_episodes: true`** to get, for each entity, the
+live episodes that mention it (`episode_uuids`, `source_descriptions` and `source_files`). Without
+the flag those fields are empty lists, which is the single most common thing integrators trip
+over. Feature `entity_provenance`
 ([Entity provenance](ipc-mcp-reference.md#entity-provenance-which-episodes-mention-an-entity-issue-857-feature-entity_provenance)).
 
 **Neighbours: "what is it connected to?"** `knowledge_get_entity_neighbors` takes the `entity_uuid`
@@ -369,9 +334,8 @@ Every fact traces back to the text it came from, so a client can cite its source
 - **Entity to episodes.** `knowledge_find_entities` with `include_episodes: true` gives the live
   episodes behind each entity (above). Turn the UUIDs into episodes with `knowledge_get_episodes`
   and its `uuids` parameter.
-- **Fact to episodes.** `knowledge_walk` with `include_provenance: true` adds, to every edge,
-  `episodes` (the live producing episodes, at most 20), `source_files` (the distinct sources of
-  *all* live producers) and `episodes_truncated`. Check the `walk_provenance` feature first
+- **Fact to episodes.** `knowledge_walk` with `include_provenance: true` adds the live episodes
+  and source files that produced each edge. Check the `walk_provenance` feature first
   ([Provenance](ipc-mcp-reference.md#provenance-include_provenance)). The walk is outside the
   minimal profile.
 - **Document spans.** An episode ingested through `knowledge_process_document` carries
