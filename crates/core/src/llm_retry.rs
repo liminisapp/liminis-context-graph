@@ -89,9 +89,12 @@ impl RetryPolicy {
 fn parse_var(name: &str, raw: Option<&str>, default: u64, max: u64) -> u64 {
     match raw {
         None => default,
-        Some(v) => match v.trim().parse::<i64>() {
-            Ok(n) if n >= 0 => (n as u64).min(max),
-            _ => {
+        Some(v) => match v.trim().parse::<u64>() {
+            Ok(n) => n.min(max),
+            // An all-digit value too large for `u64` is still "a huge non-negative integer":
+            // clamp it to the maximum like any other out-of-range value.
+            Err(_) if !v.trim().is_empty() && v.trim().bytes().all(|b| b.is_ascii_digit()) => max,
+            Err(_) => {
                 eprintln!(
                     "liminis-context-graph: {name}={v:?} is not a non-negative integer; \
                      using default {default}"
@@ -362,6 +365,16 @@ mod tests {
         assert_eq!(
             RetryPolicy::from_raw(Some("abc"), Some("-5")),
             RetryPolicy::default()
+        );
+        // Beyond u64 still clamps to the maximum (it is not "unparseable").
+        let huge = RetryPolicy::from_raw(
+            Some("99999999999999999999999"),
+            Some("99999999999999999999"),
+        );
+        assert_eq!(huge.max_retries, MAX_RETRIES);
+        assert_eq!(
+            huge.max_total_backoff,
+            Duration::from_millis(MAX_MAX_BACKOFF_MS)
         );
     }
 
