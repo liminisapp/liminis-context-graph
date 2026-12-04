@@ -5,19 +5,81 @@ title: Retrieval-Quality Evaluation
 
 # Retrieval-quality evaluation: LCG vs qmd on a notebook corpus
 
-`lcg-eval retrieval` answers a question the extraction eval cannot: **given a real question,
-does the read side return the right notes and the right evidence?** It scores LCG's
-`knowledge_search_passages`, `knowledge_find_entities` and `knowledge_find_relationships`
-against a checked-in question set, and compares them with [qmd](https://github.com/tobi/qmd) —
-local markdown search (SQLite FTS5 + vectors, LLM query expansion, RRF, LLM reranker) and the
-strongest local stand-in for "raw top-k retrieval".
+This eval answers a question the extraction eval cannot: **given a real question, does the read
+side return the right notes, the right evidence and the right answer?**
 
-It is a separate mode of the existing `lcg-eval` binary. The extraction eval
-([testing-and-evaluation.md](testing-and-evaluation.md)) is unchanged.
+**What it measures today.** Two `lcg-eval` subcommands do the measuring:
 
-> **Status: no numbers published yet.** The harness and both fixtures (the 31-note v1 smoke corpus
-> and the 408-note v2 skeleton, whose prose a maintainer still has to render) are in the repository; results appear here only after a maintainer
-> has run the comparison on a real embedder. Until then this page deliberately contains no scores.
+- **`lcg-eval retrieval`** scores `knowledge_search_passages`, `knowledge_find_entities` and
+  `knowledge_find_relationships` against a checked-in question set.
+  - **Main metric:** note-level **nDCG@10** per question category. It also reports recall@k, MRR,
+    grounded recall and the temporal stale-above-current rate. Each comes with a 95% bootstrap
+    interval, and configurations are compared on paired intervals.
+  - **Corpus to tune on:** **retrieval-v2** (`meridian-notebook-2`), 408 synthetic notes and 244
+    questions, of which 210 are scored.
+  - **Holdout:** v1, 31 notes.
+- **`lcg-eval graph-qa`** answers the 144-question v2 graph question set over an ingested
+  workspace. It scores answer accuracy for each route a reader can be given: `passages`, the typed
+  `walk`, and the planner's `route`.
+
+Graph integrity against the fixture skeleton has its own page,
+[Graph-Integrity Evaluation](graph-integrity-evaluation.md).
+
+**How to run it** with the current `lcg-eval`:
+
+```bash
+cargo build --release -p lcg-eval -p lcg-service
+# retrieval-v2 nDCG@10, the six default configurations, report.md + report.json in retrieval-report/
+target/release/lcg-eval retrieval --corpus crates/eval/fixtures/retrieval-v2 \
+  --embedder-uds <socket> --embedding-profile bge-v1.5 --k 10 --out retrieval-report
+# graph QA, step 1: ingest under ontology v3.1 and keep the workspace. --ordered-ingest extracts
+# N chunks at once but commits in manifest order, so the graph is the N = 1 graph
+target/release/lcg-eval retrieval --corpus crates/eval/fixtures/retrieval-v2 \
+  --ontology crates/eval/fixtures/retrieval-v2/ontology-v3.1.yaml --keep-workspace <ws> \
+  --embedder-uds <socket> --ordered-ingest --ingest-concurrency 4 \
+  --record-cassette <ws>.cassette.jsonl
+# graph QA, step 2: answer the graph questions with the recorded E13 plans
+target/release/lcg-eval graph-qa --workspace <ws> --embedder-uds <socket> \
+  --plans crates/eval/fixtures/retrieval-v2/e13-v5-plans.json \
+  --runners passages,passages-belief-rerank,walk,route --out <dir>
+```
+
+Where to find the details:
+
+- **Every flag:** [Running it](#running-it).
+- **`--ordered-ingest` and `--ordered-batch-size`:** [Ordered ingest](#ordered-ingest-1006).
+- **The graph-QA protocol:** [Standard setup for graph-QA results](#standard-setup-for-graph-qa-results).
+
+Extraction during ingest is live unless you pass `--replay-cassette`. The committed v2 cassette
+predates a prompt change (see [Recording the v2 cassette](#recording-the-v2-cassette-free-re-runs)).
+
+**Latest recorded results: E17.**
+
+- **When and what:** 2026-11-22, main `4555d308`.
+- **Extraction:** live Haiku 4.5 extraction of v2 under ontology v3.1 strict.
+- **Embedder:** BGE base v1.5.
+- **Build:** against lbug 0.22.3 rather than the pinned 0.21.2.
+- **Cost:** not recorded.
+
+The results:
+
+- **v2 nDCG@10:** `lcg-passages` (the shipped default) 0.653, `lcg-passages-belief-rerank` 0.757,
+  `lcg-entities-facts` 0.515.
+- **Graph QA on the 129 E13 questions:** `route` 0.964, `walk` 0.886, `passages` 0.339. Route
+  minus walk is +0.078 [+0.031, +0.124].
+
+The full table is under
+[Retrieval Experiments: Current standing](retrieval-experiments.md#current-standing). It includes
+the per-category v2 scores, the v1 holdout, the qmd baselines and graph integrity, each with its
+source run.
+
+**The qmd baseline.** The harness also runs [qmd](https://github.com/tobi/qmd) over the same corpus
+and questions. qmd is local markdown search: SQLite FTS5 plus vectors, LLM query expansion, RRF and
+an LLM reranker. It is the strongest local stand-in for "raw top-k retrieval". `qmd` and
+`qmd-rerank` are configurations in the default run.
+
+`retrieval` and `graph-qa` are modes of the `lcg-eval` binary. The extraction eval is described in
+[testing-and-evaluation.md](testing-and-evaluation.md).
 
 > Passage ranking never reads an edge's type, direction or endpoints. To score the extracted graph
 > against a fixture's `skeleton.json`, use `lcg-eval graph-integrity`
@@ -29,7 +91,7 @@ It is a separate mode of the existing `lcg-eval` binary. The extraction eval
 |---|---|
 | `lcg-passages` | `knowledge_search_passages` sending neither `mode` nor `belief_aware`: **the service's shipped default** (#806), i.e. belief-aware vector, no FTS and no RRF. It tracks the default, so a change to the default shows up here. The harness removes `LCG_PASSAGE_SEARCH_MODE` and `LCG_PASSAGE_BELIEF_AWARE` from the spawned service's environment so an operator's overrides cannot change what it measures. It is the same request as `lcg-passages-belief` today. |
 | `lcg-passages-raw` | *Opt-in (#806), not in the default run.* `mode: "vector"`, `belief_aware: false`: cosine only, the pre-#806 `lcg-passages` baseline, so the belief-aware gain stays measurable. |
-| `lcg-passages-variants` | *Extra.* `lcg-passages` (the shipped default, belief-aware vector) plus the question's variants from `query-variants.jsonl` passed as `queries` (#802): one batched embed, one vector probe per query (concurrent), weighted RRF with the primary query weighing 2 and the variants sharing a total of 1. Skipped, not failed, when `query-variants.jsonl` is absent. |
+| `lcg-passages-variants` | *In the default run, outside the headline table.* `lcg-passages` (the shipped default, belief-aware vector) plus the question's variants from `query-variants.jsonl` passed as `queries` (#802): one batched embed, one vector probe per query (concurrent), weighted RRF with the primary query weighing 2 and the variants sharing a total of 1. Skipped, not failed, when `query-variants.jsonl` is absent. |
 | `lcg-passages-belief-variants` | *Opt-in.* `lcg-passages-belief` plus the same variants: every query runs the vector pipeline, belief-aware ranking runs once on the fused list. Read against `lcg-passages-belief`. |
 | `lcg-passages-hybrid-belief-variants` | *Opt-in.* `lcg-passages-hybrid-belief` plus the same variants: every query runs BM25 + vector (so a variant's keywords reach BM25), belief-aware ranking runs once on the fused list. Read against `lcg-passages-hybrid-belief`. |
 | `lcg-entities-facts` | `knowledge_find_entities` + `knowledge_find_relationships` (hybrid FTS + vector, RRF), default reads. k is split across the two reads (`ceil(k/2)` entities + `ceil(k/2)` facts) and the ranks are interleaved. |
@@ -38,7 +100,7 @@ It is a separate mode of the existing `lcg-eval` binary. The extraction eval
 | `lcg-passages-hybrid` | *Opt-in (#789), not in the default run.* `knowledge_search_passages` with `mode: "hybrid"`, `belief_aware: false`: BM25 over episode text + vector, weighted RRF (lexical weight 0.4, vector 1.0). |
 | `lcg-passages-hybrid-belief` | *Opt-in (#789).* As above with `belief_aware: true` (the hybrid default): a derived page ranks below the primary note it cites, and a superseded passage below its successor. |
 | `lcg-passages-belief` | *Opt-in (#789).* `mode: "vector"` with `belief_aware: true`: the vector ranking plus the same rules. Comparing the `lcg-passages*` rows shows what weighted fusion and the belief rules each add, per category. Unweighted RRF and the top-rank bonus were measured and dropped (ADR-0789). |
-| `lcg-entities-facts-belief` | *Extra, clearly labelled variant.* As `lcg-entities-facts`, but facts are read with `believed_only=true`. |
+| `lcg-entities-facts-belief` | *In the default run, outside the headline table.* As `lcg-entities-facts`, but facts are read with `believed_only=true`. |
 
 Fact reads carry no `episodes` field: the harness maps each fact to its producing notes through
 `belief.producing_episode_uuids`, which the service returns only when a belief parameter is sent. Both
@@ -49,7 +111,9 @@ harness validates every `knowledge_supersede_document` response and aborts, nami
 call ended belief for zero episodes (replays and future-dated supersessions excepted); the report's
 ingest block shows "Belief ended for N episode(s) across M document supersession(s)".
 
-The first four are the headline table. The fifth exists because only edge reads can express
+The headline table is `lcg-passages`, `lcg-entities-facts`, `qmd` and `qmd-rerank`. A default
+run also measures `lcg-passages-variants` and `lcg-entities-facts-belief`; every other row is
+opt-in through `--configs`. `lcg-entities-facts-belief` exists because only edge reads can express
 belief time ([ADR-0705](adr/0705-belief-time-separate-from-validity.md)): passages and entities
 have no belief filter and return superseded text by default, so without it the temporal
 hypothesis would test the configuration, not the architecture.
@@ -189,7 +253,9 @@ placeholder (`[date]`, `[Name]`), which adds a noise token and will not match no
 That fixture **predates the current `query-variants.prompt.md`**, which since added the rules to keep every
 named entity and to send no placeholders. The fixture does not follow them (about 41% of multi-hop variants
 omit the anchor entity), and it is not reproducible from the committed prompt, because replies are keyed by a
-hash of the system prompt. It will be regenerated and re-measured with #797's composite search.
+hash of the system prompt. It has not been regenerated. The plan to re-measure it with #797's
+composite search lapsed when #797 was closed unmerged (E12 in
+[Retrieval Experiments](retrieval-experiments.md)).
 
 Every variants config sends the *same request as its base config* plus `queries`, so each query runs that
 pipeline (vector, or BM25 + vector) and the per-query rankings are fused (primary weight 2, the variants
@@ -368,20 +434,30 @@ target/release/lcg-eval retrieval-render --dir crates/eval/fixtures/retrieval-v2
 until `skeleton.json` is regenerated. The order is: **freeze the generator → generate the skeleton →
 render → review → record the cassette.**
 
-**Current status.** No model key was available when this was implemented, so **the checked-in v2 is
-the skeleton only: it has not been rendered**, and `lcg-eval retrieval --corpus …/retrieval-v2`
-stops with a message saying so. Rendering, the question review and the cassette are maintainer
-steps. The Rust tests exercise the whole pipeline (checks, loader, ingest, report) against a
-template-prose test double built in a scratch directory; that prose is never checked in, and a test
+**Current status.** The checked-in v2 is rendered. `render.json` records the details:
+
+- **Render model:** `claude-sonnet-5-5`.
+- **Prompt version:** `retrieval-v2-render-1`.
+- **Model calls:** 631.
+- **Rendered on:** 2026-11-18.
+- **Versions:** corpus `meridian-notebook-2`, questions `meridian-questions-4`.
+
+The Rust tests exercise the whole pipeline (checks, loader, ingest, report) against a
+template-prose test double built in a scratch directory. That prose is never checked in, and a test
 fails if a checked-in `render.json` names it.
 
 ### Human review of the questions
 
-`review.json` is a template that lists a seeded, stratified sample (6 questions per category, 42 in all, at least 10 %
+`review.json` lists a seeded, stratified sample (6 questions per category, 42 in all, at least 10 %
 of the set) with three verdicts per question: *ground truth correct*, *note relevance correct*, *key
-fact correct*, plus the reviewer, date, error rate and the question-set version and hash. **The
-checked-in record is `pending` with empty verdicts: no human has reviewed it, and neither the
-generator nor the renderer ever writes verdicts.** After rendering, `retrieval-render` fills
+fact correct*, plus the reviewer, date, error rate and the question-set version and hash.
+
+**The checked-in record is `reviewed`.**
+- **Reviewed on:** 2026-11-18, against `meridian-questions-4`.
+- **Verdicts:** all 126 (3 for each of the 42 sampled questions) are filled.
+- **Error rate:** 0, against the 5 % threshold.
+
+Neither the generator nor the renderer ever writes verdicts. After rendering, `retrieval-render` fills
 `questions_hash` and each sampled question's text (only while the record is pending; a record marked
 reviewed is never modified) so the reviewer can read the questions in one place. The fixture counts as reviewed only
 once a maintainer fills every verdict, sets `status` to `reviewed`, and records `reviewer`,
@@ -393,12 +469,12 @@ skeleton and (once rendered) the question set's hash, that a pending record has 
 
 ### Recording the v2 cassette (free re-runs)
 
-Ingesting v2 means one `knowledge_process_chunk` call per chunk (several hundred once rendered; the
-dry run prints the exact number), each at least one extraction-LLM call.
-Record them once and replay forever (cassettes: [ADR-0044](adr/0044-llm-cassette-record-replay-seam.md)):
+Ingesting v2 means one `knowledge_process_chunk` call per chunk (several hundred; the dry run
+prints the exact number), each at least one extraction-LLM call.
+Record them once and replay them after that (cassettes: [ADR-0044](adr/0044-llm-cassette-record-replay-seam.md)):
 
 ```bash
-# once the prose is rendered, with a local or live extractor and a real embedder
+# with a local or live extractor and a real embedder
 LCG_EVAL_EMBEDDER_HTTP=http://127.0.0.1:8080 \
 LCG_EVAL_RECORD_CASSETTE=crates/eval/fixtures/retrieval-v2/cassette.jsonl \
   crates/eval/scripts/07-retrieval-eval.sh --corpus crates/eval/fixtures/retrieval-v2
@@ -409,10 +485,23 @@ After that, `07-retrieval-eval.sh --corpus crates/eval/fixtures/retrieval-v2` re
 extraction requests**. The cassette is keyed by extraction input, not by corpus hash, so if the
 corpus changes, the changed chunks **fail loudly with a cassette miss that names the note and
 chunk** and the run stops; nothing falls back to a live model. The cassette is recorded against the
-corpus hash the report prints (hash in the report header, after rendering); write that hash
-next to the file when committing it. Expect a few MB; if it is too large for the repository, keep it
-in external storage and set `LCG_EVAL_REPLAY_CASSETTE` instead of using the sidecar path.
-**The recording needs a rendered corpus and an extraction endpoint (a local extractor is fine); it is a maintainer step and has not been done yet.**
+corpus hash the report prints (hash in the report header); write that hash next to the file when
+committing it. If a cassette is too large for the repository, keep it in external storage and set
+`LCG_EVAL_REPLAY_CASSETTE` instead of using the sidecar path.
+
+**The v2 cassette is committed** as `crates/eval/fixtures/retrieval-v2/cassette.jsonl`, about
+15 MB. The fixture's README records how it was made:
+
+- **Recorded:** 2026-11-18, commit `5e874c3c`.
+- **Extractor:** `claude-haiku-4-5-20251001`.
+- **Embedder:** BGE-base-en-v1.5.
+- **Corpus hash:** `da41ea92487ba4fc`.
+
+It predates 0.20.0. The
+[0.20.0 release notes](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.20.0.md)
+say recorded extraction cassettes must be re-recorded because the edge prompt changed (#816), and a
+cassette is keyed by prompt. Record a fresh one before relying on a v2 replay against the current
+service. The latest recorded runs (E16, E17 and the 0.24.0 release check) extracted live.
 
 ### Question format
 
@@ -516,11 +605,15 @@ target/release/lcg-eval retrieval \
 |---|---|
 | `--corpus <DIR>` | Fixture directory (default `crates/eval/fixtures/retrieval`, v1; the full corpus is `crates/eval/fixtures/retrieval-v2`). |
 | `--k <N>` | Shared cut-off, 1–100 (default 10). |
-| `--configs <LIST>` | Subset of the six configuration ids. |
-| `--service-bin`, `--embedder-http/--embedder-uds`, `--extractor-http/--extractor-uds` | How the spawned LCG service is configured. |
+| `--configs <LIST>` | Comma-separated subset of the 16 accepted configuration ids. The default is the 6 default-run ids: `lcg-passages`, `lcg-passages-variants`, `lcg-entities-facts`, `qmd`, `qmd-rerank` and `lcg-entities-facts-belief`. The other 10 are opt-in, as described in [What it measures](#what-it-measures) and [Comparing the passage stages](#comparing-the-passage-stages-rerank-and-query-expansion). |
+| `--service-bin`, `--embedder-http/--embedder-uds`, `--extractor-http/--extractor-uds`, `--reranker-http/--reranker-uds`, `--expander-http/--expander-uds` | How the spawned LCG service is configured. |
 | `--embedding-profile <LIST>` | Embedding [instruction profile(s)](configuration.md#embedding-instruction-profiles) to measure, e.g. `none,bge-v1.5`. See [Comparing embedding profiles](#comparing-embedding-profiles). |
 | `--replay-cassette <PATH>` / `--record-cassette <PATH>` | Replay or record ingest extraction ([cassettes](testing-and-evaluation.md#recordreplay-cassettes)) for a free, repeatable LCG ingest. |
-| `--ingest-concurrency <N>` | Keep up to N `knowledge_process_chunk` calls in flight during ingest (integer ≥ 1, default 1 — sequential, unchanged). Each call has its own socket connection. Applies to every embedding profile's ingest. Forced to 1 under `--replay-cassette`. See [Ingest concurrency](#ingest-concurrency). |
+| `--ingest-concurrency <N>` | Keep up to N `knowledge_process_chunk` calls in flight during ingest (integer ≥ 1, default 1 — sequential, unchanged). Each call has its own socket connection. Applies to every embedding profile's ingest. Forced to 1 under `--replay-cassette`, unless `--ordered-ingest` is given. See [Ingest concurrency](#ingest-concurrency). |
+| `--ordered-ingest` | Ingest through `knowledge_process_batch`. Up to `--ingest-concurrency` chunks extract at once, but they commit in manifest order, so the graph is the N = 1 graph and a cassette may replay at N > 1. A replay fails on any cassette miss. See [Ordered ingest](#ordered-ingest-1006). |
+| `--ordered-batch-size <N>` | Chunk items per `knowledge_process_batch` call (integer ≥ 1, default 128). |
+| `--ontology <FILE>`, `--ontology-mode open\|strict`, `--keep-workspace <DIR>` | Ingest under an ontology and keep the workspace for `graph-integrity` and `graph-qa`; see [Ingesting under an ontology and keeping the workspace](#ingesting-under-an-ontology-and-keeping-the-workspace-821). |
+| `--anthropic-base-url`, `--anthropic-endpoint` | The judge's model provider; see [Model provider](#model-provider-judge-planner-reader). |
 | `--qmd-bin`, `--qmd-index` | qmd executable and named index. The default index name includes the corpus hash (`lcg-eval-<corpus_version>-<hash8>`), so a changed corpus gets a fresh index. qmd keeps a collection's original directory: if you pass your own `--qmd-index` and reuse it after changing `--corpus` or editing notes, the run warns, and you must remove the old collection or pick a new name. |
 | `--judge-model`, `--judge-cache`, `--no-grounded` | Grounded-evidence judge (needs `ANTHROPIC_API_KEY`); verdicts are cached so re-runs cost nothing. Without a key the grounded columns are **skipped**, not zero. |
 | `--out <DIR>` | Write `report.md` and `report.json` (and `compare.md` / `ranked.jsonl` when those flags are used). A stale `compare.md` or `ranked.jsonl` left by an earlier run in the same directory is removed first, so the directory never mixes runs. |
@@ -572,12 +665,37 @@ Caveats at N > 1:
   four chunks sharing one entity, recorded with all in flight, replayed one at a time): 0 `extract`
   misses, 0 `classify_*` misses, 3 of 3 `consolidate_summary` misses. The service swallows those
   misses (bounded fallback, an stderr line), so such a replay finishes with exit 0 and a possibly
-  different graph; the eval has no miss counter. Record at the default N = 1 when you need a
-  cassette that replays exactly.
-- **Replay always runs at N = 1.** With `--replay-cassette`, `--ingest-concurrency` is overridden
-  with a warning, and the report states the value actually used (`meta.ingest_concurrency`) next to
-  what you asked for (`meta.ingest_concurrency_requested`). Replaying an `order_dependent` cassette
-  also warns.
+  different graph. This pool path does not check the service's miss count. Record at the default
+  N = 1, or through `--ordered-ingest` (below), when you need a cassette that replays exactly.
+- **On the pool path, replay always runs at N = 1.** With `--replay-cassette` and no
+  `--ordered-ingest`, `--ingest-concurrency` is overridden with a warning, and the report states
+  the value actually used (`meta.ingest_concurrency`) next to what you asked for
+  (`meta.ingest_concurrency_requested`). Replaying an `order_dependent` cassette also warns.
+  `--ordered-ingest` keeps the requested N under replay.
+
+### Ordered ingest (#1006)
+
+`--ordered-ingest` sends the same chunk calls through `knowledge_process_batch`
+([ADR-1006](adr/1006-ordered-extraction-pipeline.md)):
+
+- **Extraction and commit.** Up to `--ingest-concurrency` N chunks extract at once, but they commit
+  in manifest order. The graph is therefore the N = 1 graph, and the concurrency caveats above don't apply.
+- **Batches.** The batches go over one connection, `--ordered-batch-size` chunk items per call
+  (default 128). Each call's timeout is 120 s per item, and never less than a single chunk call's
+  900 s.
+- **Cassettes.** A cassette recorded this way is marked sequential, not `order_dependent`, and so
+  is a kept workspace's manifest. Replay keeps the requested N.
+- **After ingest, `lcg-eval` checks two things:**
+  - **The miss gate:** it reads `knowledge_status.cassette_misses`. A replay with any miss fails the
+    run, and so does a replay against a service that reports no miss count (a build without #1006).
+  - **The graph fingerprint:** it writes `graph_fingerprint.json` into `--out`, or
+    `graph_fingerprint-<profile>.json` with several embedding profiles. The report's
+    `meta.ordered_ingest` carries the fingerprint, entity, edge and exact-name-duplicate counts, and
+    the miss total. Two runs whose fingerprints match built the same graph.
+
+The 0.24.0 release check is the recorded run of this path: N = 4, with the replay at N = 1 and
+N = 8 giving the same fingerprint. Its figures are in
+[Retrieval Experiments: Current standing](retrieval-experiments.md#current-standing).
 
 ## Input digests (`inputs`)
 
@@ -603,7 +721,7 @@ not use that input) and `unknown` (it does, but its identity could not be determ
 ## Comparing two runs
 
 ```sh
-lcg-eval retrieval --corpus fixtures/retrieval-v2 ... --out run-b --compare run-a/report.json
+lcg-eval retrieval --corpus crates/eval/fixtures/retrieval-v2 ... --out run-b --compare run-a/report.json
 ```
 
 `--compare` reads the earlier report before anything is started or spent, runs the new evaluation,
@@ -702,7 +820,7 @@ stage delta. All baselines send `rerank: false, expand: false`.
 
 They are **not** in the default configuration list: they need a reranker (and for expansion an LLM)
 reachable from the spawned service, which is normally the CoreML sidecar started with a rerank model
-(see [`native/local-inference/README.md`](../native/local-inference/README.md#reranker-v1rerank)).
+(see [`native/local-inference/README.md`](https://github.com/liminisapp/liminis-context-graph/blob/main/native/local-inference/README.md#reranker-v1rerank)).
 
 ```sh
 lcg-eval retrieval --corpus crates/eval/fixtures/retrieval-v2 \
@@ -719,26 +837,30 @@ under the stage's name would silently report `lcg-passages` numbers. The report'
 gives, for each stage, the paired nDCG@k difference against the matching un-staged baseline (`lcg-passages-raw` / `lcg-passages-belief`, else `lcg-passages`) per category with a 95%
 bootstrap interval (and expansion on top of `lcg-passages-rerank`), plus the four rerank acceptance checks:
 paraphrase gain with an interval above zero, overall not lower, temporal interval including or exceeding
-zero, and p50 ≤ 150 ms. Take acceptance numbers only after #790 (embedding roles) is in the build under
-test, and hybrid BM25 + vector (#789) has landed, but the eval has no configuration for rerank or expansion on top of hybrid yet, so that half of the comparison is still to be done.
+zero, and p50 ≤ 150 ms. The eval has no configuration for rerank or expansion on top of hybrid
+BM25 + vector (#789), so that comparison has not been made.
 
 ### When to use each stage
 
-Rerank is measured; expansion is not yet. The maintainer's v2 and v1 numbers (Apple silicon, mxbai Core ML
-model) are in [ADR-0796](adr/0796-passage-rerank-and-query-expansion.md#belief-aware-first-stage-maintainer-head-2471ad5d):
+Both stages have recorded runs; the results are in [Retrieval Experiments](retrieval-experiments.md):
+rerank in E8 and E10, expansion in E6. The maintainer's rerank numbers (Apple silicon, mxbai Core ML
+model) are also in [ADR-0796](adr/0796-passage-rerank-and-query-expansion.md#belief-aware-first-stage-maintainer-head-2471ad5d):
 `lcg-passages-belief-rerank` scores 0.759 nDCG@10 on v2 against 0.653 for `lcg-passages-belief` (+0.106
 [+0.073, +0.142]) and 0.935 against 0.894 on the v1 holdout, at about 1.9 s p50 (not the 150 ms budget).
 
 - **Rerank** is aimed at paraphrase questions (a role or description instead of a name). Its blend keeps
-  superseded notes below their replacements, so it is designed not to repeat qmd's temporal collapse
-  (`qmd-rerank` 0.293 vs `lcg-passages` 0.628). Measured on v2 with the belief-aware first stage, temporal
+  superseded notes below their replacements, so it is designed not to repeat qmd's temporal collapse.
+  On v2 temporal, E1 records `qmd-rerank` at 0.335 against 0.628 for `lcg-passages`. ADR-0796's
+  context quotes 0.293 for `qmd-rerank`, and the records don't explain the difference. Measured on v2 with the belief-aware first stage, temporal
   is 0.800 against 0.745 for `lcg-passages-belief` (the 0.85 target was not reached; accepted as a
   follow-up), so it does not collapse. Use it for deliberate searches by role or description, not
   search-as-you-type (about 1.9 s p50 at the default 50 candidates).
-- **Query expansion** is expected to cost on the order of a second (unmeasured). It is recommended **only if** the measurements show it improving
-  some category with a paired interval above zero beyond what rerank already gives; if no category
-  justifies it, the ADR says so and it should not be used. Either way it is for deliberate agent searches,
-  never search-as-you-type.
+- **Query expansion** was measured once, in E6, with Apple Foundation Models as the expander and
+  bge-reranker-base for rerank. `lcg-passages-expand` scored 0.545 against 0.574 for
+  `lcg-passages`, and expansion stays opt-in and unproven. Its latency is not recorded. Use it
+  **only if** a measurement shows it improving some category, with a paired interval above zero,
+  beyond what rerank already gives. Either way it is for deliberate agent searches, never
+  search-as-you-type.
 
 ## Reading the report
 
@@ -946,7 +1068,7 @@ workspace itself, including its WAL, is never modified.
 | `--allow-reader-errors` | off | Report a runner whose reader replies fail to parse more than 10% of the time as a warning instead of failing the run (exit 1). |
 | `--planner-model`, `--reader-model` | `claude-haiku-4-5-20251001` | Through the provider configuration above. |
 | `--llm-cache <FILE>` | `graph-qa-llm-cache.jsonl` | The response cache. |
-| `--embedder-*`, `--embedding-profile`, `--reranker-*`, `--service-bin` | | As for `retrieval`; the embedder must be the ingest embedder (exit 3 otherwise, unless `--allow-embedder-mismatch`). `--embedding-profile` defaults to the one recorded in the workspace manifest, and a different one is refused (exit 3). |
+| `--embedder-http`/`--embedder-uds`, `--embedding-profile`, `--reranker-http`/`--reranker-uds`, `--service-bin` | | As for `retrieval`; the embedder must be the ingest embedder (exit 3 otherwise, unless `--allow-embedder-mismatch`). `--embedding-profile` defaults to the one recorded in the workspace manifest, and a different one is refused (exit 3). |
 | `--qmd-bin`, `--qmd-index` | `qmd`, `lcg-eval-<corpus>-<hash8>` | For the `qmd` runner. |
 | `--k`, `--concurrency` | 10, 6 | Passages per question; parallel model calls. |
 | `--bootstrap-seed`, `--bootstrap-resamples` | 788, 10000 | Paired bootstrap, as in `retrieval` (ADR-0788). |
@@ -1069,17 +1191,20 @@ Graph-QA numbers (E13 and later) are produced this way, and only this way:
    uncovered question then fails the run (exit 4).
 
 3. **Report `route` on E13 and on E13/test** from the Overall table, with the paired differences
-   against `passages`. The E13 reference is route v5 at 0.915 (E13) and 0.940 (E13 test). It was
-   measured before the #817 prompt change, so a fresh extraction is needed to compare
-   (#823 and #824).
+   against `passages`.
+   - **E13 reference:** route v5 at 0.915 (E13) and 0.940 (E13 test), measured before the #817
+     prompt change.
+   - **Fresh extraction:** E17 (2026-11-22) is the fresh extraction under #816, #823 and #824. Route
+     scored 0.964 on E13 and 0.968 on E13/test.
+   - **Full table:** [Retrieval Experiments: Current standing](retrieval-experiments.md#current-standing).
 
 `graph-integrity --workspace <ws>` reads the same workspace (see
 [graph-integrity-evaluation.md](graph-integrity-evaluation.md)).
 
 ## Out of scope
 
-This eval measures retrieval; it does not change it. Query expansion,
-position-aware reranker blending and an explain trace are follow-up work that plugs in as new
-configurations. Context assembly baselines (#734), document mode (#733) and retrieval
+This eval measures retrieval; it does not change it. Query expansion and position-aware reranker
+blending have since landed as opt-in configurations (#796, above). An explain trace is follow-up
+work. Context assembly baselines (#734), document mode (#733) and retrieval
 restricted to primary sources (#752) are separate. Design record:
 [ADR-0754](adr/0754-retrieval-eval-architecture.md).
