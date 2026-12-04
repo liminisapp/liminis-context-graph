@@ -36,9 +36,10 @@ and the results of the last run are on
   (`LCG_EVAL_VENV`). `01-start-server.sh` starts `mlx-community/Qwen3.6-27B-4bit` from it on
   port 8765 (`LCG_EVAL_MODEL`, `LCG_EVAL_PORT`).
 - **`export ANTHROPIC_API_KEY=sk-ant-...`** before `04`, `05` and `06`. Every hosted leg and the
-  judge need it; `03` unsets it on purpose.
+  judge need it; `03` unsets it on purpose (see step 3 for the other variables that start a judge).
 - **Where files go.** Cassettes, judge caches and reports are written in the repository root
-  (`LCG_EVAL_REPO` points the scripts at another checkout). Logs and scratch files go to
+  (`LCG_EVAL_REPO` points the scripts at another checkout), except `03`'s capture report, which goes
+  to `LCG_EVAL_WORK`. Logs and scratch files go to
   `LCG_EVAL_WORK` (default `/tmp/eval248`), which must be owned by you.
 - **Quiesce the machine.** Local inference is bound by memory bandwidth, so a concurrent build or
   test run makes latency read pessimistic. `02` reports the load and names busy processes.
@@ -69,7 +70,10 @@ crates/eval/scripts/06-ontology-matrix.sh                            # open and 
    projects the full-corpus runtime. It exits nonzero if reasoning text comes back or the
    projected time per chunk exceeds `LCG_EVAL_MAX_CHUNK_S` (default 60 s).
 3. **`03-capture-qwen.sh [N]`** records the local model's cassette, `qwen3.6-27b.jsonl`, with no
-   hosted spend: it unsets `ANTHROPIC_API_KEY`, so no judge runs. With one backend the printed
+   hosted spend: it unsets `ANTHROPIC_API_KEY`. `lcg-eval` also builds a judge when
+   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or `LCG_ANTHROPIC_ENDPOINT` is set, which `03`
+   does not unset, so unset those too if you have them, or the capture pays for three judge calls
+   per chunk. With one backend the printed
    F1 is a self-comparison and means nothing; the cassette is the output. It moves an existing
    cassette aside first, then fails if the error rate is over 10% or fewer than 90% of the
    chunks were recorded. The 25-chunk validation run writes the same file, so run the full
@@ -102,8 +106,10 @@ while judging pays only for the verdicts it had not cached. Other overrides
 
 ### `04-full-run.sh` and `05-score-only.sh`
 
-These two run the freeform arm with reference judging only, writing `eval_report_248.json` and
-using the judge cache `eval_judge_cache_248.jsonl`.
+These two run the freeform arm with reference judging by default (`LCG_EVAL_JUDGE_MODE=both`
+adds the pairwise pass), writing `eval_report_248.json` and using the judge cache
+`eval_judge_cache_248.jsonl`. Both names are fixed in the scripts, so neither can pick up a run
+that `06` made.
 
 - **`04-full-run.sh`** replays `baseline` from `anthropic-<model>.jsonl` and `qwen` from
   `qwen3.6-27b.jsonl`, runs `candidate` live, and records it to `anthropic-<model>.candidate.jsonl`.
@@ -124,8 +130,9 @@ using the judge cache `eval_judge_cache_248.jsonl`.
   flag to skip that. `04` checks only that the qwen cassette is non-empty, so make sure it is the
   full capture from step 3, not the 25-chunk one.
 - **`05-score-only.sh`** replays all three freeform cassettes (`baseline`, `candidate`, `qwen`)
-  and makes judge calls only, with no extraction. Use it to finish a run whose judging died, or
-  to re-score: `LCG_EVAL_JUDGE_MODE=both` adds the pairwise pass. Replaying both hosted legs is
+  and makes judge calls only, with no extraction. Use it to finish an `04` run whose judging
+  died, or to re-score `04`'s cassettes. To resume a `06` run, re-run `06`: it replays complete
+  cassettes and reuses its own judge cache. Replaying both hosted legs is
   safe because they were recorded as two separate live runs. It refuses to start without
   `ANTHROPIC_API_KEY` unless `LCG_EVAL_ALLOW_NO_KEY=1` (for a fully cached re-score).
 
@@ -243,6 +250,6 @@ Under either script:
   run judged F1 moved less than 1 point between freeform and `open` while strict-string edge F1
   rose 36–60%, so look at both.
 
-The commands and narrative specific to the July 2026 run (resuming its failed local leg, replaying
-its cassettes, and its pairwise pass) are kept in
+The commands and narrative specific to the July 2026 run (its "Resuming a partial run" steps for
+the failed local leg, replaying its cassettes, and its pairwise pass) are kept in
 [`eval-full-corpus-runbook-2026-07.md`](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/history/eval-full-corpus-runbook-2026-07.md).
