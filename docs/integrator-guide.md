@@ -100,13 +100,16 @@ order (considered and declined, [ADR-0914](adr/0914-declined-pipelining-on-one-c
 
 **Timeouts.** Ingest time is dominated by the embedder and the LLM, so there is no fixed bound.
 Pass your budget as **`deadline_ms`** (feature `process_deadline`): a request that cannot reach
-commit in time fails with code `-32006` and **writes nothing**, so a retry is safe, and a
-`knowledge_process_document` that hits it is resumable: resend the same document while
+commit in time fails with code `-32006` (if the deadline passes after commit has begun, the commit
+finishes and the result says `"deadline_exceeded": true`). A `knowledge_process_chunk` that fails
+this way has written nothing, so a retry is safe. A `knowledge_process_document` leaves the units it
+already extracted as pending (never believed) rows and is resumable: resend the same document while
 `units_done` grows. Alternatively, send `"_progress_token": "x"` and treat silence as the timeout;
 the service streams progress lines and a `heartbeat` about every 10 seconds. If a call times out
-client-side, **close the connection** and retry on a new one: closing cancels the original before
-its commit, and an identical `knowledge_process_chunk` still in flight is joined rather than
-extracted twice (`"joined": true`, feature `chunk_join_inflight`). Keep reading while a request
+client-side, **close the connection** and retry on a new one: closing cancels the original if it
+has not reached commit (a commit already under way finishes, and the identical retry is then a
+no-op, `unchanged_noop`), and an identical `knowledge_process_chunk` still in flight is joined
+rather than extracted twice (`"joined": true`, feature `chunk_join_inflight`). Keep reading while a request
 runs; a client that stops reading is treated as disconnected. See
 [Deadline](ipc-mcp-reference.md#deadline-deadline_ms-issue-914) and
 [Joining a duplicate in-flight request](ipc-mcp-reference.md#joining-a-duplicate-in-flight-request-issue-914).
