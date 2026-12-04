@@ -46,6 +46,23 @@ pub enum TelemetryEvent {
         max_tokens: u32,
         thinking_default: bool,
     },
+    /// A transient-failure retry or give-up on an extractor call (#1015, ADR-1015). `call` is
+    /// `extract_entities`, `extract_edges`, `consolidate_summary`, `judge_duplicates`,
+    /// `classify_entities` or `classify_relations`; `backend` is `anthropic`, `oai_http` or
+    /// `oai_uds`; `reason` is `rate_limited` (HTTP 429/503/529, `status` set) or `transport` (no
+    /// response arrived, `status` absent); `outcome` is `retry` (`attempt` is the retry about to
+    /// be made, `delay_ms` the wait before it) or `give_up` (`attempt` is the number of retries
+    /// already made).
+    LlmRetry {
+        ts_ms: u64,
+        call: String,
+        backend: String,
+        reason: String,
+        status: Option<u16>,
+        outcome: String,
+        attempt: u32,
+        delay_ms: u64,
+    },
     WalAppend {
         ts_ms: u64,
         duration_us: u64,
