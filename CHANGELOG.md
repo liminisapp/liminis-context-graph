@@ -9,6 +9,24 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-04
+
+**A patch release that makes extraction ride out throttling and dropped connections (#1015).** Every extractor backend (Anthropic, OpenAI-compatible HTTP and the UDS sidecar) now retries HTTP 429/503 (and 529 on Anthropic), and a request that fails before any response arrives, with jittered exponential backoff that honours `Retry-After`. That covers all six call types. A throttled run builds the same graph as an unthrottled one, so the 0.24.x extraction and consolidation concurrency is safe on a rate-limited endpoint. No storage migration, `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no feature string or response field is added. Full release notes: [`docs/releases/0.24.2.md`](docs/releases/0.24.2.md).
+
+### Upgrading
+
+- **Drop-in from 0.24.1.** Nothing to migrate. Retry is on by default (`LCG_EXTRACTION_RETRIES=3`, `0` disables it). If you match on extractor error text, see Changed below: after a retry the final error names the retries, and the Anthropic classify, judge and consolidation errors now read `chat completion HTTP <status>: <body>`.
+
+### Added
+
+- **Every extractor backend retries throttling and transient connection failures (#1015, [ADR-1015](docs/adr/1015-shared-transient-retry-for-extractor-backends.md)).** The OpenAI-compatible backend (`LCG_EXTRACTION_URL` / `--extractor-http`, and the UDS sidecar) used to fail a call on the first HTTP 429; the Anthropic backend retried only 429/529 on fixed delays, ignoring `Retry-After`. Now one policy covers both backends and all six call types (entity and edge extraction, summary consolidation, the dedup judge, entity and relation classification): HTTP 429 and 503 (and 529 on Anthropic) and a request that fails before any response arrives (refused or reset connection, DNS or TLS failure, the peer closing early) are retried with jittered exponential backoff, honouring `Retry-After`. A client-side timeout, 502/504 and every other 4xx/5xx are not retried. A throttled run now builds the same graph as an unthrottled one, so raising `LCG_EXTRACTION_CONCURRENCY` / `LCG_CONSOLIDATION_CONCURRENCY` against a rate-limited endpoint is safe, and an integrator no longer needs to pin extraction concurrency to 1 for that reason.
+  - New `LCG_EXTRACTION_RETRIES` (default `3`, `0` disables retry) and `LCG_EXTRACTION_RETRY_MAX_BACKOFF_MS` (default `30000`), read per request; see [Configuration](docs/configuration.md).
+  - New `llm_retry` telemetry event (per retry and per give-up, with call type, backend, reason `rate_limited`/`transport` and status) so an operator can see throttling; see [Telemetry](docs/telemetry.md#llm_retry).
+
+### Changed
+
+- **Final extractor errors name the retries.** After at least one retry an exhausted call fails with e.g. `entity extraction HTTP 429 (after 3 retries)` or `entity extraction failed after 3 retries: transport error: …`; with no retry the text is unchanged. The Anthropic classify, judge and consolidation calls now report `chat completion HTTP <status>: <body>` instead of the HTTP client's `HTTP status client error` text. Clients matching on the old strings should match the status instead.
+
 ## [0.24.1] - 2026-12-03
 
 **A patch release that speeds up summary consolidation without changing the graph (#1012).** After 0.24.0 moved extraction off the critical path, consolidation became the bottleneck of an ordered rebuild: a unit merged its entities' summaries one at a time. Merges into different entities never depend on each other, so they now run up to four at once, and merges into one entity stay in order. Every request sent to the model is byte-identical to 0.24.0, so the graph is the same and recorded cassettes replay unchanged. No storage migration, `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no feature string is added. Full release notes: [`docs/releases/0.24.1.md`](docs/releases/0.24.1.md).
