@@ -815,6 +815,64 @@ async fn neighbors_unpaged_is_unchanged_and_bad_cursors_are_refused() {
     assert_eq!(e["data"]["reason"], "invalid_cursor");
 }
 
+/// A legacy (unpaged) neighbors read cut by the ceiling must mint a continuation whatever
+/// `fields` projects: with `fields: ["fact"]` the edge values carry no `uuid`, and the cursor must
+/// still resume where the cut was made (the walk loses no edge).
+#[tokio::test]
+async fn cut_unpaged_neighbors_continue_when_fields_omit_uuid() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    let conn = db.connect().unwrap();
+    conn.insert_entity(&entity("hub", None, 0)).unwrap();
+    let n = 40;
+    for i in 0..n {
+        let nb = format!("nb-{i:03}");
+        conn.insert_entity(&entity(&nb, None, 0)).unwrap();
+        let mut e = edge(&format!("h{i:03}"), "hub", &nb, "LINKS", i as i64);
+        e.fact = format!("fact-{i:03} {}", "x".repeat(300));
+        conn.insert_relates_to_edge(&e).unwrap();
+    }
+    let m = "knowledge_get_entity_neighbors";
+    let mut facts = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut cuts = 0;
+    loop {
+        let mut p = json!({
+            "entity_uuid": "hub", "num_results": 100,
+            "fields": ["fact"], "node_fields": ["uuid"],
+        });
+        if let Some(c) = &cursor {
+            p["cursor"] = json!(c);
+        }
+        // 16 MiB / 4096 = the 4 KiB floor, so a page of ~340-byte edges must be cut.
+        let r = lcg_core::response_limits::with_ceiling_divisor(4096, ok(&s, m, p)).await;
+        for e in r["edges"].as_array().unwrap() {
+            assert!(
+                e.get("uuid").is_none(),
+                "fields must project uuid away: {e}"
+            );
+            facts.push(e["fact"].as_str().unwrap()[..8].to_string());
+        }
+        if r["truncated"] == json!(true) {
+            cuts += 1;
+        }
+        match r["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => {
+                assert!(r.get("next_cursor").is_none_or(|v| v.is_null()));
+                break;
+            }
+        }
+    }
+    assert!(cuts >= 1, "the ceiling should have cut the read");
+    facts.sort();
+    let expect: Vec<String> = (0..n).map(|i| format!("fact-{i:03}")).collect();
+    assert_eq!(
+        facts, expect,
+        "every edge exactly once across the cut pages"
+    );
+}
+
 // ── ranked searches ──────────────────────────────────────────────────────────────────────────
 
 fn widget(conn: &Conn, i: usize) {

@@ -703,6 +703,9 @@ pub(super) async fn get_entity_neighbors(
         /// cursor position after an edge is built on demand (one per reply), not per edge.
         snap_all: Option<Vec<String>>,
         snap_idx: Vec<Option<usize>>,
+        /// The uuid of each edge, taken before `fields` projection (which may drop `uuid`), so a
+        /// cut legacy read can mint its continuation whatever `fields` asked for.
+        edge_uuids: Vec<String>,
     }
 
     let db = load_db(&state)?;
@@ -854,6 +857,10 @@ pub(super) async fn get_entity_neighbors(
                     .flatten()
             })
             .collect();
+        let edge_uuids: Vec<String> = edge_values
+            .iter()
+            .map(|v| v["uuid"].as_str().unwrap_or_default().to_string())
+            .collect();
         let snap_idx: Vec<Option<usize>> = edge_values
             .iter()
             .map(|v| v["uuid"].as_str().and_then(|u| snap_index.get(u).copied()))
@@ -903,6 +910,7 @@ pub(super) async fn get_entity_neighbors(
             legacy_node_uuids,
             snap_all,
             snap_idx,
+            edge_uuids,
         })
     })
     .await??;
@@ -912,10 +920,7 @@ pub(super) async fn get_entity_neighbors(
     // The cursor after the first `k` edges of this page.
     let legacy_remaining = |k: usize| -> Option<Value> {
         // A cut legacy read continues as a snapshot of the edges it did not return.
-        let rest: Vec<String> = f.edges[k..]
-            .iter()
-            .filter_map(|e| e["uuid"].as_str().map(str::to_string))
-            .collect();
+        let rest: Vec<String> = f.edge_uuids[k..].to_vec();
         (!rest.is_empty()).then(|| snap_pos(&rest))
     };
     let cursor_after = |k: usize| -> Option<Value> {
