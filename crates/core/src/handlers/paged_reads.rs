@@ -22,7 +22,7 @@ const PAGE_KEYS_OVERHEAD: usize = 96;
 ///
 /// `cursor_after(k)` is the cursor position that continues after the first `k` items of this
 /// page (`k == items.len()` is the position after the whole page, `None` when nothing follows).
-/// `paged` is true when the request carried `cursor` or `fields`: only then, or when the guard
+/// `paged` is true when the request carried `cursor` (`fields` alone does not page these reads): only then, or when the guard
 /// cuts the page, does the reply carry `next_cursor` (byte-identity for plain calls).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish(
@@ -204,7 +204,7 @@ fn edges_to_values(
 /// `knowledge_list_relationships`: keyset-paged, filterable (ADR-1034). The page size, order and
 /// every filter are pushed into the storage query; nothing is sliced in memory.
 ///
-/// Unpaged calls (no `cursor`, no `fields`) keep the legacy `uuid DESC` order and `num_results`
+/// Unpaged calls (no `cursor`) keep the legacy `uuid DESC` order and `num_results`
 /// cap byte-for-byte; paged calls walk `created_at ASC, uuid ASC` (NULL `created_at` last).
 pub(super) async fn list_relationships(
     req: &IpcRequest,

@@ -2263,8 +2263,10 @@ minted by another read, or one replayed with different membership params fails w
 on these reads). A keyset cursor replayed after the last row returns an empty page with
 `next_cursor: null`.
 
-`next_cursor` appears when the request carried `cursor` (an empty string counts) or `fields`, or
-when the guard cut the page; a plain call under the ceiling returns exactly the result it always
+`next_cursor` appears when the request carried `cursor` (an empty string counts) or when the guard
+cut the page; `fields` alone does not put these seven reads in paged mode (their `fields` replies
+were already unpaged, so they stay byte-identical; only `knowledge_get_episodes` and
+`knowledge_list_entities` also page on `fields`); a plain call under the ceiling returns exactly the result it always
 did (no `next_cursor`, no `truncated`). `truncated: true` appears **only** when the ceiling cut the
 page. `count` is always the number of items in the page.
 

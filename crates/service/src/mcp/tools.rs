@@ -120,7 +120,7 @@ fn page_size_prop(default: Option<u64>, what: &str) -> Value {
     let mut v = json!({
         "type": "integer", "minimum": 1,
         "description": format!(
-            "{what} In a paged call (`cursor` or `fields` present) a value above 10000 is \
+            "{what} In a paged call (`cursor` present) a value above 10000 is \
              clamped to 10000; zero or negative is invalid params."
         )
     });

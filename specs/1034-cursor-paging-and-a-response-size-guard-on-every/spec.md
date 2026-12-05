@@ -261,7 +261,7 @@ An integrator reads the reference, integrator guide and MCP tool descriptions an
 - `response_too_large` is a new error alongside `request_too_large` (`-32005`); its code is chosen at Plan, and it is distinguishable by `error.data.reason`.
 - The default ceiling is 16 MiB, matching `LCG_REQUEST_MAX_BYTES`'s default; Plan may justify a different value. Its variable name and grammar follow the existing byte-limit variables.
 - The row ceiling is optional per the issue; the plan decides whether to include it. If included, it is reported in capabilities; if not, capabilities say so.
-- As in ADR-0667, `next_cursor` is emitted only when the request carries `cursor` (or `fields`), except that a size-guard truncation always emits `truncated: true` and `next_cursor` so the caller can continue.
+- As in ADR-0667, `next_cursor` is emitted only when the request carries `cursor` (for the seven new reads `fields` alone does not page; `get_episodes` and `list_entities` also page on `fields`), except that a size-guard truncation always emits `truncated: true` and `next_cursor` so the caller can continue.
 - "Every read" in the guard means every read-scope method, including those not listed for paging; Plan enumerates them and assigns each to "pageable, truncate" or "not pageable, fail with `response_too_large`".
 - Walk ordering is deterministic but its exact key is a Plan decision, since `knowledge_walk` results are produced by traversal.
 - Only the keys that change membership or order (group scope, filters, query, kind) enter the cursor's shape check; `fields` does not (consistent with ADR-0667).

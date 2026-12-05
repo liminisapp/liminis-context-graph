@@ -391,9 +391,7 @@ pub fn parse_created_pos(pos: &Value) -> Result<(Option<i64>, String), Error> {
 /// anything else is kept verbatim behind a `~` marker.
 pub fn pack_uuid(u: &str) -> String {
     match uuid::Uuid::parse_str(u) {
-        Ok(id) if id.hyphenated().to_string() == u.to_ascii_lowercase() && u.len() == 36 => {
-            id.simple().to_string()
-        }
+        Ok(id) if id.hyphenated().to_string() == u => id.simple().to_string(),
         _ => format!("~{u}"),
     }
 }
@@ -621,6 +619,10 @@ mod tests {
         let packed = pack_uuid(&id);
         assert_eq!(packed.len(), 32);
         assert_eq!(unpack_uuid(&packed).unwrap(), id);
+        // An uppercase canonical uuid must round-trip verbatim, not come back lowercased.
+        let upper = id.to_ascii_uppercase();
+        assert!(pack_uuid(&upper).starts_with('~'));
+        assert_eq!(unpack_uuid(&pack_uuid(&upper)).unwrap(), upper);
         for raw in ["e1", "0123456789abcdef0123456789abcdef", "ABC-def"] {
             assert_eq!(unpack_uuid(&pack_uuid(raw)).unwrap(), raw);
         }

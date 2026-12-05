@@ -75,7 +75,9 @@ A generic `shape_of(tag, canonical params)` hashes the membership- and order-aff
 `edges_by_group`, `nodes_by_group`, `neighbors`, `walk`, `find_entities`, `find_relationships`.
 
 - **Emission.** `next_cursor` appears when the request carries `cursor` (an empty string counts) or
-  `fields`, or when the guard cuts; `truncated: true` only on a guard cut. A plain call under the
+  when the guard cuts (`fields` alone does not page the seven new reads, so their #1033 `fields`
+  replies stay byte-identical; `get_episodes` / `list_entities` keep ADR-0667's `cursor`, `fields`
+  or `name_prefix` rule); `truncated: true` only on a guard cut. A plain call under the
   ceiling is byte-identical to before (SC-007).
 - **Errors.** A bad cursor is `-32602` with `reason: "invalid_cursor"` (new `Error::InvalidCursor`);
   other bad arguments on these reads are `-32602` / `"invalid_params"` (`Error::InvalidArgument`).

@@ -65,7 +65,7 @@
     },
     "num_results": {
       "default": 50,
-      "description": "Page size: the maximum number of edges (and the nodes they reach) to return. In a paged call (`cursor` or `fields` present) a value above 10000 is clamped to 10000; zero or negative is invalid params.",
+      "description": "Page size: the maximum number of edges (and the nodes they reach) to return. In a paged call (`cursor` present) a value above 10000 is clamped to 10000; zero or negative is invalid params.",
       "minimum": 1,
       "type": "integer"
     }
