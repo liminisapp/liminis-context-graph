@@ -564,8 +564,8 @@ pub(super) async fn get_nodes_by_group(
 
 // ── snapshot cursors (ranked reads, the walk, and cut unpaged neighbors) ─────────────────────
 
-/// Most uuids a snapshot cursor carries. A cursor is `~70` bytes per uuid, so this bounds it at
-/// about 350 KB. Larger result sets are walked with a keyset cursor instead.
+/// Most uuids a snapshot cursor carries. A cursor is the hex of a JSON list, about 90 bytes per
+/// edge uuid and over 200 per ranked hit, so this bounds it at roughly 450 KB to 1 MB. Larger result sets are walked with a keyset cursor instead.
 pub(super) const MAX_SNAPSHOT: usize = 5000;
 
 /// `{"o":"snap","s":[...]}`: the uuids still to return, in order.
@@ -604,12 +604,48 @@ fn page_keys(mut out: Value, paged: bool, truncated: bool, next: Option<String>)
     out
 }
 
-/// Bytes of the paging keys a reply may gain, for budgeting.
-fn page_keys_overhead(tag: &str, shape: &str, pos: Option<Value>) -> usize {
-    PAGE_KEYS_OVERHEAD
-        + pos
-            .map(|p| encode_cursor(tag, shape, p).len() + 16)
-            .unwrap_or(0)
+/// Bytes a continuation cursor takes out of the reply budget (`0` when there is none). A snapshot
+/// cursor is the hex of a JSON list of the remaining uuids, about 90 bytes per edge and over 200
+/// per ranked hit, so when it alone would take more than half the ceiling the read fails with an
+/// accurate `response_too_large` instead of the misleading "a single item is larger than the
+/// limit" the item check would report.
+fn cursor_overhead(
+    method: &str,
+    tag: &str,
+    shape: &str,
+    pos: Option<Value>,
+) -> Result<usize, Error> {
+    let Some(pos) = pos else { return Ok(0) };
+    let len = encode_cursor(tag, shape, pos).len() + 16;
+    let ceiling = crate::response_limits::response_max_bytes();
+    if len > ceiling / 2 {
+        return Err(crate::read_guard::too_large(
+            method,
+            ceiling,
+            len,
+            &format!(
+                "the continuation cursor alone would be {len} bytes, more than half the limit; \
+                 raise it, lower `num_results`, or narrow the request"
+            ),
+        ));
+    }
+    Ok(len)
+}
+
+/// The largest end `t` in `[from, to]` for which `len_of(t)` is within `budget` (`len_of` grows
+/// with `t`); `from` when not even one entry fits.
+fn trim_snapshot(from: usize, to: usize, budget: usize, len_of: impl Fn(usize) -> usize) -> usize {
+    let from = from.min(to);
+    let (mut lo, mut hi) = (from, to);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if len_of(mid) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
 // ── knowledge_get_entity_neighbors ───────────────────────────────────────────────────────────
@@ -971,8 +1007,21 @@ pub(super) async fn get_entity_neighbors(
             "edge_count": k,
         })
     };
-    let overhead = page_keys_overhead(NEIGHBORS_TAG, &shape, cursor_after(1.min(n)));
-    let fit = crate::read_guard::fit_count("knowledge_get_entity_neighbors", n, overhead, reply)?;
+    // An unpaged call only pays for a cursor when the guard cuts it.
+    let m = "knowledge_get_entity_neighbors";
+    let cursor_cost = |pos| cursor_overhead(m, NEIGHBORS_TAG, &shape, pos);
+    let fit = if legacy {
+        let whole = crate::read_guard::fit_count(m, n, PAGE_KEYS_OVERHEAD, reply)?;
+        if whole.truncated {
+            let o = PAGE_KEYS_OVERHEAD + cursor_cost(cursor_after(1.min(n)))?;
+            crate::read_guard::fit_count(m, n, o, reply)?
+        } else {
+            whole
+        }
+    } else {
+        let o = PAGE_KEYS_OVERHEAD + cursor_cost(cursor_after(1.min(n)))?;
+        crate::read_guard::fit_count(m, n, o, reply)?
+    };
     let k = fit.count;
     let next = cursor_after(k);
     if fit.truncated && legacy {
@@ -1129,15 +1178,26 @@ fn finish_ranked(
     let idx: Vec<usize> = rendered.iter().map(|(_, i)| *i).collect();
     let items: Vec<Value> = rendered.into_iter().map(|(v, _)| v).collect();
     let n = items.len();
+    // A legacy call over-fetches (`origins` / belief filters) and keeps only `num_results` hits; a
+    // continuation covers just those, never the over-fetched tail. A paged call's snapshot carries
+    // as many of the top-ranked hits as fit in a quarter of the ceiling (the cursor is hex, over
+    // 200 bytes per hit), so a small ceiling shortens the ranked set instead of failing the read.
+    let first_from = if 1 < n { idx[0] + 1 } else { window_len };
+    let full_to = if legacy {
+        idx.last().map_or(0, |i| i + 1).min(entries.len())
+    } else {
+        entries.len()
+    };
+    let to = if legacy {
+        full_to
+    } else {
+        let budget = crate::response_limits::response_max_bytes() / 4;
+        trim_snapshot(first_from, full_to, budget, |t| {
+            encode_cursor(tag, shape, ranked_pos(&entries[first_from.min(t)..t])).len() + 16
+        })
+    };
     let cursor_after = |k: usize| -> Option<Value> {
         let from = if k < n { idx[k - 1] + 1 } else { window_len };
-        // A legacy call over-fetches (`origins` / belief filters) and keeps only `num_results`
-        // hits; a continuation covers just those, never the over-fetched tail.
-        let to = if legacy {
-            idx.last().map_or(0, |i| i + 1).min(entries.len())
-        } else {
-            entries.len()
-        };
         let rest = &entries[from.min(to)..to];
         // A legacy (unpaged) call that is not cut has no next page.
         if rest.is_empty() || (legacy && k >= n) {
@@ -1146,11 +1206,19 @@ fn finish_ranked(
             Some(ranked_pos(rest))
         }
     };
-    let truncated_cursor_len = cursor_after(1.min(n))
-        .map(|p| encode_cursor(tag, shape, p).len() + 16)
-        .unwrap_or(0);
-    let fit =
-        crate::read_guard::fit_prefix(method, &items, PAGE_KEYS_OVERHEAD + truncated_cursor_len)?;
+    let cursor_cost = |pos| cursor_overhead(method, tag, shape, pos);
+    let fit = if legacy {
+        let whole = crate::read_guard::fit_prefix(method, &items, PAGE_KEYS_OVERHEAD)?;
+        if whole.truncated {
+            let o = PAGE_KEYS_OVERHEAD + cursor_cost(cursor_after(1.min(n)))?;
+            crate::read_guard::fit_prefix(method, &items, o)?
+        } else {
+            whole
+        }
+    } else {
+        let o = PAGE_KEYS_OVERHEAD + cursor_cost(cursor_after(1.min(n)))?;
+        crate::read_guard::fit_prefix(method, &items, o)?
+    };
     let k = fit.count;
     let next = if fit.truncated {
         let pos = cursor_after(k);
@@ -1892,8 +1960,19 @@ pub(super) async fn walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value
             Some(walk_pos(rest))
         }
     };
-    let overhead = page_keys_overhead(WALK_TAG, &shape, cursor_after(1.min(n)));
-    let fit = crate::read_guard::fit_count("knowledge_walk", n, overhead, reply)?;
+    let cursor_cost = |pos| cursor_overhead("knowledge_walk", WALK_TAG, &shape, pos);
+    let fit = if legacy {
+        let whole = crate::read_guard::fit_count("knowledge_walk", n, PAGE_KEYS_OVERHEAD, reply)?;
+        if whole.truncated {
+            let o = PAGE_KEYS_OVERHEAD + cursor_cost(cursor_after(1.min(n)))?;
+            crate::read_guard::fit_count("knowledge_walk", n, o, reply)?
+        } else {
+            whole
+        }
+    } else {
+        let o = PAGE_KEYS_OVERHEAD + cursor_cost(cursor_after(1.min(n)))?;
+        crate::read_guard::fit_count("knowledge_walk", n, o, reply)?
+    };
     let k = fit.count;
     let next = cursor_after(k);
     if fit.truncated {
@@ -1937,13 +2016,13 @@ mod tests {
             .collect();
         // Asked for 4 hits; over-fetch rendered the survivors at ranks 0, 2, 5 and 7.
         let idx = [0usize, 2, 5, 7];
-        let big = "x".repeat(600);
+        let big = "x".repeat(1000);
         let rendered: Vec<(Value, usize)> = idx
             .iter()
             .map(|i| (json!({"uuid": entries[*i].uuid, "pad": big}), *i))
             .collect();
         let shape = "shape";
-        // 16 MiB / 4096 = the 4 KiB ceiling: four 600-byte items plus the cursor do not fit.
+        // 16 MiB / 4096 = the 4 KiB ceiling: four 1000-byte items do not fit.
         let out = crate::response_limits::with_ceiling_divisor(4096, async {
             finish_ranked(
                 "knowledge_find_entities",
@@ -1974,5 +2053,56 @@ mod tests {
             rest.iter().map(|e| e.uuid.as_str()).collect::<Vec<_>>(),
             expect
         );
+    }
+
+    /// A paged ranked read over a big pool under a small ceiling must not fail with a misleading
+    /// "single item larger than the limit": the snapshot it carries is shortened to fit.
+    #[tokio::test]
+    async fn paged_ranked_snapshot_is_shortened_to_fit_a_small_ceiling() {
+        let entries: Vec<RankEntry> = (0..500)
+            .map(|i| RankEntry {
+                uuid: format!("00000000-0000-0000-0000-{i:012}"),
+                rrf: 0.031_25,
+                text_match: true,
+                bm25: Some(1.5),
+                a: Some(0.5),
+                b: Some(0.25),
+            })
+            .collect();
+        let rendered = vec![(json!({"uuid": entries[0].uuid}), 0usize)];
+        let shape = "shape";
+        let ceiling = 4096;
+        // 16 MiB / 4096 = the 4 KiB floor: the full 500-hit cursor (tens of KiB) cannot fit.
+        let out = crate::response_limits::with_ceiling_divisor(4096, async {
+            finish_ranked(
+                "knowledge_find_entities",
+                "nodes",
+                FIND_ENTITIES_TAG,
+                shape,
+                rendered,
+                &entries,
+                1,
+                true,
+                false,
+            )
+        })
+        .await
+        .expect("a tiny item must not fail because the snapshot is large");
+        assert_eq!(out["count"], json!(1), "{out}");
+        let cursor = out["next_cursor"].as_str().expect("a continuation");
+        assert!(
+            cursor.len() <= ceiling / 4 + 16,
+            "cursor is {} bytes",
+            cursor.len()
+        );
+        let pos = crate::read_page::decode_cursor_strict(cursor, FIND_ENTITIES_TAG, shape).unwrap();
+        let rest = parse_ranked_pos(&pos).unwrap();
+        assert!(
+            !rest.is_empty() && rest.len() < 499,
+            "{} entries",
+            rest.len()
+        );
+        // It is the head of the ranking: the next hits in order.
+        assert_eq!(rest[0].uuid, entries[1].uuid);
     }
 }

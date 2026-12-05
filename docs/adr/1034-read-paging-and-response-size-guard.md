@@ -102,13 +102,17 @@ A generic `shape_of(tag, canonical params)` hashes the membership- and order-aff
   edges and the nodes they reach (a node reached on several pages repeats; callers dedupe by uuid).
 - **Ranked searches and the walk are snapshot cursors.** The first page ranks once (a fixed pool of
   500 in paged mode, instead of the legacy `3 x num_results`) and encodes the ranked uuids
-  (`(hop, uuid)` pairs for the walk) in the cursor, about 70 bytes each and at most 5000. Later pages
+  (`(hop, uuid)` pairs for the walk) in the cursor, hex-encoded (about 90 bytes per walk edge and over 200 per ranked hit) and at most
+  5000 entries. A cursor may take at most half the ceiling: a paged ranked read carries as many of the
+  top hits as fit in a quarter of it, so a small ceiling shortens the ranked set instead of failing the
+  read; a paged walk, or a cut unpaged walk or neighbors read, whose cursor would pass half the
+  ceiling fails with `response_too_large` naming the cursor size. Later pages
   fetch rows by uuid and do not re-rank or re-embed. The `origins` and belief post-filters run on each
   page's window against the current graph, not on the snapshot. Rejected alternatives: a `(score, uuid)` bound re-rank drifts with concurrent writes, the
   pool size and a non-deterministic embedder; a server-side snapshot cache adds state to a stateless
-  read path. A row deleted between pages drops out and the cursor still advances. The walk's first page
-  carries the envelope (`start_entities`, `fallbacks`, `completion_hop_ran`, `dead_end_at`), each page's
-  `hops` hold that page's edges with their hop numbers, and `facts_text` is rebuilt per page.
+  read path. A row deleted between pages drops out and the cursor still advances. Every walk page
+  carries the envelope (`start_entities`, `fallbacks`, `completion_hop_ran`, `dead_end_at`); only
+  `hops` (that page's edges with their hop numbers) and `facts_text` (rebuilt per page) differ.
 - **Belief and `origins` post-filters** run over the fetched page, so a page may hold fewer than
   `num_results` items while the cursor still advances.
 - **Filters on `list_relationships`** (absorbing #691): `relation_types`, `source_uuid`,
