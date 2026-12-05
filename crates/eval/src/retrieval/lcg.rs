@@ -1135,7 +1135,9 @@ async fn finish_ingest(
         let r = t
             .call(
                 "knowledge_get_entities_by_source",
-                json!({"source": format!("{}:", n.id), "num_results": 1000, "group_ids": [EVAL_GROUP]}),
+                json!({"source": format!("{}:", n.id), "num_results": 1000, "group_ids": [EVAL_GROUP],
+                       // Entity mention lists are capped (#1033); ask for the maximum.
+                       "mentions_limit": 500}),
             )
             .await?;
         map.rpc_calls += 1;
@@ -1149,10 +1151,14 @@ async fn finish_ingest(
                 .as_array()
                 .map(|a| a.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            let belongs =
-                eps.is_empty() || mine.is_some_and(|m| eps.iter().any(|e| m.contains(*e)));
+            let matched = mine.is_some_and(|m| eps.iter().any(|e| m.contains(*e)));
+            // A truncated list (more than 500 mentions) that does not name this note cannot
+            // disprove the link, so it counts as unconfirmed, like an empty list (#1033).
+            let truncated = node["mentions_truncated"].as_bool().unwrap_or(false);
+            let unconfirmed = eps.is_empty() || (truncated && !matched);
+            let belongs = unconfirmed || matched;
             if belongs {
-                if eps.is_empty() {
+                if unconfirmed {
                     map.unconfirmed_entity_links += 1;
                 }
                 map.entity_notes

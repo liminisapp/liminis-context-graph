@@ -20,11 +20,43 @@
       "description": "Center entity UUID (required).",
       "type": "string"
     },
+    "fields": {
+      "description": "Optional projection (issue #1033): return only these keys per edge. Allowed: uuid, name, source_node_uuid, target_node_uuid, group_id, fact, created_at, ingested_at, valid_at, invalid_at, attributes, relation_type, episode_uuids, source_descriptions, episodes, episode_source_descriptions, warrant, valid_at_source, belief, search, support, corroboration. Unknown names are rejected. Naming `episode_uuids` or `source_descriptions` without `include: [\"endpoint_mentions\"]` is an error (never silently dropped, never silently enabled). Omitted: the full default shape.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "group_ids": {
       "description": "Optional group IDs to scope the operation to. Omitting this searches or lists across every group present in the graph — not a default group.",
       "items": {
         "type": "string"
       },
+      "type": "array"
+    },
+    "include": {
+      "description": "Opt in (issue #1033) to each edge's `episode_uuids` and `source_descriptions`: the episodes mentioning either endpoint entity. They are ENDPOINT MENTIONS, not provenance (provenance is `episodes`, `episode_source_descriptions` and `belief`, always returned), and are omitted by default because a hub entity's lists repeat on every edge. Only value: \"endpoint_mentions\". Returned uncapped (a hub can make the reply very large; see issue #1023).",
+      "items": {
+        "enum": [
+          "endpoint_mentions"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "mentions_limit": {
+      "default": 20,
+      "description": "Cap on each entity's `episode_uuids` / `source_descriptions` (issue #1033): the newest N mentions, newest first, index-aligned. Default 20; values above 500 are clamped to 500. Each entity also carries `mention_count` (the total) and, only when the list was cut, `mentions_truncated: true`. To read every mention, page `knowledge_get_episodes` with `entity_uuid` and `fields`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "node_fields": {
+      "description": "Optional projection (issue #667): return only these keys per item. Allowed: uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions, aliases, mention_count, mentions_truncated. Unknown names are rejected. Embeddings are never returned. Omitted: the full shape.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
       "type": "array"
     },
     "num_results": {

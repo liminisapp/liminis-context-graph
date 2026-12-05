@@ -60,6 +60,10 @@ pub const ENTITY_FIELDS: &[&str] = &[
     "source_descriptions",
     // Alternative names (issue #959, ADR-0959); `[]` when none.
     "aliases",
+    // Mention total and the cut flag (issue #1033): `mentions_truncated` is present only when
+    // the list was cut, so projecting it on an untruncated entity yields nothing.
+    "mention_count",
+    "mentions_truncated",
 ];
 
 pub const EPISODES_TAG: &str = "episodes";
@@ -179,6 +183,15 @@ pub fn episodes_uuids_shape_hash(base: &str, uuids: &[String]) -> String {
     u.sort_unstable();
     u.dedup();
     let canonical = json!([base, "uuids", u]).to_string();
+    hex_encode(&Sha256::digest(canonical.as_bytes()))
+}
+
+/// Shape of a `knowledge_get_episodes` query narrowed to the mentions of one entity (issue
+/// #1033): the base shape folded with `entity_uuid`, so a cursor minted without the filter, or
+/// under another entity, is rejected. Used only when `entity_uuid` is present, so every existing
+/// cursor shape is untouched.
+pub fn episodes_entity_shape_hash(base: &str, entity_uuid: &str) -> String {
+    let canonical = json!([base, "entity_uuid", entity_uuid]).to_string();
     hex_encode(&Sha256::digest(canonical.as_bytes()))
 }
 

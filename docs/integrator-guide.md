@@ -303,8 +303,13 @@ over. Feature `entity_provenance`
 **Neighbours: "what is it connected to?"** `knowledge_get_entity_neighbors` takes the `entity_uuid`
 from `knowledge_find_entities`, plus `group_ids` and `num_results` (default 50), and returns the
 facts (edges) around it and the entities at their other ends. Unlike `find_entities
-include_episodes`, its `episode_uuids` include superseded episodes, and an edge's list is every
-episode that mentions either endpoint, not evidence for that one fact.
+include_episodes`, a node's `episode_uuids` include superseded episodes. Replies stay small by
+default (issue #1033): a node lists only its newest 20 mentions (`mentions_limit`, max 500) with
+`mention_count` and `mentions_truncated`, and an edge omits `episode_uuids` and
+`source_descriptions` unless you pass `include: ["endpoint_mentions"]`. Those are the episodes that
+mention either endpoint, not evidence for that one fact; the edge's own sources are `episodes` and
+`episode_source_descriptions`. Page every mention of an entity with `knowledge_get_episodes` and
+`entity_uuid`.
 
 ```python
 hits = call("knowledge_find_entities",

@@ -24,6 +24,17 @@ pub struct EpisodeProvenance {
 /// Map from entity UUID to (episode_uuids, source_descriptions), positionally aligned.
 type EpisodeInfoMap = HashMap<String, (Vec<String>, Vec<String>)>;
 
+/// One entity's capped mention list plus the true total (issue #1033). See
+/// [`Conn::entity_mentions_capped`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MentionPage {
+    /// Newest first; index-aligned with `source_descriptions`.
+    pub episode_uuids: Vec<String>,
+    pub source_descriptions: Vec<String>,
+    /// Total distinct mentioning episodes (>= the list length).
+    pub total: usize,
+}
+
 /// Mutations drained from a `Conn` and bucketed by the `group_id` whose data they modify
 /// (issue #385). Used by the two handlers that are multi-group by design — `group_purge` and
 /// `cross_group::rebind_pointers_impl` — so each group's mutations can be flushed to that
@@ -1489,12 +1500,16 @@ impl<'db> Conn<'db> {
         name_prefix: Option<&str>,
         after: Option<(i64, &str)>,
     ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
-        self.retrieve_episodes_page_by_uuids(groups, limit, name_prefix, after, None)
+        self.retrieve_episodes_page_by_uuids(groups, limit, name_prefix, after, None, None)
     }
 
     /// [`Self::retrieve_episodes_page`] narrowed to `uuids` (issue #857). `None` applies no
     /// uuid filter; `Some(&[])` matches nothing. Group scope is still enforced by `groups`, so a
     /// uuid from another group is never returned, and an unknown uuid is simply absent.
+    ///
+    /// `entity_uuid` (issue #1033) keeps only the episodes that `MENTIONS` that entity (superseded
+    /// ones included, so the set equals what an entity's `mention_count` counts); an unknown
+    /// entity yields an empty page. Order and keyset paging are unchanged.
     pub fn retrieve_episodes_page_by_uuids(
         &self,
         groups: Option<&[&str]>,
@@ -1502,6 +1517,7 @@ impl<'db> Conn<'db> {
         name_prefix: Option<&str>,
         after: Option<(i64, &str)>,
         uuids: Option<&[&str]>,
+        entity_uuid: Option<&str>,
     ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
         if uuids.is_some_and(|u| u.is_empty()) {
             return Ok(vec![]);
@@ -1520,6 +1536,10 @@ impl<'db> Conn<'db> {
             preds.push("ep.uuid IN $uuids");
             params["uuids"] = serde_json::json!(u);
         }
+        if let Some(e) = entity_uuid {
+            preds.push("en.uuid = $entity_uuid");
+            params["entity_uuid"] = serde_json::json!(e);
+        }
         if let Some((us, uuid)) = after {
             preds.push(
                 "(ep.created_at < $created_at \
@@ -1537,9 +1557,15 @@ impl<'db> Conn<'db> {
         } else {
             format!("WHERE {} ", preds.join(" AND "))
         };
+        // The entity filter joins through MENTIONS; DISTINCT guards duplicate relationships.
+        let (match_clause, distinct) = if entity_uuid.is_some() {
+            ("MATCH (ep:Episodic)-[:MENTIONS]->(en:Entity)", "DISTINCT ")
+        } else {
+            ("MATCH (ep:Episodic)", "")
+        };
         let cypher = format!(
-            "MATCH (ep:Episodic) {where_clause}\
-             RETURN ep.uuid, ep.name, ep.group_id, ep.created_at, ep.source, \
+            "{match_clause} {where_clause}\
+             RETURN {distinct}ep.uuid, ep.name, ep.group_id, ep.created_at, ep.source, \
              ep.source_description, ep.content, ep.valid_at, ep.entity_edges, ep.attributes, \
              ep.ingested_at, ep.superseded_at, ep.superseded_by, ep.superseded_by_kind, \
              ep.supersession_reason, ep.doc_id, ep.origin, ep.revision_id, \
@@ -5908,6 +5934,132 @@ impl<'db> Conn<'db> {
             entry.1.push(src_desc);
         }
         Ok(map)
+    }
+
+    /// Capped, newest-first mention lists for a set of entities (issue #1033, ADR-1033).
+    ///
+    /// Returns, per entity with at least one mention, a [`MentionPage`]: the newest `limit`
+    /// mentions (`created_at DESC, uuid DESC`, index-aligned uuids and descriptions) plus the
+    /// `total` number of distinct mentioning episodes. The cap is applied in the query:
+    ///   1. one batched `count(DISTINCT ep.uuid)` aggregate for all entities;
+    ///   2. entities with `total <= limit` share one batched row query (bounded by
+    ///      `limit × entities` rows);
+    ///   3. each entity with `total > limit` (a hub) gets its own `ORDER BY … LIMIT` query, so
+    ///      a 10k-mention list is never materialised in Rust.
+    ///
+    /// `limit == 0` runs only the count. Entities with no mentions are absent from the map.
+    pub fn entity_mentions_capped(
+        &self,
+        entity_uuids: &[&str],
+        group_ids: Option<&[&str]>,
+        limit: usize,
+    ) -> Result<HashMap<String, MentionPage>, Error> {
+        let mut out: HashMap<String, MentionPage> = HashMap::new();
+        if entity_uuids.is_empty() {
+            return Ok(out);
+        }
+        let gid_clause = match group_ids {
+            Some(gids) if !gids.is_empty() => " AND ep.group_id IN $gids",
+            _ => "",
+        };
+        let with_gids = |mut params: serde_json::Value| {
+            if let Some(gids) = group_ids.filter(|g| !g.is_empty()) {
+                params["gids"] = serde_json::json!(gids);
+            }
+            params
+        };
+        let counts = self.query_params(
+            &format!(
+                "MATCH (ep:Episodic)-[:MENTIONS]->(n:Entity) \
+                 WHERE n.uuid IN $uuids{gid_clause} \
+                 RETURN n.uuid, count(DISTINCT ep.uuid)"
+            ),
+            with_gids(serde_json::json!({ "uuids": entity_uuids })),
+        )?;
+        let mut small: Vec<&str> = Vec::new();
+        let mut hubs: Vec<&str> = Vec::new();
+        for row in counts {
+            let uuid = value_as_string(&row[0]);
+            let total = value_as_optional_i64(&row[1]).unwrap_or(0).max(0) as usize;
+            if total == 0 {
+                continue;
+            }
+            if let Some(u) = entity_uuids.iter().find(|u| **u == uuid) {
+                if total <= limit {
+                    small.push(u);
+                } else if limit > 0 {
+                    hubs.push(u);
+                }
+            }
+            out.insert(
+                uuid,
+                MentionPage {
+                    episode_uuids: Vec::new(),
+                    source_descriptions: Vec::new(),
+                    total,
+                },
+            );
+        }
+        // (created_at micros, episode uuid, source description) per entity.
+        type Row = (i64, String, String);
+        let sort_and_fill =
+            |uuid: &str, mut rows: Vec<Row>, out: &mut HashMap<String, MentionPage>| {
+                rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                rows.dedup_by(|a, b| a.1 == b.1);
+                if let Some(page) = out.get_mut(uuid) {
+                    for (_, ep, desc) in rows.into_iter().take(limit) {
+                        page.episode_uuids.push(ep);
+                        page.source_descriptions.push(desc);
+                    }
+                }
+            };
+        if !small.is_empty() {
+            let rows = self.query_params(
+                &format!(
+                    "MATCH (ep:Episodic)-[:MENTIONS]->(n:Entity) \
+                     WHERE n.uuid IN $uuids{gid_clause} \
+                     RETURN DISTINCT n.uuid, ep.uuid, ep.source_description, ep.created_at"
+                ),
+                with_gids(serde_json::json!({ "uuids": small })),
+            )?;
+            let mut by_entity: HashMap<String, Vec<Row>> = HashMap::new();
+            for r in rows {
+                by_entity.entry(value_as_string(&r[0])).or_default().push((
+                    value_as_timestamp_micros(&r[3]),
+                    value_as_string(&r[1]),
+                    value_as_string(&r[2]),
+                ));
+            }
+            for (uuid, rows) in by_entity {
+                sort_and_fill(&uuid, rows, &mut out);
+            }
+        }
+        for hub in hubs {
+            let rows = self.query_params(
+                &format!(
+                    "MATCH (ep:Episodic)-[:MENTIONS]->(n:Entity) \
+                     WHERE n.uuid = $uuid{gid_clause} \
+                     RETURN DISTINCT ep.uuid, ep.source_description, ep.created_at \
+                     ORDER BY ep.created_at DESC, ep.uuid DESC LIMIT $limit"
+                ),
+                with_gids(serde_json::json!({
+                    "uuid": hub,
+                    "limit": limit.min(i64::MAX as usize) as i64
+                })),
+            )?;
+            let rows: Vec<Row> = rows
+                .into_iter()
+                .map(|r| {
+                    (
+                        value_as_timestamp_micros(&r[2]),
+                        value_as_string(&r[0]),
+                        value_as_string(&r[1]),
+                    )
+                })
+                .collect();
+            sort_and_fill(hub, rows, &mut out);
+        }
+        Ok(out)
     }
 
     /// Fetches full RelatesToEdge rows for a slice of UUIDs from RelatesToNode_.

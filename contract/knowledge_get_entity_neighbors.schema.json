@@ -71,7 +71,7 @@
           "type": "array"
         },
         "episode_uuids": {
-          "description": "Episodes mentioning either endpoint entity (deduplicated): endpoint mentions, NOT\nprovenance. Use `episodes` (with `episode_source_descriptions`) or\n`belief.producing_episode_uuids` for provenance. Populated\nonly by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`; empty\notherwise.",
+          "description": "Episodes mentioning either endpoint entity (deduplicated): endpoint mentions, NOT\nprovenance. Use `episodes` (with `episode_source_descriptions`) or\n`belief.producing_episode_uuids` for provenance. **Opt-in** (issue #1033): present only\nwith `include: [\"endpoint_mentions\"]`, and then populated only by\n`knowledge_list_relationships` and `knowledge_get_entity_neighbors` (empty otherwise).\nUncapped.",
           "items": {
             "type": "string"
           },
@@ -116,7 +116,7 @@
           ]
         },
         "source_descriptions": {
-          "description": "`source_description` of each episode in `episode_uuids`; empty when that is.",
+          "description": "`source_description` of each episode in `episode_uuids`; present only with the include.",
           "items": {
             "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
             "type": "string"
@@ -164,9 +164,7 @@
         "valid_at",
         "invalid_at",
         "attributes",
-        "relation_type",
-        "episode_uuids",
-        "source_descriptions"
+        "relation_type"
       ],
       "type": "object"
     },
@@ -190,7 +188,7 @@
           "type": "string"
         },
         "episode_uuids": {
-          "description": "UUIDs of the episodes that mention the entity. Populated only by reads that enrich it\n(`knowledge_get_entity_neighbors`, `knowledge_list_entities`); empty for\n`knowledge_get_nodes_by_group` and `knowledge_resolve_entity`.",
+          "description": "UUIDs of the episodes that mention the entity, newest first: at most `mentions_limit`\n(default 20, maximum 500); see `mention_count` for the total. Populated only by reads that\nenrich it (`knowledge_get_entity_neighbors`, `knowledge_list_entities`,\n`knowledge_get_entities_by_source`); empty for `knowledge_get_nodes_by_group` and\n`knowledge_resolve_entity`. With `fields` (or `node_fields`), only the named keys are\npresent.",
           "items": {
             "type": "string"
           },
@@ -214,6 +212,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "mention_count": {
+          "description": "Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.\nAbsent on reads that never populate mentions.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_truncated": {
+          "description": "Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.",
+          "type": "boolean"
         },
         "name": {
           "description": "Entity name as stored (case preserved).",

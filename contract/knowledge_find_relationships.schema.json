@@ -90,6 +90,7 @@
           "type": "string"
         },
         "episode_uuids": {
+          "description": "Endpoint mentions: opt-in (issue #1033), present only with\n`include: [\"endpoint_mentions\"]`, and always `[]` on this read (ADR-0012).",
           "items": {
             "type": "string"
           },
@@ -134,7 +135,7 @@
           "$ref": "#/definitions/EdgeSearchEvidence"
         },
         "source_descriptions": {
-          "description": "`<source_file>:<chunk_id>` for chunk writes, free-form for `knowledge_add_episode`.",
+          "description": "`<source_file>:<chunk_id>` for chunk writes, free-form for `knowledge_add_episode`.\nPresent only with the include.",
           "items": {
             "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
             "type": "string"
@@ -183,8 +184,6 @@
         "invalid_at",
         "attributes",
         "relation_type",
-        "episode_uuids",
-        "source_descriptions",
         "search",
         "support",
         "corroboration"

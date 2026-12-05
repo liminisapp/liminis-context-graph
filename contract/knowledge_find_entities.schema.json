@@ -25,7 +25,7 @@
           "type": "string"
         },
         "episode_uuids": {
-          "description": "Mentioning episodes. With `include_episodes` (#857) these are the live episodes, newest\nfirst, capped; `episode_uuids` and `source_descriptions` are then index-aligned.",
+          "description": "Mentioning episodes. With `include_episodes` (#857) these are the live episodes, newest\nfirst, capped (50, or `mentions_limit`); `episode_uuids` and `source_descriptions` are\nthen index-aligned. `[]` without it.",
           "items": {
             "type": "string"
           },
@@ -51,6 +51,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "mention_count": {
+          "description": "Present only with `include_episodes` (issue #1033): the total number of live mentioning\nepisodes (the same set as `episode_uuids`), however many it lists.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_truncated": {
+          "description": "Present (`true`) only when `include_episodes` was capped; the same flag as\n`episodes_truncated`.",
+          "type": "boolean"
         },
         "name": {
           "type": "string"

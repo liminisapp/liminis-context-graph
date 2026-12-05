@@ -1759,6 +1759,8 @@ async fn handle_resolve_entity(req: &IpcRequest, state: Arc<AppState>) -> Result
         .unwrap_or(DEFAULT_GROUP_ID)
         .to_string();
     let kind = optional_kind_param(&p["kind"])?;
+    // Optional projection of `node` (issue #1033); its mention lists are never populated here.
+    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::read_page::ENTITY_FIELDS)?;
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -1775,7 +1777,9 @@ async fn handle_resolve_entity(req: &IpcRequest, state: Arc<AppState>) -> Result
     drop(_guard);
 
     Ok(match resolved {
-        assert::Resolved::Existing(e) => json!({ "found": true, "node": *e }),
+        assert::Resolved::Existing(e) => {
+            json!({ "found": true, "node": crate::lean_reads::entity_value_unenriched(*e, fields.as_deref()) })
+        }
         assert::Resolved::NotFound => json!({ "found": false, "node": Value::Null }),
     })
 }
@@ -1825,6 +1829,18 @@ async fn handle_find_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
     let origins = crate::origin::parse_origins_param(p)?;
     // Optional provenance (issue #857): fill each hit's mentioning live episodes.
     let include_episodes = parse_include_episodes(&p["include_episodes"])?;
+    // Lean reads (issue #1033): `mentions_limit` replaces the fixed cap of 50 on the
+    // `include_episodes` list (clamped to the maximum); `fields` projects each hit. Without
+    // `include_episodes` the lists are `[]` and no count query runs, so no `mention_count`.
+    let mentions_limit_given = !p["mentions_limit"].is_null();
+    let mentions_limit = crate::lean_reads::parse_mentions_limit(&p["mentions_limit"])?;
+    let episode_cap = if mentions_limit_given {
+        mentions_limit
+    } else {
+        crate::origin_reads::ENTITY_EPISODE_CAP
+    };
+    let fields =
+        crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::FIND_ENTITY_FIELDS)?;
     let requested = limit;
     let limit = if origins.is_some() {
         limit.saturating_mul(BELIEF_OVERFETCH)
@@ -1883,6 +1899,7 @@ async fn handle_find_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
             origins.as_deref(),
             chrono::Utc::now().timestamp_micros(),
             include_episodes,
+            episode_cap,
         )?;
         let mut out = Vec::with_capacity(entities.len());
         for e in entities {
@@ -1893,7 +1910,10 @@ async fn handle_find_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
             let mut v = serde_json::to_value(&e).unwrap_or(Value::Null);
             s.annotate(&mut v);
             s.annotate_provenance(&mut v);
-            out.push(v);
+            out.push(match &fields {
+                Some(f) => crate::read_page::project(v, f),
+                None => v,
+            });
         }
         out.truncate(requested);
         Ok(out)
@@ -2048,6 +2068,11 @@ async fn handle_find_relationships(req: &IpcRequest, state: Arc<AppState>) -> Re
     let min_similarity = optional_min_similarity_param(&p["min_similarity"])?;
     let belief = parse_belief_query(p)?;
     let origins = crate::origin::parse_origins_param(p)?;
+    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
+    // `include` returns the keys as `[]` (ADR-0012, #410).
+    let include = crate::lean_reads::parse_include(&p["include"])?;
+    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::EDGE_FIELDS)?;
+    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
     let requested = limit;
     // Belief and origin filtering happen after fusion (the FTS/vector candidate pools know nothing
     // about supersession or origin), so over-fetch when either is on and truncate afterwards.
@@ -2145,6 +2170,7 @@ async fn handle_find_relationships(req: &IpcRequest, state: Arc<AppState>) -> Re
     })
     .await??;
     edges.truncate(requested);
+    let edges = crate::lean_reads::shape_edges(edges, include, fields.as_deref());
     let count = edges.len();
     Ok(json!({"edges": edges, "count": count}))
 }
@@ -2187,6 +2213,16 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
         (None, None) => 50,
     };
     let opts = rp::parse_read_opts(p, rp::EPISODE_FIELDS)?;
+    // Optional entity filter (issue #1033): only the episodes that mention this entity.
+    let entity_uuid: Option<String> = match &p["entity_uuid"] {
+        Value::Null => None,
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        _ => {
+            return Err(Error::Ipc(
+                "entity_uuid must be a non-empty string".to_string(),
+            ))
+        }
+    };
     // Issue #667: `group_ids` and the legacy single-group `group_id` alias are unioned; neither
     // given ⇒ every group (reads broad, ADR-0615 D2), not the old `liminis` default.
     let groups = episode_group_scope(p);
@@ -2206,6 +2242,9 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
     );
     if let Some(u) = &uuids {
         shape = rp::episodes_uuids_shape_hash(&shape, u);
+    }
+    if let Some(e) = &entity_uuid {
+        shape = rp::episodes_entity_shape_hash(&shape, e);
     }
     let after: Option<(i64, String)> = match opts.cursor.as_deref() {
         None => None,
@@ -2238,6 +2277,7 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
             name_prefix.as_deref(),
             after.as_ref().map(|(us, u)| (*us, u.as_str())),
             uuid_refs.as_deref(),
+            entity_uuid.as_deref(),
         )
     })
     .await??;
@@ -2378,6 +2418,10 @@ async fn handle_delete_episode(req: &IpcRequest, state: Arc<AppState>) -> Result
 
 async fn handle_get_nodes_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
     let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
+    // Optional projection (issue #1033). Mention lists are never populated here, so no cap or
+    // `mention_count` applies.
+    let fields =
+        crate::lean_reads::parse_fields(&req.params["fields"], crate::read_page::ENTITY_FIELDS)?;
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -2392,12 +2436,25 @@ async fn handle_get_nodes_by_group(req: &IpcRequest, state: Arc<AppState>) -> Re
     drop(_guard);
 
     let count = nodes.len();
+    if let Some(f) = &fields {
+        let nodes: Vec<Value> = nodes
+            .into_iter()
+            .map(|n| crate::lean_reads::entity_value_unenriched(n, Some(f)))
+            .collect();
+        return Ok(json!({"nodes": nodes, "count": count}));
+    }
     Ok(json!({"nodes": nodes, "count": count}))
 }
 
 async fn handle_get_edges_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
     let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
     let belief = parse_belief_query(&req.params)?;
+    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
+    // `include` returns the keys as `[]` (ADR-0012, #410).
+    let include = crate::lean_reads::parse_include(&req.params["include"])?;
+    let fields =
+        crate::lean_reads::parse_fields(&req.params["fields"], crate::lean_reads::EDGE_FIELDS)?;
+    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -2418,6 +2475,7 @@ async fn handle_get_edges_by_group(req: &IpcRequest, state: Arc<AppState>) -> Re
     .await??;
     drop(_guard);
 
+    let edges = crate::lean_reads::shape_edges(edges, include, fields.as_deref());
     let count = edges.len();
     Ok(json!({"edges": edges, "count": count}))
 }
@@ -2432,6 +2490,12 @@ async fn handle_get_edges_by_uuids(req: &IpcRequest, state: Arc<AppState>) -> Re
         })
         .unwrap_or_default();
     let belief = parse_belief_query(&req.params)?;
+    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
+    // `include` returns the keys as `[]` (ADR-0012, #410).
+    let include = crate::lean_reads::parse_include(&req.params["include"])?;
+    let fields =
+        crate::lean_reads::parse_fields(&req.params["fields"], crate::lean_reads::EDGE_FIELDS)?;
+    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -2450,6 +2514,7 @@ async fn handle_get_edges_by_uuids(req: &IpcRequest, state: Arc<AppState>) -> Re
     .await??;
     drop(_guard);
 
+    let edges = crate::lean_reads::shape_edges(edges, include, fields.as_deref());
     let count = edges.len();
     Ok(json!({"edges": edges, "count": count}))
 }
@@ -2971,16 +3036,15 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
             }
         }
     };
-    // The enrichment pass only feeds these two fields; skip it when they are projected away.
-    let needs_enrichment = opts.fields.as_ref().is_none_or(|f| {
-        f.iter()
-            .any(|n| n == "episode_uuids" || n == "source_descriptions")
-    });
+    // The enrichment pass only feeds the mention keys; skip it when they are projected away.
+    // Mentions are capped, newest first (issue #1033); `mentions_limit` raises the cap.
+    let mentions_limit = crate::lean_reads::parse_mentions_limit(&p["mentions_limit"])?;
+    let needs_enrichment = crate::lean_reads::entity_needs_mentions(opts.fields.as_deref());
 
     let name_prefix = opts.name_prefix.clone();
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
-    let (nodes, has_more) = tokio::task::spawn_blocking(move || {
+    let (nodes, pages, has_more) = tokio::task::spawn_blocking(move || {
         let conn = db.connect()?;
         let gid_refs: Vec<&str> = group_ids
             .as_deref()
@@ -2997,20 +3061,13 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
         )?;
         let has_more = nodes.len() > num_results;
         nodes.truncate(num_results);
-        if needs_enrichment {
-            let uuid_owned: Vec<String> = nodes.iter().map(|n| n.uuid.clone()).collect();
-            let uuid_refs: Vec<&str> = uuid_owned.iter().map(String::as_str).collect();
-            let mut ep_info = conn
-                .get_episode_info_for_entities(&uuid_refs, gid_slice)
-                .unwrap_or_default();
-            for node in &mut nodes {
-                if let Some((ep_uuids, src_descs)) = ep_info.remove(&node.uuid) {
-                    node.episode_uuids = ep_uuids;
-                    node.source_descriptions = src_descs;
-                }
-            }
-        }
-        Ok::<_, crate::error::Error>((nodes, has_more))
+        let pages = if needs_enrichment {
+            let uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
+            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)?
+        } else {
+            HashMap::new()
+        };
+        Ok::<_, crate::error::Error>((nodes, pages, has_more))
     })
     .await??;
     drop(_guard);
@@ -3026,11 +3083,8 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
     let nodes: Vec<Value> = nodes
         .into_iter()
         .map(|n| {
-            let item = serde_json::to_value(n).unwrap_or(Value::Null);
-            match &opts.fields {
-                Some(fields) => rp::project(item, fields),
-                None => item,
-            }
+            let page = pages.get(&n.uuid);
+            crate::lean_reads::entity_value(n, page, opts.fields.as_deref())
         })
         .collect();
     if opts.paged {
@@ -3049,6 +3103,10 @@ async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Re
     let num_results = num_results_raw as usize;
     let group_ids = extract_optional_group_ids(&p["group_ids"]);
     let belief = parse_belief_query(p)?;
+    // Lean reads (issue #1033): endpoint mentions are opt-in.
+    let include = crate::lean_reads::parse_include(&p["include"])?;
+    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::EDGE_FIELDS)?;
+    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
     let fetch = if belief.as_ref().is_some_and(|b| b.filter) {
         num_results.saturating_mul(BELIEF_OVERFETCH)
     } else {
@@ -3065,13 +3123,17 @@ async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Re
             .unwrap_or_default();
         let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
         let mut facts = conn.list_relationships(gid_slice, fetch)?;
-        let entity_uuids_owned = edge_endpoint_uuids(&facts);
-        let entity_uuid_refs: Vec<&str> = entity_uuids_owned.iter().map(String::as_str).collect();
-        let ep_info = conn
-            .get_episode_info_for_entities(&entity_uuid_refs, gid_slice)
-            .unwrap_or_default();
-        for edge in &mut facts {
-            enrich_edge_from_entity_ep_info(edge, &ep_info);
+        // Uncapped, opt-in endpoint mentions (ADR-0012, #1023); the default skips the query.
+        if include {
+            let entity_uuids_owned = edge_endpoint_uuids(&facts);
+            let entity_uuid_refs: Vec<&str> =
+                entity_uuids_owned.iter().map(String::as_str).collect();
+            let ep_info = conn
+                .get_episode_info_for_entities(&entity_uuid_refs, gid_slice)
+                .unwrap_or_default();
+            for edge in &mut facts {
+                enrich_edge_from_entity_ep_info(edge, &ep_info);
+            }
         }
         let mut facts: Vec<Value> = match &belief {
             Some(q) => {
@@ -3085,7 +3147,11 @@ async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Re
                 .collect(),
         };
         attach_edge_provenance(&conn, &mut facts)?;
-        Ok::<_, crate::error::Error>(facts)
+        Ok::<_, crate::error::Error>(crate::lean_reads::shape_edges(
+            facts,
+            include,
+            fields.as_deref(),
+        ))
     })
     .await??;
     drop(_guard);
@@ -3316,6 +3382,11 @@ async fn handle_walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Er
     // builds walk requests (lcg-eval graph-qa, #821) can check them with the same code.
     let walk::ParsedWalkRequest { start, mut plan } = walk::parse_request(p)?;
     let (mode, direction_mode) = (plan.mode, plan.direction_mode);
+    // Lean reads (issue #1033): walk edges never carry endpoint mentions, so `include` is
+    // validated and otherwise ignored (a walk reply never changes); `fields` projects each edge.
+    crate::lean_reads::parse_include(&p["include"])?;
+    let edge_fields =
+        crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::WALK_EDGE_FIELDS)?;
 
     // Embed the hop phrases and the query (query-side instruction). An embedder failure is an
     // explicit error, never a walk over zero vectors.
@@ -3393,16 +3464,28 @@ async fn handle_walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Er
             })
         })
         .collect();
+    // `facts_text` was built from the full edges; projection applies to the serialized hops only.
     let hops: Vec<Value> = outcome
         .hops
         .iter()
         .map(|h| {
+            let edges: Vec<Value> = h
+                .edges
+                .iter()
+                .map(|e| {
+                    let v = serde_json::to_value(e).unwrap_or(Value::Null);
+                    match &edge_fields {
+                        Some(f) => crate::read_page::project(v, f),
+                        None => v,
+                    }
+                })
+                .collect();
             json!({
                 "hop": h.hop,
                 "completion": h.completion,
                 "candidate_count": h.candidate_count,
                 "count": h.edges.len(),
-                "edges": h.edges,
+                "edges": edges,
             })
         })
         .collect();
@@ -3426,6 +3509,8 @@ async fn handle_get_entity_neighbors(
     req: &IpcRequest,
     state: Arc<AppState>,
 ) -> Result<Value, Error> {
+    use crate::lean_reads as lean;
+
     let p = &req.params;
     let entity_uuid = p["entity_uuid"]
         .as_str()
@@ -3435,6 +3520,13 @@ async fn handle_get_entity_neighbors(
     let num_results = p["num_results"].as_u64().unwrap_or(50) as usize;
     let group_ids = extract_optional_group_ids(&p["group_ids"]);
     let belief = parse_belief_query(p)?;
+    // Lean reads (issue #1033): endpoint mentions on edges are opt-in; node mentions are capped.
+    let include = lean::parse_include(&p["include"])?;
+    let mentions_limit = lean::parse_mentions_limit(&p["mentions_limit"])?;
+    let edge_fields = lean::parse_fields(&p["fields"], lean::EDGE_FIELDS)?;
+    let node_fields = lean::parse_fields(&p["node_fields"], crate::read_page::ENTITY_FIELDS)?;
+    lean::check_fields_vs_include(edge_fields.as_deref(), include)?;
+    let node_needs_mentions = lean::entity_needs_mentions(node_fields.as_deref());
     let fetch = if belief.as_ref().is_some_and(|b| b.filter) {
         num_results.saturating_mul(BELIEF_OVERFETCH)
     } else {
@@ -3452,30 +3544,34 @@ async fn handle_get_entity_neighbors(
         let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
         let (mut edges, neighbor_uuids) =
             conn.get_entity_neighbors(&entity_uuid, gid_slice, fetch)?;
-        let mut nodes = conn.get_entities_by_uuids(&neighbor_uuids)?;
-        // Collect all entity UUIDs: neighbor nodes + edge endpoints (for edge enrichment).
-        let mut all_entity_uuids_owned = edge_endpoint_uuids(&edges);
-        let mut seen: std::collections::HashSet<String> =
-            all_entity_uuids_owned.iter().cloned().collect();
-        for n in &nodes {
-            if seen.insert(n.uuid.clone()) {
-                all_entity_uuids_owned.push(n.uuid.clone());
+        let nodes = conn.get_entities_by_uuids(&neighbor_uuids)?;
+        // Edge endpoint mentions (either-endpoint, ADR-0012) are fetched only on opt-in, and
+        // uncapped by design (bounding them is #1023); the default skips the query entirely.
+        if include {
+            let all_entity_uuids_owned = edge_endpoint_uuids(&edges);
+            let all_entity_uuid_refs: Vec<&str> =
+                all_entity_uuids_owned.iter().map(String::as_str).collect();
+            let ep_info = conn
+                .get_episode_info_for_entities(&all_entity_uuid_refs, gid_slice)
+                .unwrap_or_default();
+            for edge in &mut edges {
+                enrich_edge_from_entity_ep_info(edge, &ep_info);
             }
         }
-        let all_entity_uuid_refs: Vec<&str> =
-            all_entity_uuids_owned.iter().map(String::as_str).collect();
-        let ep_info = conn
-            .get_episode_info_for_entities(&all_entity_uuid_refs, gid_slice)
-            .unwrap_or_default();
-        for node in &mut nodes {
-            if let Some((ep_uuids, src_descs)) = ep_info.get(&node.uuid) {
-                node.episode_uuids = ep_uuids.clone();
-                node.source_descriptions = src_descs.clone();
-            }
-        }
-        for edge in &mut edges {
-            enrich_edge_from_entity_ep_info(edge, &ep_info);
-        }
+        // Node mentions: capped, newest first, in the query (limit + count).
+        let pages = if node_needs_mentions {
+            let node_uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
+            conn.entity_mentions_capped(&node_uuid_refs, gid_slice, mentions_limit)?
+        } else {
+            HashMap::new()
+        };
+        let nodes: Vec<Value> = nodes
+            .into_iter()
+            .map(|n| {
+                let page = pages.get(&n.uuid);
+                lean::entity_value(n, page, node_fields.as_deref())
+            })
+            .collect();
         let mut edges: Vec<Value> = match &belief {
             Some(q) => {
                 let mut v = apply_belief(&conn, edges, |e| e.uuid.as_str(), q)?;
@@ -3488,6 +3584,7 @@ async fn handle_get_entity_neighbors(
                 .collect(),
         };
         attach_edge_provenance(&conn, &mut edges)?;
+        let edges = lean::shape_edges(edges, include, edge_fields.as_deref());
         Ok::<_, crate::error::Error>((edges, nodes))
     })
     .await??;
@@ -3510,6 +3607,8 @@ async fn handle_get_entities_by_source(
     req: &IpcRequest,
     state: Arc<AppState>,
 ) -> Result<Value, Error> {
+    use crate::lean_reads as lean;
+
     let p = &req.params;
     let source = p["source"]
         .as_str()
@@ -3518,6 +3617,10 @@ async fn handle_get_entities_by_source(
         .to_string();
     let num_results = p["num_results"].as_u64().unwrap_or(100) as usize;
     let group_ids = extract_optional_group_ids(&p["group_ids"]);
+    // Lean reads (issue #1033): capped, newest-first entity mentions; optional projection.
+    let mentions_limit = lean::parse_mentions_limit(&p["mentions_limit"])?;
+    let fields = lean::parse_fields(&p["fields"], crate::read_page::ENTITY_FIELDS)?;
+    let needs_mentions = lean::entity_needs_mentions(fields.as_deref());
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -3528,18 +3631,20 @@ async fn handle_get_entities_by_source(
             .map(|v| v.iter().map(String::as_str).collect())
             .unwrap_or_default();
         let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
-        let mut nodes = conn.get_entities_by_source(&source, gid_slice, num_results)?;
-        let uuid_owned: Vec<String> = nodes.iter().map(|n| n.uuid.clone()).collect();
-        let uuid_refs: Vec<&str> = uuid_owned.iter().map(String::as_str).collect();
-        let mut ep_info = conn
-            .get_episode_info_for_entities(&uuid_refs, gid_slice)
-            .unwrap_or_default();
-        for node in &mut nodes {
-            if let Some((ep_uuids, src_descs)) = ep_info.remove(&node.uuid) {
-                node.episode_uuids = ep_uuids;
-                node.source_descriptions = src_descs;
-            }
-        }
+        let nodes = conn.get_entities_by_source(&source, gid_slice, num_results)?;
+        let pages = if needs_mentions {
+            let uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
+            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)?
+        } else {
+            HashMap::new()
+        };
+        let nodes: Vec<Value> = nodes
+            .into_iter()
+            .map(|n| {
+                let page = pages.get(&n.uuid);
+                lean::entity_value(n, page, fields.as_deref())
+            })
+            .collect();
         Ok::<_, crate::error::Error>(nodes)
     })
     .await??;

@@ -42,6 +42,7 @@ pub mod index_lifecycle;
 pub mod ipc;
 pub mod lbug_config;
 pub(crate) mod lbug_extension_home;
+pub mod lean_reads;
 pub(crate) mod legacy_wal;
 pub mod lint;
 pub mod literal;
@@ -95,7 +96,7 @@ pub mod zero_vector_record;
 
 pub use app_state::AppState;
 pub use cassette::{CassetteRecord, CassetteWriter, RecordingExtractor, ReplayingExtractor};
-pub use db::{Conn, Db, WalPositionRecord};
+pub use db::{Conn, Db, MentionPage, WalPositionRecord};
 pub use dedup_adapter::{
     build_dedup_adapter, dedup_llm_requested, dedup_mode_description, deprecated_adapter_url_set,
     effective_dedup_mode, DedupAdapter, DedupMode, ExtractorDedupAdapter, PassthroughDedupAdapter,

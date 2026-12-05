@@ -16,9 +16,27 @@
       "description": "Opt in to belief filtering (issue #705): drop edges the graph did not believe at `as_of` (default now) — e.g. a fact whose only source episode was superseded by a correction. Superseded edges stay readable without this flag. Every returned edge also gains a `belief` object (state, producing_episode_uuids, warrant, valid_at_source). With `as_of` set and this false, edges are annotated but not filtered. Capped reads over-fetch, so fewer than `num_results` edges may come back.",
       "type": "boolean"
     },
+    "fields": {
+      "description": "Optional projection (issue #1033): return only these keys per edge. Allowed: uuid, name, source_node_uuid, target_node_uuid, group_id, fact, created_at, ingested_at, valid_at, invalid_at, attributes, relation_type, episode_uuids, source_descriptions, episodes, episode_source_descriptions, warrant, valid_at_source, belief, search, support, corroboration. Unknown names are rejected. Naming `episode_uuids` or `source_descriptions` without `include: [\"endpoint_mentions\"]` is an error (never silently dropped, never silently enabled). Omitted: the full default shape.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "group_ids": {
       "description": "Optional group IDs to scope the operation to. Omitting this searches or lists across every group present in the graph — not a default group.",
       "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "include": {
+      "description": "Opt in (issue #1033) to each edge's `episode_uuids` and `source_descriptions`: the episodes mentioning either endpoint entity. They are ENDPOINT MENTIONS, not provenance (provenance is `episodes`, `episode_source_descriptions` and `belief`, always returned), and are omitted by default because a hub entity's lists repeat on every edge. Only value: \"endpoint_mentions\". Returned uncapped (a hub can make the reply very large; see issue #1023).",
+      "items": {
+        "enum": [
+          "endpoint_mentions"
+        ],
         "type": "string"
       },
       "type": "array"

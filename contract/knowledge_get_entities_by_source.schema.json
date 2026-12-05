@@ -14,7 +14,7 @@
           "type": "string"
         },
         "episode_uuids": {
-          "description": "UUIDs of the episodes mentioning the entity (all of them, not only the requested\nsource's).",
+          "description": "UUIDs of the episodes mentioning the entity (any episode, not only the requested\nsource's): the newest `mentions_limit` (default 20, at most 500), newest first. See\n`mention_count` for the total. With `fields`, only the named keys are present.",
           "items": {
             "type": "string"
           },
@@ -40,12 +40,21 @@
           },
           "type": "array"
         },
+        "mention_count": {
+          "description": "Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_truncated": {
+          "description": "Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.",
+          "type": "boolean"
+        },
         "name": {
           "description": "The entity's name.",
           "type": "string"
         },
         "source_descriptions": {
-          "description": "The `source_description` of each mentioning episode.",
+          "description": "The `source_description` of each mentioning episode, index-aligned with `episode_uuids`.",
           "items": {
             "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
             "type": "string"

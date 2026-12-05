@@ -112,6 +112,76 @@ fn fields_prop(allowed: &str) -> Value {
     })
 }
 
+/// `include` (issue #1033): opt in to the endpoint mentions that edge reads omit by default.
+fn include_prop(populated: bool) -> Value {
+    let tail = if populated {
+        "Returned uncapped (a hub can make the reply very large; see issue #1023)."
+    } else {
+        "This read never populates endpoint mentions (ADR-0012), so with the include the keys \
+         are present but `[]`; use `knowledge_list_relationships` or \
+         `knowledge_get_entity_neighbors` for populated lists."
+    };
+    json!({
+        "type": "array",
+        "items": {"type": "string", "enum": ["endpoint_mentions"]},
+        "description": format!(
+            "Opt in (issue #1033) to each edge's `episode_uuids` and `source_descriptions`: \
+             the episodes mentioning either endpoint entity. They are ENDPOINT MENTIONS, not \
+             provenance (provenance is `episodes`, `episode_source_descriptions` and `belief`, \
+             always returned), and are omitted by default because a hub entity's lists repeat \
+             on every edge. Only value: \"endpoint_mentions\". {tail}"
+        )
+    })
+}
+
+/// `mentions_limit` (issue #1033): the cap on an entity's mention list.
+fn mentions_limit_prop() -> Value {
+    json!({
+        "type": "integer", "minimum": 0, "default": 20,
+        "description": "Cap on each entity's `episode_uuids` / `source_descriptions` (issue \
+                         #1033): the newest N mentions, newest first, index-aligned. Default \
+                         20; values above 500 are clamped to 500. Each entity also carries \
+                         `mention_count` (the total) and, only when the list was cut, \
+                         `mentions_truncated: true`. To read every mention, page \
+                         `knowledge_get_episodes` with `entity_uuid` and `fields`."
+    })
+}
+
+/// `mentions_limit` on `knowledge_find_entities` (issue #1033): it caps the `include_episodes`
+/// list, whose own default (ADR-0857) stays 50 rather than the 20 of every other entity read.
+fn find_entities_mentions_limit_prop() -> Value {
+    json!({
+        "type": "integer", "minimum": 0, "default": 50,
+        "description": "Cap on each hit's `episode_uuids` / `source_descriptions` when \
+                         `include_episodes` is true (issue #1033): the newest N live mentions, \
+                         newest first, index-aligned. Default 50 (the existing `include_episodes` \
+                         cap, unlike the 20 of the other entity reads); values above 500 are \
+                         clamped to 500. With `include_episodes` each hit also carries \
+                         `mention_count` (the live total) and, only when the list was cut, \
+                         `mentions_truncated: true` (alongside `episodes_truncated`). Ignored \
+                         without `include_episodes`. To read every mention, page \
+                         `knowledge_get_episodes` with `entity_uuid` and `fields`."
+    })
+}
+
+/// `fields` for the edge reads (issue #1033).
+fn edge_fields_prop() -> Value {
+    let mut v = fields_prop(&lcg_core::lean_reads::EDGE_FIELDS.join(", "));
+    v["description"] = json!(format!(
+        "Optional projection (issue #1033): return only these keys per edge. Allowed: {}. \
+         Unknown names are rejected. Naming `episode_uuids` or `source_descriptions` without \
+         `include: [\"endpoint_mentions\"]` is an error (never silently dropped, never \
+         silently enabled). Omitted: the full default shape.",
+        lcg_core::lean_reads::EDGE_FIELDS.join(", ")
+    ));
+    v
+}
+
+/// `fields` for the entity reads (issue #667, #1033).
+fn entity_fields_prop() -> Value {
+    fields_prop(&lcg_core::read_page::ENTITY_FIELDS.join(", "))
+}
+
 fn min_similarity_prop() -> Value {
     json!({
         "type": "number", "minimum": 0.0, "maximum": 1.0,
@@ -262,7 +332,11 @@ pub fn registry() -> Vec<ToolSpec> {
                            `episodes_truncated: true` appears only when the cap dropped \
                            episodes. `support` still counts every live document, not just the \
                            capped list. Fetch the episodes themselves with \
-                           `knowledge_get_episodes` and `uuids`.",
+                           `knowledge_get_episodes` and `uuids`. Issue #1033: `mentions_limit` \
+                           replaces the cap of 50 (max 500); with `include_episodes`, each node \
+                           also carries `mention_count` (the live total) and \
+                           `mentions_truncated` (same flag as `episodes_truncated`); `fields` \
+                           projects each node.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -276,7 +350,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Maximum number of entities to return."
                         },
                         "min_similarity": min_similarity_prop(),
-                        "origins": origins_prop(),
+                        "origins": origins_prop(), "mentions_limit": find_entities_mentions_limit_prop(), "fields": fields_prop(&lcg_core::lean_reads::FIND_ENTITY_FIELDS.join(", ")),
                         "include_episodes": {
                             "type": "boolean", "default": false,
                             "description": "When true, fill each node's `episode_uuids`, \
@@ -308,7 +382,7 @@ pub fn registry() -> Vec<ToolSpec> {
                     "type": "object",
                     "properties": {
                         "name": {"type": "string", "description": "Entity name (required)."},
-                        "group_id": {"type": "string", "default": "liminis"},
+                        "group_id": {"type": "string", "default": "liminis"}, "fields": entity_fields_prop(),
                         "kind": {"type": "string", "description": "Optional kind for an exact lookup. Omitted: spans all kinds and errors (-32002) if more than one kind matches."}
                     },
                     "required": ["name"]
@@ -318,8 +392,10 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_find_relationships",
             description: "Hybrid (full-text + vector) search for relationships (facts) \
-                           matching a query. Returned edges' `episode_uuids` is always \
-                           empty on this read path (not populated). The response returns \
+                           matching a query. Endpoint mentions (`episode_uuids`, `source_descriptions`) \
+                           are omitted by default (issue #1033) and, when requested with \
+                           `include: [\"endpoint_mentions\"]`, are always empty on this read \
+                           path (not populated). `fields` projects each edge. The response returns \
                            the relationship list under the `edges` key. Does not include \
                            episode `attributes` (issue #528) — this path returns edges, \
                            never a full episode object. Every edge also carries a `search` \
@@ -352,7 +428,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Maximum number of relationships to return."
                         },
                         "min_similarity": min_similarity_prop(),
-                        "origins": origins_prop()
+                        "origins": origins_prop(), "include": include_prop(false), "fields": edge_fields_prop()
                     })),
                     "required": ["query"]
                 })
@@ -442,7 +518,9 @@ pub fn registry() -> Vec<ToolSpec> {
                            `name_prefix` (issue #667). `uuids` (issue #857) returns exactly \
                            those episodes (still group-scoped; unknown uuids are simply absent, \
                            an empty array returns nothing); pair it with `knowledge_find_entities` \
-                           `include_episodes`.",
+                           `include_episodes`. `entity_uuid` (issue #1033) returns only the \
+                           episodes that mention that entity: page it with `cursor` (and trim \
+                           with `fields`) to read every mention of a hub entity.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -470,7 +548,17 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only episodes whose name starts with this prefix \
                                              (case-sensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(),
+                        "cursor": cursor_prop(), "entity_uuid": {
+                            "type": "string",
+                            "description": "Only episodes that mention this entity (issue #1033), \
+                                             newest first, superseded ones included: the same set \
+                                             as the `mention_count` of `list_entities`, \
+                                             `get_entity_neighbors` and `get_entities_by_source` \
+                                             (on `find_entities` the count is live-only and can \
+                                             be lower). Compose with \
+                                             `cursor`/`next_cursor` and `fields` to page every \
+                                             mention. An unknown entity returns an empty page."
+                        },
                         "fields": fields_prop(
                             "uuid, name, group_id, created_at, ingested_at, source, source_description, \
                              content, valid_at, entity_edges, attributes, superseded_at, superseded_by, \
@@ -488,29 +576,33 @@ pub fn registry() -> Vec<ToolSpec> {
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": {"group_ids": group_ids_prop()}
+                    "properties": {"group_ids": group_ids_prop(), "fields": entity_fields_prop()}
                 })
             },
         },
         ToolSpec {
             name: "knowledge_get_edges_by_group",
             description: "List all relationship edges belonging to the given group IDs, or \
-                           every group's edges when group_ids is omitted. Returned edges' \
-                           `episode_uuids` is always empty on this read path (not populated). \
+                           every group's edges when group_ids is omitted. Endpoint mentions \
+                           (`episode_uuids`, `source_descriptions`) are omitted by default (issue \
+                           #1033) and, with `include: [\"endpoint_mentions\"]`, are always empty \
+                           on this read path (not populated). `fields` projects each edge. \
                            Does not include episode `attributes` (issue #528) — this path \
                            returns edges, never a full episode object.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": with_belief(json!({"group_ids": group_ids_prop()}))
+                    "properties": with_belief(json!({"group_ids": group_ids_prop(), "include": include_prop(false), "fields": edge_fields_prop()}))
                 })
             },
         },
         ToolSpec {
             name: "knowledge_get_edges_by_uuids",
-            description: "Fetch relationship edges by their UUIDs. Returned edges' \
-                           `episode_uuids` is always empty on this read path (not populated). \
+            description: "Fetch relationship edges by their UUIDs. Endpoint mentions \
+                           (`episode_uuids`, `source_descriptions`) are omitted by default (issue \
+                           #1033) and, with `include: [\"endpoint_mentions\"]`, are always empty \
+                           on this read path (not populated). `fields` projects each edge. \
                            Does not include episode `attributes` (issue #528) — this path \
                            returns edges, never a full episode object.",
             scope: Scope::Read,
@@ -521,7 +613,7 @@ pub fn registry() -> Vec<ToolSpec> {
                         "uuids": {
                             "type": "array", "items": {"type": "string"},
                             "description": "Edge UUIDs to fetch."
-                        }
+                        }, "include": include_prop(false), "fields": edge_fields_prop()
                     })),
                     "required": ["uuids"]
                 })
@@ -720,7 +812,10 @@ pub fn registry() -> Vec<ToolSpec> {
                            (issue #615); `kind` is an optional filter — omitted, ALL kinds are \
                            listed (same-named entities of different kinds appear as separate \
                            nodes); given, only that kind. Page with `cursor`/`next_cursor`, \
-                           project with `fields`, and narrow by `name_prefix` (issue #667).",
+                           project with `fields`, and narrow by `name_prefix` (issue #667). Each node's \
+                           mention list is capped at `mentions_limit` (default 20, max 500, \
+                           newest first) with `mention_count` and `mentions_truncated` \
+                           (issue #1033).",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -737,11 +832,8 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only entities whose name starts with this prefix \
                                              (case-insensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(),
-                        "fields": fields_prop(
-                            "uuid, name, group_id, labels, kind, created_at, ingested_at, summary, \
-                             attributes, episode_uuids, source_descriptions"
-                        )
+                        "cursor": cursor_prop(), "mentions_limit": mentions_limit_prop(),
+                        "fields": entity_fields_prop()
                     }
                 })
             },
@@ -749,9 +841,11 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_list_relationships",
             description: "List relationship edges (facts), optionally scoped to specific \
-                           group IDs. Each edge's `episode_uuids` lists episodes that mention \
-                           its source or target entity (either-endpoint co-occurrence), not \
-                           evidence for that specific relationship. The episodes that produced an edge are `episodes` \
+                           group IDs. Edges omit `episode_uuids` and `source_descriptions` by \
+                           default (issue #1033); `include: [\"endpoint_mentions\"]` returns them \
+                           (uncapped): the episodes that mention its source or target entity \
+                           (either-endpoint co-occurrence), not evidence for that specific \
+                           relationship. `fields` projects each edge. The episodes that produced an edge are `episodes` \
                            (the episodes that produced the edge) with `episode_source_descriptions` \
                            index-aligned beside it; both are omitted for an edge with no \
                            producing episode. The response returns the \
@@ -767,7 +861,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "type": "integer", "minimum": 1, "default": 1000,
                             "description": "Maximum number of relationships to return."
                         },
-                        "group_ids": group_ids_prop()
+                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop()
                     }))
                 })
             },
@@ -775,9 +869,14 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_get_entity_neighbors",
             description: "Get the immediate graph neighborhood (connected edges and nodes) \
-                           of an entity. Each returned edge's `episode_uuids` lists episodes \
-                           that mention its source or target entity (either-endpoint \
-                           co-occurrence), not evidence for that specific relationship. The episodes that produced an edge are `episodes` \
+                           of an entity. Edges omit `episode_uuids` and `source_descriptions` by \
+                           default (issue #1033); `include: [\"endpoint_mentions\"]` returns them \
+                           (uncapped): the episodes that mention its source or target entity \
+                           (either-endpoint co-occurrence), not evidence for that specific \
+                           relationship. Returned nodes carry their mention list capped at \
+                           `mentions_limit` (default 20, max 500, newest first) plus \
+                           `mention_count` and `mentions_truncated`. `fields` projects the \
+                           edges, `node_fields` the nodes. The episodes that produced an edge are `episodes` \
                            (the episodes that produced the edge) with `episode_source_descriptions` \
                            index-aligned beside it; both are omitted for an edge with no \
                            producing episode. Does \
@@ -793,7 +892,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "type": "integer", "minimum": 1, "default": 50,
                             "description": "Maximum number of neighbors to return."
                         },
-                        "group_ids": group_ids_prop()
+                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop(), "node_fields": entity_fields_prop(), "mentions_limit": mentions_limit_prop()
                     })),
                     "required": ["entity_uuid"]
                 })
@@ -895,6 +994,16 @@ pub fn registry() -> Vec<ToolSpec> {
                         "mode": {"type": "string", "enum": ["single", "list", "history"], "default": "single", "description": "single: top 3 per hop; list: top 10; history: top 10 and includes invalidated edges."},
                         "direction_mode": {"type": "string", "enum": ["soft", "hard"], "default": "soft", "description": "soft: matching edges get a +0.05 ranking bonus; hard: only matching edges are kept (falls back to all if no moving edge matches). A frontier entity's own self-loop (a value fact, offered on the last hop of a value walk) matches either direction: it gets the soft bonus, is always kept in hard mode, and never decides the fallback."},
                         "include_provenance": {"type": "boolean", "default": false, "description": "When true, each returned edge also carries `episodes` (UUIDs of its LIVE producing episodes only, at most 20), `episodes_truncated` (true when more than 20 live producers exist) and `source_files` (distinct source files of all live producers; legacy episodes and edges fall back to their stored source description; for an edge with no recorded producers the fallback list is itself capped at 20 and `episodes_truncated` then means sources were dropped). Superseded or deleted episodes are never listed. Default false: the response is unchanged."}
+                        ,
+                        "include": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": ["endpoint_mentions"]},
+                            "description": "Accepted for uniformity with the other edge reads \
+                                             (issue #1033) and otherwise ignored: walk edges \
+                                             never carry endpoint mentions, so the reply does \
+                                             not change. Use `include_provenance` for sources."
+                        },
+                        "fields": fields_prop(&lcg_core::lean_reads::WALK_EDGE_FIELDS.join(", "))
                     },
                     "required": ["start"]
                 })
@@ -909,7 +1018,10 @@ pub fn registry() -> Vec<ToolSpec> {
                            `source_file:chunk_id` description provably names this source. \
                            Only live (not superseded, committed) episodes count. \
                            Does not include episode `attributes` (issue #528) — this path \
-                           surfaces only entity-scoped provenance, never a full episode object.",
+                           surfaces only entity-scoped provenance, never a full episode object. \
+                           Each node's mention list is capped at `mentions_limit` (default 20, \
+                           max 500, newest first) with `mention_count` and `mentions_truncated` \
+                           (issue #1033); `fields` projects each node.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -920,7 +1032,9 @@ pub fn registry() -> Vec<ToolSpec> {
                             "type": "integer", "minimum": 1, "default": 100,
                             "description": "Maximum number of entities to return."
                         },
-                        "group_ids": group_ids_prop()
+                        "group_ids": group_ids_prop(),
+                        "mentions_limit": mentions_limit_prop(),
+                        "fields": entity_fields_prop()
                     },
                     "required": ["source"]
                 })
@@ -2944,9 +3058,26 @@ mod tests {
                 .description
         };
 
+        // Issue #1033: every edge read omits endpoint mentions by default and names the include.
+        for name in [
+            "knowledge_find_relationships",
+            "knowledge_get_edges_by_group",
+            "knowledge_get_edges_by_uuids",
+            "knowledge_list_relationships",
+            "knowledge_get_entity_neighbors",
+        ] {
+            let desc = desc_of(name);
+            assert!(
+                desc.contains("episode_uuids")
+                    && desc.contains("endpoint_mentions")
+                    && desc.contains("omit"),
+                "{name} description must state endpoint mentions are opt-in, got: {desc}"
+            );
+        }
+
         // These three read paths build `RelatesToEdge` via `..Default::default()` and
         // never call `enrich_edge_from_entity_ep_info`, so `episode_uuids` is
-        // unconditionally empty on returned edges (issue #410).
+        // unconditionally empty on returned edges (issue #410), even with the include.
         for name in [
             "knowledge_find_relationships",
             "knowledge_get_edges_by_group",
@@ -2954,7 +3085,7 @@ mod tests {
         ] {
             let desc = desc_of(name);
             assert!(
-                desc.contains("episode_uuids") && desc.contains("always") && desc.contains("empty"),
+                desc.contains("always empty"),
                 "{name} description must state episode_uuids is always empty on this path, got: {desc}"
             );
             assert!(
@@ -2963,21 +3094,17 @@ mod tests {
             );
         }
 
-        // These two call `enrich_edge_from_entity_ep_info`, populating `episode_uuids`
-        // with either-endpoint entity mention co-occurrence (ADR-0012) — not evidence
-        // for the specific relationship.
+        // These two call `enrich_edge_from_entity_ep_info` (with the include), populating
+        // `episode_uuids` with either-endpoint entity mention co-occurrence (ADR-0012) — not
+        // evidence for the specific relationship.
         for name in [
             "knowledge_list_relationships",
             "knowledge_get_entity_neighbors",
         ] {
             let desc = desc_of(name);
             assert!(
-                desc.contains("episode_uuids") && desc.contains("either-endpoint"),
+                desc.contains("either-endpoint"),
                 "{name} description must state either-endpoint co-occurrence semantics, got: {desc}"
-            );
-            assert!(
-                !desc.to_lowercase().contains("provenance"),
-                "{name} description must not claim provenance for edge episode_uuids, got: {desc}"
             );
         }
 

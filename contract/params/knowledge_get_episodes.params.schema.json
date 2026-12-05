@@ -11,6 +11,10 @@
       "description": "Opaque paging cursor (issue #667). Pass an empty string to start paging, then pass back each response's `next_cursor` until it is null. Sending `cursor`, `fields` or `name_prefix` makes the response carry `next_cursor`. A cursor is only valid for the same group, kind and name_prefix filters it was issued for; anything else is rejected.",
       "type": "string"
     },
+    "entity_uuid": {
+      "description": "Only episodes that mention this entity (issue #1033), newest first, superseded ones included: the same set as the `mention_count` of `list_entities`, `get_entity_neighbors` and `get_entities_by_source` (on `find_entities` the count is live-only and can be lower). Compose with `cursor`/`next_cursor` and `fields` to page every mention. An unknown entity returns an empty page.",
+      "type": "string"
+    },
     "fields": {
       "description": "Optional projection (issue #667): return only these keys per item. Allowed: uuid, name, group_id, created_at, ingested_at, source, source_description, content, valid_at, entity_edges, attributes, superseded_at, superseded_by, superseded_by_kind, supersession_reason, doc_id, origin. Unknown names are rejected. Embeddings are never returned. Omitted: the full shape.",
       "items": {
