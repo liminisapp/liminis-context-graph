@@ -327,7 +327,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `read_paging` | #1034 ([ADR-1034](adr/1034-read-paging-and-response-size-guard.md)) | Seven reads (`knowledge_list_relationships`, `knowledge_get_edges_by_group`, `knowledge_get_nodes_by_group`, `knowledge_get_entity_neighbors`, `knowledge_walk`, `knowledge_find_relationships`, `knowledge_find_entities`) take a `cursor` and return `next_cursor`; `knowledge_list_relationships` takes filters; and every read reply is held under `LCG_RESPONSE_MAX_BYTES` (a pageable read is cut with `truncated: true`, any other fails with `response_too_large`, `-32007`). `knowledge_capabilities` reports the values in force under `limits`. See [Read paging and the reply-size guard](#read-paging-and-the-reply-size-guard). |
 | `ready_for_reads` | #809, #855 ([ADR-0855](adr/0855-health-check-ready-for-reads.md)) | `health_check` carries `ready_for_reads`, present in every state. |
 | `reprocess_partial_failure` | #936 ([ADR-0936](adr/0936-classify-truncation-recovery.md)) | `knowledge_reprocess_entity_types` and `knowledge_reprocess_relation_types` report `failed_batches` and `failed_count` on every success-shaped response (`0` when nothing failed). `success: true` can therefore mean a **partial** run: classification batches that fail (truncated output, provider error) are left unchanged while the other batches are applied or planned, and `success: false` is returned only when every batch fails. Clients that need a complete run check `failed_count == 0`. |
-| `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are reported under `limits` once `read_paging` is present. See [Request limits](#request-limits). |
+| `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are not exposed. See [Request limits](#request-limits). |
 | `retire_document` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_retire_document` supersedes every live episode of a document with reason `document_removed`, deleting nothing. |
 | `search_min_score_env` | #812 ([ADR-0812](adr/0812-search-min-score-env-default.md)) | The default passage-search `min_score` floor can be set by the operator with `LCG_SEARCH_MIN_SCORE`. The configured value is not exposed. |
 | `short_name_resolution` | #958 ([ADR-0958](adr/0958-short-name-resolution.md)) | An ontology entity type can set `short_name_resolution: true`: within one episode a first-name mention merges into the one same-type entity whose name it is a whole-token prefix of. `knowledge_process_chunk` reports `dedup_paths.short_name` and `dedup_paths.short_name_ambiguous`; `knowledge_get_ontology` entity types carry `short_name_resolution`. |
@@ -2273,7 +2273,7 @@ page. `count` is always the number of items in the page.
 | Read | Order (paged) | Default `num_results` | Storage |
 |---|---|---|---|
 | `knowledge_list_relationships` | `created_at`, then `uuid`, ascending; NULL `created_at` last | 1000 | keyset and `LIMIT` pushed into the query |
-| `knowledge_get_edges_by_group` | `created_at`, then `uuid` | 1000 | keyset pushed into the query when paged; the unpaged call returns the whole group, now in this order |
+| `knowledge_get_edges_by_group` | `created_at`, then `uuid` | 1000 | keyset pushed into the query when paged; the unpaged call returns the whole group (it ignores `num_results`), now in this order |
 | `knowledge_get_nodes_by_group` | `created_at`, then `uuid` | 1000 | as above |
 | `knowledge_get_entity_neighbors` | merged `created_at`, then `uuid` across both directions | 50 | each direction keyset-limited to one page, merged |
 | `knowledge_walk` | the walk's own order: hop, then walk order within the hop | 100 (edges) | the walk runs in memory; the cursor carries the edge order |
@@ -2310,14 +2310,15 @@ read as a first page and then "more" at a fixed `num_results`.
 
 **Ranked reads and the walk are snapshots.** The first page of `knowledge_find_entities`,
 `knowledge_find_relationships` and `knowledge_walk` (in paged mode, or when the guard cuts) ranks
-once, applies the `origins` / belief post-filters once, and puts the surviving uuids in the cursor
-(about 70 bytes each). Later pages fetch those rows by uuid; they do not re-rank, re-embed or
-re-filter, so a walk to the end yields each hit of the first page's ranking exactly once even when
-the graph changes between pages (a row deleted meanwhile just drops out). Paged search uses a
+once and puts the ranked uuids in the cursor (about 70 bytes each). Later pages fetch those rows by
+uuid; they do not re-rank or re-embed, so a walk to the end yields each hit of the first page's
+ranking at most once even when the graph changes between pages (a row deleted meanwhile just drops
+out). The `origins` and belief filters are applied to each page's window against the graph as it is
+then, so a page may hold fewer than `num_results` items while the cursor still advances. Paged search uses a
 fixed pool of 500 hits instead of the legacy `3 × num_results` pool, so a paged ranking can
 differ from the unpaged one for the same query; the ranking evidence (`search`) rides along on every
 page. A snapshot is capped at 5000 entries: a paged walk over more edges is refused with a `-32000`
-error telling the caller to narrow `hops`, `relation_types` or `group_ids`. For
+error telling the caller to narrow `hops` or `group_ids`. For
 `knowledge_walk` the first page carries the envelope (`start_entities`, `fallbacks`,
 `completion_hop_ran`, `dead_end_at`); each page's `hops` hold only that page's edges with their hop
 numbers, and `facts_text` is rebuilt from the page's edges.

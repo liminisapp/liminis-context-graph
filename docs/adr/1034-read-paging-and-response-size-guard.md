@@ -101,10 +101,10 @@ A generic `shape_of(tag, canonical params)` hashes the membership- and order-aff
 - **Neighbors:** each direction is keyset-limited to one page and merged in Rust; a page carries its
   edges and the nodes they reach (a node reached on several pages repeats; callers dedupe by uuid).
 - **Ranked searches and the walk are snapshot cursors.** The first page ranks once (a fixed pool of
-  500 in paged mode, instead of the legacy `3 x num_results`), applies the `origins` and belief
-  post-filters once, and encodes the surviving uuids (`(hop, uuid)` pairs for the walk) in the cursor,
-  about 70 bytes each and at most 5000. Later pages fetch rows by uuid and do not re-rank, re-embed or
-  re-filter. Rejected alternatives: a `(score, uuid)` bound re-rank drifts with concurrent writes, the
+  500 in paged mode, instead of the legacy `3 x num_results`) and encodes the ranked uuids
+  (`(hop, uuid)` pairs for the walk) in the cursor, about 70 bytes each and at most 5000. Later pages
+  fetch rows by uuid and do not re-rank or re-embed. The `origins` and belief post-filters run on each
+  page's window against the current graph, not on the snapshot. Rejected alternatives: a `(score, uuid)` bound re-rank drifts with concurrent writes, the
   pool size and a non-deterministic embedder; a server-side snapshot cache adds state to a stateless
   read path. A row deleted between pages drops out and the cursor still advances. The walk's first page
   carries the envelope (`start_entities`, `fallbacks`, `completion_hop_ran`, `dead_end_at`), each page's

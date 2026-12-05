@@ -348,10 +348,11 @@ pub(super) async fn list_relationships(
     )
 }
 
-/// Page size of a group read: `num_results` when given, else the default for a paged call, else
-/// unlimited (the unpaged call that returns the whole group).
+/// Page size of a group read: the default (or `num_results`) for a paged call, unlimited for an
+/// unpaged one. An unpaged call returns the whole group and ignores `num_results`, as these two
+/// reads always did before paging existed (the size guard still cuts an over-ceiling reply).
 fn group_read_limit(p: &Value, paged: bool) -> Result<Option<usize>, Error> {
-    if p["num_results"].is_null() && !paged {
+    if !paged {
         return Ok(None);
     }
     Ok(Some(parse_page_size(p, 1000, paged)?))
@@ -698,6 +699,10 @@ pub(super) async fn get_entity_neighbors(
         nodes: Vec<(String, Value)>,
         /// Legacy reads report the nodes of edges a belief filter dropped too.
         legacy_node_uuids: Vec<String>,
+        /// Snapshot continuation: the cursor's uuids, and for each edge its index in them. The
+        /// cursor position after an edge is built on demand (one per reply), not per edge.
+        snap_all: Option<Vec<String>>,
+        snap_idx: Vec<Option<usize>>,
     }
 
     let db = load_db(&state)?;
@@ -713,6 +718,8 @@ pub(super) async fn get_entity_neighbors(
         // 1. The window of edges, with the cursor position after each.
         let mut after_window: Option<Value> = None;
         let mut positions: Vec<Option<Value>> = Vec::new();
+        let mut snap_all: Option<Vec<String>> = None;
+        let mut snap_index: HashMap<String, usize> = HashMap::new();
         let (mut edges, legacy_neighbor_uuids): (Vec<crate::types::RelatesToEdge>, Vec<String>) =
             match &source {
                 NeighborSource::Legacy => {
@@ -773,12 +780,14 @@ pub(super) async fn get_entity_neighbors(
                         // An edge deleted since the snapshot simply drops out.
                         if let Some(e) = by_uuid.remove(u.as_str()) {
                             out.push(e);
-                            positions.push(Some(snap_pos(&uuids[i + 1..])));
+                            positions.push(None);
+                            snap_index.insert(u.to_string(), i);
                         }
                     }
                     if uuids.len() > page_size {
                         after_window = Some(snap_pos(&uuids[page_size..]));
                     }
+                    snap_all = Some(uuids.clone());
                     (out, vec![])
                 }
             };
@@ -845,6 +854,10 @@ pub(super) async fn get_entity_neighbors(
                     .flatten()
             })
             .collect();
+        let snap_idx: Vec<Option<usize>> = edge_values
+            .iter()
+            .map(|v| v["uuid"].as_str().and_then(|u| snap_index.get(u).copied()))
+            .collect();
         let neighbor_of: Vec<String> = edge_values
             .iter()
             .map(|v| {
@@ -888,6 +901,8 @@ pub(super) async fn get_entity_neighbors(
             after_window,
             nodes,
             legacy_node_uuids,
+            snap_all,
+            snap_idx,
         })
     })
     .await??;
@@ -911,7 +926,15 @@ pub(super) async fn get_entity_neighbors(
                 None
             }
         } else if k < n {
-            f.after.get(k - 1).cloned().flatten()
+            match &f.snap_all {
+                Some(all) => f
+                    .snap_idx
+                    .get(k - 1)
+                    .copied()
+                    .flatten()
+                    .map(|i| snap_pos(&all[i + 1..])),
+                None => f.after.get(k - 1).cloned().flatten(),
+            }
         } else {
             f.after_window.clone()
         }
@@ -1742,7 +1765,7 @@ pub(super) async fn walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value
             if !legacy && entries.len() > MAX_SNAPSHOT {
                 return Err(Error::Ipc(format!(
                         "the walk returns {} edges, more than a paged walk can carry ({MAX_SNAPSHOT}): \
-                         narrow `hops`, `relation_types` or `group_ids`",
+                         narrow `hops` or `group_ids`",
                         entries.len()
                     )));
             }
