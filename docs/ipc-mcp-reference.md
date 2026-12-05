@@ -259,13 +259,16 @@ during a rebuild and under any `--writable-groups` policy.
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lean_reads", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "ordered_ingest", "origin", "passage_expansion", "passage_legs", "passage_query_variants",
-              "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
+              "passage_rerank", "process_deadline", "process_document", "read_paging", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
               "short_name_resolution", "short_name_resolution_document", "status_episode_breakdown", "strict_params",
               "test_providers", "unchanged_noop",
               "unknown_method_degraded", "unknown_params_warnings", "walk", "walk_provenance",
               "writable_groups", "zero_vector_record"],
- "methods": ["health_check", "knowledge_add_episode", "…"]}
+ "methods": ["health_check", "knowledge_add_episode", "…"],
+ "limits": {"response_max_bytes": 16777216, "response_max_bytes_setting": "LCG_RESPONSE_MAX_BYTES",
+            "row_ceiling": null, "max_page_size": 10000,
+            "default_page_size": {"knowledge_list_relationships": 1000, "knowledge_get_entity_neighbors": 50, "…": 0}}}
 ```
 
 | Field | Meaning |
@@ -273,6 +276,7 @@ during a rebuild and under any `--writable-groups` policy.
 | `server_version` | The crate version, exactly as `--version` and MCP `initialize` report it (no `v` prefix; pre-release suffixes kept). |
 | `protocol_version` | Integer, `1` today. Bumped **only** on a breaking change to the socket protocol (a removed or renamed method, a changed default scope or response semantics). A new method, field or feature does not bump it. Compare it for compatibility; do not infer features from it. |
 | `features` | Sorted, duplicate-free `lower_snake_case` strings, one per capability. Append-only: a string is never renamed or removed once shipped. Test for the one you need; **ignore strings you do not recognise**. |
+| `limits` | The read limits in force (feature `read_paging`). `response_max_bytes` is the byte ceiling on any read reply (`LCG_RESPONSE_MAX_BYTES`, default 16 MiB; named in `response_max_bytes_setting`). `row_ceiling` is always `null`: the page size is the row bound. `max_page_size` is the largest `num_results` a paged call accepts (a larger value is clamped), and `default_page_size` gives the default `num_results` of each read that takes it as its page size and clamps it (the seven #1034 reads); `knowledge_get_episodes` (`last_n`) and `knowledge_list_entities` size their pages with their own parameters, are not clamped and are not listed. Absent on a server without `read_paging`. |
 | `methods` | Sorted, duplicate-free names of every IPC method the dispatcher accepts, including `health_check` and `knowledge_capabilities`. It lists a method even if a particular call would currently be refused (degraded mode, write policy). |
 
 **Old servers.** A server that predates this method answers `knowledge_capabilities` with its
@@ -320,6 +324,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `passage_rerank` | #796 ([ADR-0796](adr/0796-passage-rerank-and-query-expansion.md)) | `knowledge_search_passages` accepts `rerank` and `rerank_candidates`. Whether the stage runs depends on the operator's reranker configuration; each call reports it with `applied`. |
 | `process_deadline` | #914 ([ADR-0914](adr/0914-process-deadline-and-inflight-join.md)) | `knowledge_process_chunk` and `knowledge_process_document` accept `deadline_ms`; a request that cannot reach commit in time returns error code `-32006` with `reason: "deadline_exceeded"` and writes nothing, and a deadline that passes once commit has started marks the completed result with `deadline_exceeded: true`. |
 | `process_document` | #785 | `knowledge_process_document` document mode. |
+| `read_paging` | #1034 ([ADR-1034](adr/1034-read-paging-and-response-size-guard.md)) | Seven reads (`knowledge_list_relationships`, `knowledge_get_edges_by_group`, `knowledge_get_nodes_by_group`, `knowledge_get_entity_neighbors`, `knowledge_walk`, `knowledge_find_relationships`, `knowledge_find_entities`) take a `cursor` and return `next_cursor`; `knowledge_list_relationships` takes filters; and every read reply is held under `LCG_RESPONSE_MAX_BYTES` (a pageable read is cut with `truncated: true`, any other fails with `response_too_large`, `-32007`). `knowledge_capabilities` reports the values in force under `limits`. See [Read paging and the reply-size guard](#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging). |
 | `ready_for_reads` | #809, #855 ([ADR-0855](adr/0855-health-check-ready-for-reads.md)) | `health_check` carries `ready_for_reads`, present in every state. |
 | `reprocess_partial_failure` | #936 ([ADR-0936](adr/0936-classify-truncation-recovery.md)) | `knowledge_reprocess_entity_types` and `knowledge_reprocess_relation_types` report `failed_batches` and `failed_count` on every success-shaped response (`0` when nothing failed). `success: true` can therefore mean a **partial** run: classification batches that fail (truncated output, provider error) are left unchanged while the other batches are applied or planned, and `success: false` is returned only when every batch fails. Clients that need a complete run check `failed_count == 0`. |
 | `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are not exposed. See [Request limits](#request-limits). |
@@ -416,6 +421,8 @@ Notes:
   client should gate on `ready_for_reads: true`.
 
 ### Request limits
+
+(The mirror image, a ceiling on **replies**, is in [Read paging and the reply-size guard](#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging).)
 
 Two size limits protect the service from a request it should not have to buffer or process
 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md), #293). Both are operator settings,
@@ -2219,7 +2226,7 @@ On these two reads, `next_cursor` appears only when the request contained `curso
 entities by `uuid` descending) and the cursor is a keyset position, so inserts and deletes between
 pages never repeat or skip an item that existed throughout. A cursor is bound to the tool and to
 its `group_ids`, `kind` and `name_prefix`; a malformed cursor or one replayed against a different
-query fails with `invalid cursor: …` (JSON-RPC `-32000`, like every other validation error here).
+query fails with `invalid cursor: …` (JSON-RPC `-32000`, like every other validation error here; the seven reads added by #1034 use `-32602` instead, see [Read paging](#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging)). Since #1034 a page that would pass `LCG_RESPONSE_MAX_BYTES` is cut at an item boundary with `truncated: true` and a `next_cursor` (even without a request `cursor`).
 `count` is always the number of items in the page. Filtering episodes by `attributes` is not
 supported yet. See [ADR-0667](adr/0667-read-path-paging-cursor-and-status-label.md).
 
@@ -2234,6 +2241,121 @@ many rows of that group are stored with a fallback zero vector because the embed
 replay, and so are missing from vector search. Always present (all zeros when clean), exact, and
 durable across restarts; additive, so a client that ignores unknown fields is unaffected. See
 [Operations](operations.md#embedding-failures-during-replay-retry-and-the-zero-vector-record).
+
+### Read paging and the reply-size guard (issue #1034, feature `read_paging`)
+
+Until #1034 only `knowledge_get_episodes` and `knowledge_list_entities` could be paged; every other
+read that returns edges or entities emitted its whole result as one line however large (a full
+`knowledge_list_relationships` walk measured about 20 MB for 15.3k edges). Now seven more reads page
+with the same cursor protocol, and **every** read is held under a reply ceiling
+([ADR-1034](adr/1034-read-paging-and-response-size-guard.md), extending
+[ADR-0667](adr/0667-read-path-paging-cursor-and-status-label.md)). Detect it with the `read_paging`
+capability feature; `knowledge_capabilities` reports the limits in force under `limits`.
+
+**The cursor protocol.** Send `cursor: ""` for the first page, then send back each reply's
+`next_cursor` until it is `null`. `num_results` is the page size (a value `<= 0` is invalid-params;
+in paged mode a value above `limits.max_page_size`, 10,000, is clamped). A cursor is bound to the
+method and to every param that changes membership or order (group scope, filters, query, hops,
+`origins`, and `as_of` / `believed_only` when given); it is **not** bound to `fields`, `include`,
+`mentions_limit` or `num_results`, so those may change between pages. A malformed cursor, one
+minted by another read, or one replayed with different membership params fails with JSON-RPC
+`-32602` and `error.data.reason: "invalid_cursor"` (`"invalid_params"` for any other bad argument
+on these reads). A keyset cursor replayed after the last row returns an empty page with
+`next_cursor: null`.
+
+`next_cursor` appears when the request carried `cursor` (an empty string counts) or when the guard
+cut the page; `fields` alone does not put these seven reads in paged mode (their `fields` replies
+were already unpaged, so they stay byte-identical; only `knowledge_get_episodes` and
+`knowledge_list_entities` also page on `fields`); a plain call under the ceiling returns exactly the result it always
+did (no `next_cursor`, no `truncated`). `truncated: true` appears **only** when the ceiling cut the
+page. `count` is always the number of items in the page.
+
+| Read | Order (paged) | Default `num_results` | Storage |
+|---|---|---|---|
+| `knowledge_list_relationships` | `created_at`, then `uuid`, ascending; NULL `created_at` last | 1000 | keyset and `LIMIT` pushed into the query |
+| `knowledge_get_edges_by_group` | `created_at`, then `uuid` | 1000 | keyset pushed into the query when paged; the unpaged call returns the whole group (it ignores `num_results`), now in this order |
+| `knowledge_get_nodes_by_group` | `created_at`, then `uuid` | 1000 | as above |
+| `knowledge_get_entity_neighbors` | merged `created_at`, then `uuid` across both directions | 50 | each direction keyset-limited to one page, merged |
+| `knowledge_walk` | the walk's own order: hop, then walk order within the hop | 100 (edges) | the walk runs in memory; the cursor carries the edge order |
+| `knowledge_find_relationships` | ranked, ties by `uuid` | 10 | ranked pool materialised once; the cursor carries the ranking |
+| `knowledge_find_entities` | ranked, ties by `uuid` | 10 | as above |
+
+**Unpaged order is unchanged.** Without a `cursor`, `knowledge_list_relationships` keeps its `uuid`
+descending order and `knowledge_get_entity_neighbors` its out-then-in order, so existing callers see
+byte-identical replies. If the size guard cuts such a call, the `next_cursor` it carries continues
+in that same legacy order. The one exception is `knowledge_get_edges_by_group` /
+`knowledge_get_nodes_by_group`, whose unpaged order used to be undefined and is now
+`created_at`, `uuid`.
+
+**`knowledge_list_relationships` filters** compose with each other, with `cursor` and with `fields`:
+
+| Param | Meaning |
+|---|---|
+| `relation_types` (array of strings) | Exact match on the edge's relation type (any of). |
+| `source_uuid`, `target_uuid` | The edge's source / target entity. Given together they are a conjunction. |
+| `endpoint_uuid` | Either endpoint is this entity (a conjunction with the two above when also given). |
+| `source_kind`, `target_kind` | The source / target entity has this kind (`kind` rules as elsewhere: a not-yet-backfilled entity is `Entity`). |
+| `valid_at` | Point in time T: the edge is valid at T (`valid_at <= T` or unset, and `invalid_at > T` or unset). |
+| `invalid_at` | Edges invalidated at or before this time. |
+
+Timestamps are RFC 3339 or `YYYY-MM-DD HH:MM:SS`; an unparseable one is invalid-params. A filter
+that matches nothing returns an empty page. A full unfiltered walk with `fields` yields exactly
+`relationship_count` edges **on a well-formed graph**: an edge whose endpoint entity has been
+deleted is counted by `knowledge_status` but never listed (the read matches both endpoints).
+
+**Neighbors page their edges.** A page of `knowledge_get_entity_neighbors` carries that page's
+`edges` and the `nodes` those edges reach (`edge_count`, `node_count`). Each edge appears on exactly
+one page; a node reached by edges on several pages is repeated, so dedupe nodes by `uuid`. A hub is
+read as a first page and then "more" at a fixed `num_results`.
+
+**Ranked reads and the walk are snapshots.** The first page of `knowledge_find_entities`,
+`knowledge_find_relationships` and `knowledge_walk` (in paged mode, or when the guard cuts) ranks
+once and puts the ranked uuids and their ranking evidence in the cursor (hex-encoded: about 90 bytes per walk edge and over 200 per ranked hit). Later pages fetch those rows by
+uuid; they do not re-rank or re-embed, so a walk to the end yields each hit of the first page's
+ranking at most once even when the graph changes between pages (a row deleted meanwhile just drops
+out). The `origins` and belief filters are applied to each page's window against the graph as it is
+then, so a page may hold fewer than `num_results` items while the cursor still advances. Paged search uses a
+fixed pool of 500 hits instead of the legacy `3 × num_results` pool, so a paged ranking can
+differ from the unpaged one for the same query; the ranking evidence (`search`) rides along on every
+page. A snapshot is capped at 5000 entries: a paged walk over more edges is refused with a `-32000`
+error telling the caller to narrow `hops` or `group_ids`. A continuation cursor may take at most
+half of the reply ceiling: a paged ranked read carries as many of the top hits as fit in a quarter of
+it (so a small `LCG_RESPONSE_MAX_BYTES` shortens the ranked set the walk covers, at 4 KiB to a few
+hits), and a paged walk, a cut unpaged walk or a cut unpaged neighbors read whose cursor would pass
+half of it fails with `response_too_large`, naming the cursor size. For
+`knowledge_walk` every page carries the envelope (`start_entities`, `fallbacks`,
+`completion_hop_ran`, `dead_end_at`); only `hops` and `facts_text` are per page: `hops` hold only
+that page's edges with their hop numbers, and `facts_text` is rebuilt from the page's edges.
+
+**The reply ceiling.** `LCG_RESPONSE_MAX_BYTES` (default 16 MiB, [Configuration](configuration.md#environment-variables))
+caps the serialized JSON-RPC line of every read-only method, envelope and `warnings` included, on
+the socket, the named pipe and `--mcp-stdio`. Write methods are never cut: failing one after it
+committed would misreport it.
+
+- A **pageable** read that would pass it (the seven above plus `knowledge_get_episodes` and
+  `knowledge_list_entities`) is cut at an item boundary and returned with `"truncated": true` and a
+  `next_cursor` that continues exactly where it stopped, with or without a request `cursor`. This
+  is the **one behavioural change** for existing callers: a reply that used to be enormous is now
+  its first page.
+- Any **other** read (`knowledge_lint`, `knowledge_search_passages`, `knowledge_get_edges_by_uuids`,
+  `knowledge_get_entities_by_source`, `knowledge_resolve_entity`, `knowledge_get_ontology`, …) fails
+  instead, and so does a pageable read whose **first item alone** does not fit (an empty page could
+  never advance):
+
+```json
+{"jsonrpc": "2.0", "id": 7,
+ "error": {"code": -32007,
+           "message": "response too large: the reply to knowledge_get_edges_by_uuids would be 9101 bytes, over the 8192-byte limit set by LCG_RESPONSE_MAX_BYTES; …",
+           "data": {"reason": "response_too_large", "limit_bytes": 8192, "actual_bytes": 9101,
+                    "setting": "LCG_RESPONSE_MAX_BYTES", "method": "knowledge_get_edges_by_uuids"}}}
+```
+
+The error keeps the request's `id` (unlike `request_too_large`, whose line was never parsed), so
+match it by `error.code` / `error.data.reason`. Over MCP it is a tool-level error whose structured
+content has the same `code` and `data`. The MCP tool result repeats the payload as text, so the
+standalone MCP backend pages at one third of the ceiling; an attached (`--connect`) client sees the
+service's own ceiling and may get `response_too_large` for a reply between a third and the whole of
+it. Page, project with `fields`, or lower `num_results` to stay under it.
 
 ### Deletion (`delete_chunk_episode`, `delete_by_source`)
 

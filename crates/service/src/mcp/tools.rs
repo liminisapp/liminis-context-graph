@@ -99,6 +99,52 @@ fn cursor_prop() -> Value {
     })
 }
 
+/// `cursor` of the two ADR-0667 reads that the response-size ceiling can also cut: as
+/// [`cursor_prop`], plus the note that a cut reply always carries `next_cursor` (issue #1034).
+fn cursor_prop_cut() -> Value {
+    json!({
+        "type": "string",
+        "description": "Opaque paging cursor (issue #667). Pass an empty string to start \
+                         paging, then pass back each response's `next_cursor` until it is \
+                         null. Sending `cursor`, `fields` or `name_prefix` makes the response \
+                         carry `next_cursor`; a reply cut by the response-size ceiling \
+                         (`truncated: true`, issue #1034) always carries one. A cursor is only \
+                         valid for the same group, kind and name_prefix filters it was issued \
+                         for; anything else is rejected."
+    })
+}
+
+/// `cursor` of the reads paged by issue #1034 (ADR-1034): a keyset or snapshot cursor, not the
+/// ADR-0667 one, but used the same way.
+fn read_cursor_prop() -> Value {
+    json!({
+        "type": "string",
+        "description": "Opaque paging cursor (issue #1034). Pass an empty string to start a \
+                         walk, then pass back each response's `next_cursor` until it is null; \
+                         every item is returned exactly once. Sending `cursor` makes \
+                         the response carry `next_cursor` (`fields` alone does not). A reply cut by the response-size \
+                         ceiling (`truncated: true`) always carries one. A cursor is valid only \
+                         for the method and the scope / filter / query params it was issued \
+                         for (changing `fields`, `num_results` or `include` is fine); anything \
+                         else is rejected as invalid params."
+    })
+}
+
+/// `num_results` as the page size of a read paged by issue #1034.
+fn page_size_prop(default: Option<u64>, what: &str) -> Value {
+    let mut v = json!({
+        "type": "integer", "minimum": 1,
+        "description": format!(
+            "{what} In a paged call (`cursor` present) a value above 10000 is \
+             clamped to 10000; zero or negative is invalid params."
+        )
+    });
+    if let Some(d) = default {
+        v["default"] = json!(d);
+    }
+    v
+}
+
 fn fields_prop(allowed: &str) -> Value {
     json!({
         "type": "array",
@@ -336,7 +382,15 @@ pub fn registry() -> Vec<ToolSpec> {
                            replaces the cap of 50 (max 500); with `include_episodes`, each node \
                            also carries `mention_count` (the live total) and \
                            `mentions_truncated` (same flag as `episodes_truncated`); `fields` \
-                           projects each node.",
+                           projects each node. Pageable (issue #1034): `num_results` is the page \
+                           size; pass `cursor` (\"\" to start) and follow `next_cursor` until \
+                           null to walk the ranked result set: the first page ranks once, takes \
+                           the top 500 hits and the cursor carries the remaining ranking (and \
+                           each hit's `search` evidence, scores rounded to six decimals), so \
+                           later pages never re-rank and writes between pages cannot reorder, \
+                           repeat or skip a hit. A reply over the server's response-size \
+                           ceiling is cut at a node boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -345,10 +399,8 @@ pub fn registry() -> Vec<ToolSpec> {
                         "query": {"type": "string", "description": "Search text."},
                         "group_ids": group_ids_prop(),
                         "kind": kind_filter_prop(),
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 10,
-                            "description": "Maximum number of entities to return."
-                        },
+                        "num_results": page_size_prop(Some(10), "Page size: the maximum number of entities to return."),
+                        "cursor": read_cursor_prop(),
                         "min_similarity": min_similarity_prop(),
                         "origins": origins_prop(), "mentions_limit": find_entities_mentions_limit_prop(), "fields": fields_prop(&lcg_core::lean_reads::FIND_ENTITY_FIELDS.join(", ")),
                         "include_episodes": {
@@ -415,7 +467,15 @@ pub fn registry() -> Vec<ToolSpec> {
                            `corroboration`. Derived from `episodes`, never `episode_uuids`; \
                            counts reflect live episodes now. `origins` keeps only edges whose \
                            own producing episodes include one of those origins; over-fetched \
-                           and post-filtered, so fewer than `num_results` can come back.",
+                           and post-filtered, so fewer than `num_results` can come back. Pageable (issue #1034): `num_results` is the page \
+                           size; pass `cursor` (\"\" to start) and follow `next_cursor` until \
+                           null to walk the ranked result set: the first page ranks once, takes \
+                           the top 500 hits and the cursor carries the remaining ranking (and \
+                           each hit's `search` evidence, scores rounded to six decimals), so \
+                           later pages never re-rank and writes between pages cannot reorder, \
+                           repeat or skip a hit. A reply over the server's response-size \
+                           ceiling is cut at an edge boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -423,10 +483,8 @@ pub fn registry() -> Vec<ToolSpec> {
                     "properties": with_belief(json!({
                         "query": {"type": "string", "description": "Search text."},
                         "group_ids": group_ids_prop(),
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 10,
-                            "description": "Maximum number of relationships to return."
-                        },
+                        "num_results": page_size_prop(Some(10), "Page size: the maximum number of relationships to return."),
+                        "cursor": read_cursor_prop(),
                         "min_similarity": min_similarity_prop(),
                         "origins": origins_prop(), "include": include_prop(false), "fields": edge_fields_prop()
                     })),
@@ -548,7 +606,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only episodes whose name starts with this prefix \
                                              (case-sensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(), "entity_uuid": {
+                        "cursor": cursor_prop_cut(), "entity_uuid": {
                             "type": "string",
                             "description": "Only episodes that mention this entity (issue #1033), \
                                              newest first, superseded ones included: the same set \
@@ -571,12 +629,21 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_get_nodes_by_group",
             description: "List all entity nodes belonging to the given group IDs, or every \
-                           group's nodes when group_ids is omitted.",
+                           group's nodes when group_ids is omitted. Ordered by `created_at`, \
+                           then `uuid`. Pageable (issue #1034): pass `cursor` (\"\" to start) and \
+                           follow `next_cursor` until null, with `num_results` as the page \
+                           size. A reply over the server's response-size ceiling is cut at a \
+                           node boundary and returned with `truncated: true` and a \
+                           `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": {"group_ids": group_ids_prop(), "fields": entity_fields_prop()}
+                    "properties": {
+                        "group_ids": group_ids_prop(), "fields": entity_fields_prop(),
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(None, "Page size (default 1000 in a paged call; an unpaged call returns the whole group, subject to the response-size ceiling).")
+                    }
                 })
             },
         },
@@ -588,12 +655,21 @@ pub fn registry() -> Vec<ToolSpec> {
                            #1033) and, with `include: [\"endpoint_mentions\"]`, are always empty \
                            on this read path (not populated). `fields` projects each edge. \
                            Does not include episode `attributes` (issue #528) — this path \
-                           returns edges, never a full episode object.",
+                           returns edges, never a full episode object. Ordered by `created_at`, then \
+                           `uuid`. Pageable (issue #1034): pass `cursor` (\"\" to start) and \
+                           follow `next_cursor` until null, with `num_results` as the page \
+                           size. A reply over the server's response-size ceiling is cut at an \
+                           edge boundary and returned with `truncated: true` and a \
+                           `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": with_belief(json!({"group_ids": group_ids_prop(), "include": include_prop(false), "fields": edge_fields_prop()}))
+                    "properties": with_belief(json!({
+                        "group_ids": group_ids_prop(), "include": include_prop(false), "fields": edge_fields_prop(),
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(None, "Page size (default 1000 in a paged call; an unpaged call returns the whole group, subject to the response-size ceiling).")
+                    }))
                 })
             },
         },
@@ -832,7 +908,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only entities whose name starts with this prefix \
                                              (case-insensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(), "mentions_limit": mentions_limit_prop(),
+                        "cursor": cursor_prop_cut(), "mentions_limit": mentions_limit_prop(),
                         "fields": entity_fields_prop()
                     }
                 })
@@ -851,17 +927,36 @@ pub fn registry() -> Vec<ToolSpec> {
                            producing episode. The response returns the \
                            relationship list under the `edges` key. Does not include episode \
                            `attributes` (issue #528) — this path returns edges, never a full \
-                           episode object.",
+                           episode object. Pageable and filterable (issue #1034): pass `cursor` \
+                           (\"\" to start) and follow `next_cursor` until null; a paged walk is \
+                           ordered by `created_at`, then `uuid`, and returns every edge exactly \
+                           once (an unpaged call keeps the `uuid` descending order). Filters \
+                           `relation_types` (exact), `source_uuid`, `target_uuid`, \
+                           `endpoint_uuid` (either side), `source_kind`, `target_kind`, \
+                           `valid_at` (edges valid at that instant) and `invalid_at` (edges \
+                           invalidated at or before it) all combine with each other, with \
+                           `cursor` and with `fields`. A reply over the server's response-size \
+                           ceiling is cut at an edge boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
                     "properties": with_belief(json!({
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 1000,
-                            "description": "Maximum number of relationships to return."
+                        "num_results": page_size_prop(Some(1000), "Page size: the maximum number of relationships to return."),
+                        "cursor": read_cursor_prop(),
+                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop(),
+                        "relation_types": {
+                            "type": "array", "minItems": 1, "items": {"type": "string"},
+                            "description": "Keep only edges whose `relation_type` is exactly one of these."
                         },
-                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop()
+                        "source_uuid": {"type": "string", "description": "Keep only edges whose source entity has this uuid."},
+                        "target_uuid": {"type": "string", "description": "Keep only edges whose target entity has this uuid."},
+                        "endpoint_uuid": {"type": "string", "description": "Keep only edges with this entity as source or target. Combines with `source_uuid` / `target_uuid` as a conjunction."},
+                        "source_kind": {"type": "string", "description": "Keep only edges whose source entity has this kind (`Entity` also matches not-yet-backfilled entities)."},
+                        "target_kind": {"type": "string", "description": "Keep only edges whose target entity has this kind."},
+                        "valid_at": {"type": "string", "format": "date-time", "description": "Keep only edges valid at this instant (RFC 3339): `valid_at` unset or <= it, and `invalid_at` unset or > it."},
+                        "invalid_at": {"type": "string", "format": "date-time", "description": "Keep only edges that were invalidated at or before this instant (RFC 3339)."}
                     }))
                 })
             },
@@ -881,17 +976,22 @@ pub fn registry() -> Vec<ToolSpec> {
                            index-aligned beside it; both are omitted for an edge with no \
                            producing episode. Does \
                            not include episode `attributes` (issue #528) — this path returns \
-                           edges and nodes, never a full episode object.",
+                           edges and nodes, never a full episode object. Pageable (issue \
+                           #1034): `num_results` is the page size in **edges**; pass `cursor` \
+                           (\"\" to start) and follow `next_cursor` until null to fetch a hub's \
+                           edges in fixed-size pages, ordered by `created_at`, then `uuid`. Each \
+                           page carries its edges and the nodes they reach (a node may repeat \
+                           across pages; dedupe by uuid; every edge appears exactly once). A reply \
+                           over the server's response-size ceiling is cut at an edge boundary \
+                           and returned with `truncated: true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
                     "properties": with_belief(json!({
                         "entity_uuid": {"type": "string", "description": "Center entity UUID (required)."},
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 50,
-                            "description": "Maximum number of neighbors to return."
-                        },
+                        "num_results": page_size_prop(Some(50), "Page size: the maximum number of edges (and the nodes they reach) to return."),
+                        "cursor": read_cursor_prop(),
                         "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop(), "node_fields": entity_fields_prop(), "mentions_limit": mentions_limit_prop()
                     })),
                     "required": ["entity_uuid"]
@@ -959,7 +1059,16 @@ pub fn registry() -> Vec<ToolSpec> {
                            producing episodes falls back to its legacy sources, capped at 20 \
                            with `episodes_truncated` set when sources were dropped — there it \
                            means the source list was cut, not that live producers exist). \
-                           Without the flag the response is unchanged. Read-only.",
+                           Without the flag the response is unchanged. Pageable (issue #1034): \
+                           pass `cursor` (\"\" to start) and follow `next_cursor` until null; \
+                           `num_results` is the page size in EDGES. The first page records the \
+                           walk's own edge order in the cursor and each page's `hops` hold only \
+                           that page's edges (hop numbers kept, `facts_text` covering them); \
+                           later pages re-run the walk and serve the next slice of that order, so \
+                           every edge is returned exactly once. A paged walk of more than 5000 \
+                           edges is refused: narrow `hops` or `group_ids`. A reply over the \
+                           server's response-size ceiling is cut at an edge boundary and \
+                           returned with `truncated: true` and a `next_cursor`. Read-only.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -993,6 +1102,8 @@ pub fn registry() -> Vec<ToolSpec> {
                         "query": {"type": "string", "description": "The question text; ranks the completion hop (which does not run without it)."},
                         "mode": {"type": "string", "enum": ["single", "list", "history"], "default": "single", "description": "single: top 3 per hop; list: top 10; history: top 10 and includes invalidated edges."},
                         "direction_mode": {"type": "string", "enum": ["soft", "hard"], "default": "soft", "description": "soft: matching edges get a +0.05 ranking bonus; hard: only matching edges are kept (falls back to all if no moving edge matches). A frontier entity's own self-loop (a value fact, offered on the last hop of a value walk) matches either direction: it gets the soft bonus, is always kept in hard mode, and never decides the fallback."},
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(Some(100), "Page size in edges (paged calls only)."),
                         "include_provenance": {"type": "boolean", "default": false, "description": "When true, each returned edge also carries `episodes` (UUIDs of its LIVE producing episodes only, at most 20), `episodes_truncated` (true when more than 20 live producers exist) and `source_files` (distinct source files of all live producers; legacy episodes and edges fall back to their stored source description; for an edge with no recorded producers the fallback list is itself capped at 20 and `episodes_truncated` then means sources were dropped). Superseded or deleted episodes are never listed. Default false: the response is unchanged."}
                         ,
                         "include": {

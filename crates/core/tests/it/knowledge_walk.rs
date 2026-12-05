@@ -727,3 +727,65 @@ async fn walk_provenance_rejects_non_boolean_and_stays_read_only() {
     assert_eq!(before["relationship_count"], after["relationship_count"]);
     assert_eq!(files_under(wal.path()), 0, "no WAL writes");
 }
+
+// ── issue #1034 (ADR-1034): paging a walk ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn walk_pages_each_edge_once_with_per_page_hops_and_facts() {
+    let (db, dir) = make_db();
+    let state = make_state(Some(db), None, Some(dir.path().join("wal")));
+    let whole = call(&state, "knowledge_walk", two_hop_params()).await["result"].clone();
+    assert!(
+        whole.get("next_cursor").is_none(),
+        "unpaged: no cursor keys"
+    );
+    let all_hops = whole["hops"].as_array().unwrap();
+    let all_edges: Vec<String> = all_hops
+        .iter()
+        .flat_map(|h| h["edges"].as_array().unwrap())
+        .map(|e| e["uuid"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(all_edges.len(), 2, "{whole}");
+
+    let mut seen = Vec::new();
+    let mut cursor = json!("");
+    let mut pages = 0;
+    loop {
+        let mut p = two_hop_params();
+        p["cursor"] = cursor.clone();
+        p["num_results"] = json!(1);
+        let r = call(&state, "knowledge_walk", p).await["result"].clone();
+        assert_eq!(r["found"], true, "{r}");
+        // The envelope rides on every page; `hops` hold only this page's edges.
+        assert_eq!(r["start_entity_count"], whole["start_entity_count"]);
+        let page_edges: Vec<&Value> = r["hops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|h| h["edges"].as_array().unwrap())
+            .collect();
+        assert_eq!(page_edges.len(), 1, "{r}");
+        assert_eq!(r["facts_text"].as_str().unwrap().lines().count(), 1, "{r}");
+        seen.push(page_edges[0]["uuid"].as_str().unwrap().to_string());
+        pages += 1;
+        match &r["next_cursor"] {
+            Value::Null => break,
+            c => cursor = c.clone(),
+        }
+        assert!(pages < 10);
+    }
+    assert_eq!(seen, all_edges, "the walk's own order, each edge once");
+    assert_eq!(pages, 2);
+
+    // A cursor is bound to the walk it came from.
+    let mut p = two_hop_params();
+    p["cursor"] = json!("");
+    p["num_results"] = json!(1);
+    let first = call(&state, "knowledge_walk", p).await["result"].clone();
+    let mut other = two_hop_params();
+    other["start"] = json!("Apollo");
+    other["cursor"] = first["next_cursor"].clone();
+    let e = call(&state, "knowledge_walk", other).await;
+    assert_eq!(e["error"]["code"], -32602, "{e}");
+    assert_eq!(e["error"]["data"]["reason"], "invalid_cursor");
+}

@@ -1,5 +1,50 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "CapabilitiesLimits": {
+      "description": "Read limits reported by `knowledge_capabilities` (issue #1034).",
+      "properties": {
+        "default_page_size": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Default `num_results` of each read that clamps to `max_page_size`, keyed by method name.",
+          "type": "object"
+        },
+        "max_page_size": {
+          "description": "Largest `num_results` a paged call of the reads listed in `default_page_size` accepts; a\nlarger value is clamped to it. `knowledge_get_episodes` and `knowledge_list_entities` size\ntheir pages with their own parameters and are not clamped.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "response_max_bytes": {
+          "description": "Byte ceiling on any read reply, as configured (`LCG_RESPONSE_MAX_BYTES`, default 16 MiB).\nA pageable read over it is cut with `truncated: true`; any other fails `response_too_large`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "response_max_bytes_setting": {
+          "description": "The environment variable that sets `response_max_bytes`.",
+          "type": "string"
+        },
+        "row_ceiling": {
+          "description": "Row ceiling: always `null`, the page size (`max_page_size`) is the row bound.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "response_max_bytes",
+        "response_max_bytes_setting",
+        "row_ceiling",
+        "max_page_size",
+        "default_page_size"
+      ],
+      "type": "object"
+    }
+  },
   "description": "Result of knowledge_capabilities: server version, protocol version, feature strings and the IPC methods the dispatcher accepts.",
   "properties": {
     "features": {
@@ -8,6 +53,14 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "limits": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CapabilitiesLimits"
+        }
+      ],
+      "description": "The read limits in force (issue #1034, feature `read_paging`)."
     },
     "methods": {
       "description": "Sorted names of every IPC method the dispatcher accepts.",
@@ -37,7 +90,8 @@
     "server_version",
     "protocol_version",
     "features",
-    "methods"
+    "methods",
+    "limits"
   ],
   "title": "knowledge_capabilities result",
   "type": "object"

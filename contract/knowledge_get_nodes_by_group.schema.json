@@ -100,12 +100,28 @@
       "minimum": 0,
       "type": "integer"
     },
+    "next_cursor": {
+      "default": null,
+      "description": "Cursor for the next page (issue #1034); `null` on the last page.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "nodes": {
       "description": "Every entity in the requested groups (all groups when `group_ids` is omitted); the\nmention-derived `episode_uuids` and `source_descriptions` are always empty here.",
       "items": {
         "$ref": "#/definitions/GraphEntity"
       },
       "type": "array"
+    },
+    "truncated": {
+      "description": "Present (`true`) only when the reply was cut at a node boundary by the response-size\nceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.",
+      "type": "boolean"
     },
     "warnings": {
       "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",

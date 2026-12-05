@@ -233,10 +233,17 @@ pub struct NodesByGroupResult {
     pub nodes: Vec<GraphEntity>,
     /// Number of entries in `nodes`.
     pub count: u64,
+    /// Cursor for the next page (issue #1034); `null` on the last page.
+    #[serde(default)]
+    #[schemars(schema_with = "cursor_or_null")]
+    pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at a node boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
-/// Result of `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids` and
-/// `knowledge_list_relationships`.
+/// Result of `knowledge_get_edges_by_uuids`.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub struct EdgesResult {
@@ -246,14 +253,36 @@ pub struct EdgesResult {
     pub count: u64,
 }
 
+/// Result of `knowledge_get_edges_by_group` and `knowledge_list_relationships`.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct PagedEdgesResult {
+    /// The matching facts of this page. With `believed_only` (or an `as_of`) the unbelieved ones
+    /// are dropped, so a page may hold fewer than `num_results`.
+    pub edges: Vec<GraphEdge>,
+    /// Number of entries in `edges`.
+    pub count: u64,
+    /// Cursor for the next page (issue #1034); `null` on the last page.
+    #[serde(default)]
+    #[schemars(schema_with = "cursor_or_null")]
+    pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at an edge boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+
 /// `next_cursor` is optional and nullable: omitted unless the request passed `cursor`,
 /// `fields` or `name_prefix`, then the cursor of the next page or `null` on the last page.
 /// Spelled as a `oneOf` so the omit-only null stripping in `contract::schema_of` keeps `null`.
-fn cursor_or_null(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(super) fn cursor_or_null(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "oneOf": [{"type": "string"}, {"type": "null"}],
         "description": "Opaque cursor for the next page, or `null` on the last page. Present \
-                        only when the request passed `cursor`, `fields` or `name_prefix`."
+                        only when the request passed `cursor` (for `knowledge_get_episodes` and \
+                        `knowledge_list_entities` also `fields` or `name_prefix`), or when the \
+                        reply was cut by the response-size ceiling (`truncated: true`, issue \
+                        #1034), which always carries one."
     })
 }
 
@@ -269,6 +298,10 @@ pub struct ListEntitiesResult {
     #[serde(default)]
     #[schemars(schema_with = "cursor_or_null")]
     pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at an entity boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`, issue #1034); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 /// Result of `knowledge_get_entity_neighbors`.
@@ -287,6 +320,16 @@ pub struct EntityNeighborsResult {
     pub node_count: u64,
     /// Number of entries in `edges`.
     pub edge_count: u64,
+    /// Cursor for the next page of edges (issue #1034); `null` on the last page. Present only
+    /// when the request passed `cursor`, or the reply was cut by the response-size
+    /// ceiling.
+    #[serde(default)]
+    #[schemars(schema_with = "cursor_or_null")]
+    pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at an edge boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 // ── knowledge_resolve_entity ─────────────────────────────────────────────────────────────────
@@ -541,6 +584,27 @@ pub struct CapabilitiesResult {
     pub features: Vec<String>,
     /// Sorted names of every IPC method the dispatcher accepts.
     pub methods: Vec<String>,
+    /// The read limits in force (issue #1034, feature `read_paging`).
+    pub limits: CapabilitiesLimits,
+}
+
+/// Read limits reported by `knowledge_capabilities` (issue #1034).
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct CapabilitiesLimits {
+    /// Byte ceiling on any read reply, as configured (`LCG_RESPONSE_MAX_BYTES`, default 16 MiB).
+    /// A pageable read over it is cut with `truncated: true`; any other fails `response_too_large`.
+    pub response_max_bytes: u64,
+    /// The environment variable that sets `response_max_bytes`.
+    pub response_max_bytes_setting: String,
+    /// Row ceiling: always `null`, the page size (`max_page_size`) is the row bound.
+    pub row_ceiling: Nullable<u64>,
+    /// Largest `num_results` a paged call of the reads listed in `default_page_size` accepts; a
+    /// larger value is clamped to it. `knowledge_get_episodes` and `knowledge_list_entities` size
+    /// their pages with their own parameters and are not clamped.
+    pub max_page_size: u64,
+    /// Default `num_results` of each read that clamps to `max_page_size`, keyed by method name.
+    pub default_page_size: std::collections::BTreeMap<String, u64>,
 }
 
 // ── knowledge_get_ontology ───────────────────────────────────────────────────────────────────
@@ -751,8 +815,18 @@ pub struct WalkFound {
     pub completion_hop_ran: bool,
     /// 1-based hop at which the walk could not move; `null` when it did not dead-end.
     pub dead_end_at: Nullable<u64>,
-    /// The walked facts as a human-readable bullet list.
+    /// The walked facts as a human-readable bullet list. On a page of a paged walk (issue #1034)
+    /// it covers that page's edges only.
     pub facts_text: String,
+    /// Cursor for the next page of edges (issue #1034); `null` on the last page. Present only
+    /// when the request passed `cursor`, or the reply was cut by the response-size ceiling.
+    #[serde(default)]
+    #[schemars(schema_with = "cursor_or_null")]
+    pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at an edge boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 /// `start` did not resolve to any entity.
@@ -812,7 +886,7 @@ pub(super) fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "knowledge_get_edges_by_group",
-            schema_of::<EdgesResult>(
+            schema_of::<PagedEdgesResult>(
                 "knowledge_get_edges_by_group",
                 "Result of knowledge_get_edges_by_group: every fact in the requested groups.",
             ),
@@ -856,7 +930,7 @@ pub(super) fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "knowledge_list_relationships",
-            schema_of::<EdgesResult>(
+            schema_of::<PagedEdgesResult>(
                 "knowledge_list_relationships",
                 "Result of knowledge_list_relationships: facts, with the mention-derived \
                  episode lists populated.",
