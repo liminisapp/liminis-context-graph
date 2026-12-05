@@ -183,6 +183,27 @@ pub(crate) fn ipc_error_for(
         Error::InvalidStrict { .. } => {
             mk(-32602, e.to_string(), json!({"reason": "invalid_strict"}))
         }
+        // A bad paging cursor or paged-read param (issue #1034).
+        Error::InvalidCursor(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_cursor"})),
+        Error::InvalidArgument(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_params"})),
+        // A reply over `LCG_RESPONSE_MAX_BYTES` that cannot be cut at an item boundary (#1034).
+        Error::ResponseTooLarge {
+            method,
+            limit_bytes,
+            actual_bytes,
+            setting,
+            ..
+        } => mk(
+            crate::read_guard::RESPONSE_TOO_LARGE_CODE,
+            e.to_string(),
+            json!({
+                "reason": "response_too_large",
+                "limit_bytes": limit_bytes,
+                "actual_bytes": actual_bytes,
+                "setting": setting,
+                "method": method,
+            }),
+        ),
         _ => crate::ipc::IpcError {
             code: -32000,
             message: e.to_string(),
@@ -212,7 +233,20 @@ async fn dispatch_inner(
                 let result =
                     crate::write_policy::annotate_implicit_default(&method, &req.params, result);
                 let result = crate::methods::merge_warnings(&method, &unknown_params, result);
-                (IpcResponse::ok(req.id, result), true)
+                let resp = IpcResponse::ok(req.id.clone(), result);
+                // Reply-size backstop (issue #1034): a read that could not be cut at an item
+                // boundary is refused rather than emitted oversized.
+                match crate::read_guard::check_reply(&method, &resp) {
+                    Ok(()) => (resp, true),
+                    Err(e) => (
+                        IpcResponse::Err {
+                            jsonrpc: "2.0".to_string(),
+                            id: req.id,
+                            error: ipc_error_for(&e, policy),
+                        },
+                        false,
+                    ),
+                }
             }
             Err(e) => (
                 IpcResponse::Err {
