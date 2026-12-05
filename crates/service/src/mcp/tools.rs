@@ -367,7 +367,15 @@ pub fn registry() -> Vec<ToolSpec> {
                            replaces the cap of 50 (max 500); with `include_episodes`, each node \
                            also carries `mention_count` (the live total) and \
                            `mentions_truncated` (same flag as `episodes_truncated`); `fields` \
-                           projects each node.",
+                           projects each node. Pageable (issue #1034): `num_results` is the page \
+                           size; pass `cursor` (\"\" to start) and follow `next_cursor` until \
+                           null to walk the ranked result set: the first page ranks once, takes \
+                           the top 500 hits and the cursor carries the remaining ranking (and \
+                           each hit's `search` evidence, scores rounded to six decimals), so \
+                           later pages never re-rank and writes between pages cannot reorder, \
+                           repeat or skip a hit. A reply over the server's response-size \
+                           ceiling is cut at a node boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -376,10 +384,8 @@ pub fn registry() -> Vec<ToolSpec> {
                         "query": {"type": "string", "description": "Search text."},
                         "group_ids": group_ids_prop(),
                         "kind": kind_filter_prop(),
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 10,
-                            "description": "Maximum number of entities to return."
-                        },
+                        "num_results": page_size_prop(Some(10), "Page size: the maximum number of entities to return."),
+                        "cursor": read_cursor_prop(),
                         "min_similarity": min_similarity_prop(),
                         "origins": origins_prop(), "mentions_limit": find_entities_mentions_limit_prop(), "fields": fields_prop(&lcg_core::lean_reads::FIND_ENTITY_FIELDS.join(", ")),
                         "include_episodes": {
@@ -446,7 +452,15 @@ pub fn registry() -> Vec<ToolSpec> {
                            `corroboration`. Derived from `episodes`, never `episode_uuids`; \
                            counts reflect live episodes now. `origins` keeps only edges whose \
                            own producing episodes include one of those origins; over-fetched \
-                           and post-filtered, so fewer than `num_results` can come back.",
+                           and post-filtered, so fewer than `num_results` can come back. Pageable (issue #1034): `num_results` is the page \
+                           size; pass `cursor` (\"\" to start) and follow `next_cursor` until \
+                           null to walk the ranked result set: the first page ranks once, takes \
+                           the top 500 hits and the cursor carries the remaining ranking (and \
+                           each hit's `search` evidence, scores rounded to six decimals), so \
+                           later pages never re-rank and writes between pages cannot reorder, \
+                           repeat or skip a hit. A reply over the server's response-size \
+                           ceiling is cut at an edge boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -454,10 +468,8 @@ pub fn registry() -> Vec<ToolSpec> {
                     "properties": with_belief(json!({
                         "query": {"type": "string", "description": "Search text."},
                         "group_ids": group_ids_prop(),
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 10,
-                            "description": "Maximum number of relationships to return."
-                        },
+                        "num_results": page_size_prop(Some(10), "Page size: the maximum number of relationships to return."),
+                        "cursor": read_cursor_prop(),
                         "min_similarity": min_similarity_prop(),
                         "origins": origins_prop(), "include": include_prop(false), "fields": edge_fields_prop()
                     })),

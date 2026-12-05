@@ -10,8 +10,9 @@ use crate::db::{EdgeAfter, EdgeOrder, RelFilter};
 use crate::read_guard::{fit_prefix, serialized_len};
 use crate::read_page::{
     created_pos, decode_cursor_strict, encode_cursor, is_paged, parse_created_pos,
-    parse_cursor_strict, parse_page_size, shape_of, sorted_set, EDGES_BY_GROUP_TAG, NEIGHBORS_TAG,
-    NODES_BY_GROUP_TAG, RELATIONSHIPS_TAG,
+    parse_cursor_strict, parse_page_size, shape_of, sorted_set, EDGES_BY_GROUP_TAG,
+    FIND_ENTITIES_TAG, FIND_RELATIONSHIPS_TAG, NEIGHBORS_TAG, NODES_BY_GROUP_TAG,
+    RELATIONSHIPS_TAG,
 };
 
 /// Bytes allowed for the fixed keys of a page (`count`, `next_cursor`, `truncated`).
@@ -964,4 +965,597 @@ pub(super) async fn get_entity_neighbors(
         fit.truncated,
         next.map(|pos| encode_cursor(NEIGHBORS_TAG, &shape, pos)),
     ))
+}
+
+// ── ranked searches: knowledge_find_entities / knowledge_find_relationships ──────────────────
+
+/// Hits a paged ranked walk covers: one search of this many top hits, taken once per walk.
+const RANKED_POOL: usize = 500;
+
+/// One ranked hit as a snapshot cursor carries it: the uuid and the evidence the search
+/// produced, so a later page renders the hit exactly as the first page would have (scores are
+/// rounded to six decimals).
+#[derive(Clone, Debug)]
+struct RankEntry {
+    uuid: String,
+    rrf: f64,
+    text_match: bool,
+    bm25: Option<f64>,
+    a: Option<f64>,
+    b: Option<f64>,
+}
+
+fn q6(x: f64) -> f64 {
+    (x * 1e6).round() / 1e6
+}
+
+impl RankEntry {
+    fn to_json(&self) -> Value {
+        json!([
+            crate::read_page::pack_uuid(&self.uuid),
+            q6(self.rrf),
+            self.text_match,
+            self.bm25.map(q6),
+            self.a.map(q6),
+            self.b.map(q6),
+        ])
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let a = v.as_array()?;
+        Some(Self {
+            uuid: crate::read_page::unpack_uuid(a.first()?.as_str()?)?,
+            rrf: a.get(1)?.as_f64()?,
+            text_match: a.get(2)?.as_bool()?,
+            bm25: a.get(3)?.as_f64(),
+            a: a.get(4)?.as_f64(),
+            b: a.get(5)?.as_f64(),
+        })
+    }
+}
+
+fn ranked_pos(entries: &[RankEntry]) -> Value {
+    json!({"o": "rank", "r": entries.iter().map(RankEntry::to_json).collect::<Vec<_>>()})
+}
+
+fn parse_ranked_pos(pos: &Value) -> Result<Vec<RankEntry>, Error> {
+    let bad = || Error::InvalidCursor("malformed".to_string());
+    if pos["o"].as_str() != Some("rank") {
+        return Err(bad());
+    }
+    pos["r"]
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|v| RankEntry::from_json(v).ok_or_else(bad))
+        .collect()
+}
+
+/// Runs `f`, and on a missing full-text / vector index builds the indices once and retries (the
+/// behaviour both search reads always had).
+async fn with_index_retry<T, Fut>(
+    state: &Arc<AppState>,
+    f: impl Fn() -> Result<Fut, Error>,
+) -> Result<T, Error>
+where
+    Fut: std::future::Future<Output = Result<T, Error>>,
+{
+    match f()?.await {
+        Ok(v) => Ok(v),
+        Err(e) if is_missing_index_error(&e) => {
+            if state.indices_built.load(Ordering::Acquire) {
+                return Err(Error::Ipc(MISSING_INDEX_USER_MSG.to_string()));
+            }
+            build_indices_once(state).await?;
+            f()?.await.map_err(|e2| {
+                if is_missing_index_error(&e2) {
+                    Error::Ipc(MISSING_INDEX_USER_MSG.to_string())
+                } else {
+                    e2
+                }
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// How a ranked call gets its hits.
+enum RankedSource {
+    /// No cursor: the legacy single search of `num_results` hits.
+    Legacy,
+    /// A paged call's first page: one search of the pool.
+    Fresh,
+    /// A later page: the snapshot carried by the cursor.
+    Snapshot(Vec<RankEntry>),
+}
+
+fn origins_shape(p: &Value) -> Value {
+    match p["origins"].as_array() {
+        Some(a) => {
+            let mut v: Vec<String> = a
+                .iter()
+                .filter_map(|o| o.as_str().map(str::to_string))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            json!(v)
+        }
+        None => Value::Null,
+    }
+}
+
+/// The page assembly shared by both ranked reads. `rendered[i]` is `(value, window index)`;
+/// `entries` is the full remaining snapshot, of which `window_len` leading entries were rendered.
+#[allow(clippy::too_many_arguments)]
+fn finish_ranked(
+    method: &str,
+    key: &str,
+    tag: &str,
+    shape: &str,
+    rendered: Vec<(Value, usize)>,
+    entries: &[RankEntry],
+    window_len: usize,
+    paged: bool,
+    legacy: bool,
+) -> Result<Value, Error> {
+    let idx: Vec<usize> = rendered.iter().map(|(_, i)| *i).collect();
+    let items: Vec<Value> = rendered.into_iter().map(|(v, _)| v).collect();
+    let n = items.len();
+    let cursor_after = |k: usize| -> Option<Value> {
+        let from = if k < n { idx[k - 1] + 1 } else { window_len };
+        let rest = &entries[from.min(entries.len())..];
+        // A legacy (unpaged) call that is not cut has no next page.
+        if rest.is_empty() || (legacy && k >= n) {
+            None
+        } else {
+            Some(ranked_pos(rest))
+        }
+    };
+    let truncated_cursor_len = cursor_after(1.min(n))
+        .map(|p| encode_cursor(tag, shape, p).len() + 16)
+        .unwrap_or(0);
+    let fit =
+        crate::read_guard::fit_prefix(method, &items, PAGE_KEYS_OVERHEAD + truncated_cursor_len)?;
+    let k = fit.count;
+    let next = if fit.truncated {
+        let pos = cursor_after(k);
+        if let Some(Value::Object(m)) = &pos {
+            if m["r"].as_array().is_some_and(|r| r.len() > MAX_SNAPSHOT) {
+                return Err(crate::read_guard::too_large(
+                    method,
+                    crate::response_limits::response_max_bytes(),
+                    0,
+                    "the ranked result is too large to continue; page it with cursor \"\" and a \
+                     smaller num_results",
+                ));
+            }
+        }
+        pos
+    } else {
+        cursor_after(k)
+    };
+    let mut items = items;
+    items.truncate(k);
+    let mut out = serde_json::Map::new();
+    out.insert(key.to_string(), Value::Array(items));
+    out.insert("count".to_string(), json!(k));
+    Ok(page_keys(
+        Value::Object(out),
+        paged,
+        fit.truncated,
+        next.map(|pos| encode_cursor(tag, shape, pos)),
+    ))
+}
+
+/// `knowledge_find_entities` (ADR-1034). A paged walk ranks once, takes the top
+/// [`RANKED_POOL`] hits and carries the remaining ranked uuids with their evidence in the cursor,
+/// so every later page is the next slice of that one ranking: no re-ranking, no re-embedding, and
+/// writes between pages cannot reorder, duplicate or skip a hit (a hit deleted meanwhile drops
+/// out). `num_results` is the page size.
+pub(super) async fn find_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
+    let p = &req.params;
+    let query = p["query"].as_str().unwrap_or("").to_string();
+    let group_ids = extract_optional_group_ids_preserve_empty(&p["group_ids"]);
+    let paged = is_paged(p);
+    let limit = parse_page_size(p, 10, paged)?;
+    let cursor = parse_cursor_strict(p)?;
+    // Optional kind filter (issue #615): omitted ⇒ all kinds (D2's read rule).
+    let kind = optional_kind_param(&p["kind"])?;
+    let min_similarity = optional_min_similarity_param(&p["min_similarity"])?;
+    // Optional origin filter (issue #752, FR-014). Applied after fusion, so legacy reads
+    // over-fetch like the belief filter and truncate afterwards.
+    let origins = crate::origin::parse_origins_param(p)?;
+    let include_episodes = parse_include_episodes(&p["include_episodes"])?;
+    // Lean reads (issue #1033).
+    let mentions_limit_given = !p["mentions_limit"].is_null();
+    let mentions_limit = crate::lean_reads::parse_mentions_limit(&p["mentions_limit"])?;
+    let episode_cap = if mentions_limit_given {
+        mentions_limit
+    } else {
+        crate::origin_reads::ENTITY_EPISODE_CAP
+    };
+    let fields =
+        crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::FIND_ENTITY_FIELDS)?;
+
+    let shape = shape_of(
+        FIND_ENTITIES_TAG,
+        &json!({
+            "query": query,
+            "groups": group_ids.as_deref().map(sorted_set),
+            "kind": kind,
+            "min_similarity": min_similarity,
+            "origins": origins_shape(p),
+        }),
+    );
+    let source = match &cursor {
+        Some(c) => RankedSource::Snapshot(parse_ranked_pos(&decode_cursor_strict(
+            c,
+            FIND_ENTITIES_TAG,
+            &shape,
+        )?)?),
+        None if paged => RankedSource::Fresh,
+        None => RankedSource::Legacy,
+    };
+    let legacy = matches!(source, RankedSource::Legacy);
+
+    // 1. The ranked hits of this call (fresh search, or the snapshot's window).
+    let (hits, entries, window_len): (Vec<crate::types::ScoredEntity>, Vec<RankEntry>, usize) =
+        match source {
+            RankedSource::Snapshot(entries) => {
+                let window_len = entries.len().min(limit);
+                let uuids: Vec<String> = entries[..window_len]
+                    .iter()
+                    .map(|e| e.uuid.clone())
+                    .collect();
+                let db = load_db(&state)?;
+                let guard = state.write_lock.read().await;
+                let rows = tokio::task::spawn_blocking(move || {
+                    db.connect()?.get_entities_by_uuids(&uuids)
+                })
+                .await??;
+                drop(guard);
+                let mut by_uuid: HashMap<String, crate::types::EntityRow> =
+                    rows.into_iter().map(|r| (r.uuid.clone(), r)).collect();
+                let hits = entries[..window_len]
+                    .iter()
+                    .filter_map(|e| {
+                        by_uuid
+                            .remove(&e.uuid)
+                            .map(|entity| crate::types::ScoredEntity {
+                                entity,
+                                search: crate::types::EntitySearchEvidence {
+                                    rrf_score: e.rrf,
+                                    text_match: e.text_match,
+                                    bm25_score: e.bm25,
+                                    name_similarity: e.a,
+                                    summary_similarity: e.b,
+                                },
+                            })
+                    })
+                    .collect();
+                (hits, entries, window_len)
+            }
+            _ => {
+                let search_limit = if legacy {
+                    if origins.is_some() {
+                        limit.saturating_mul(BELIEF_OVERFETCH)
+                    } else {
+                        limit
+                    }
+                } else {
+                    RANKED_POOL.max(limit)
+                };
+                let st = Arc::clone(&state);
+                let (q, g, k) = (query.clone(), group_ids.clone(), kind.clone());
+                let hits = with_index_retry(&state, || {
+                    let db = load_db(&st)?;
+                    let (q, g, k) = (q.clone(), g.clone(), k.clone());
+                    let emb = Arc::clone(&st.embedder);
+                    Ok(async move {
+                        search::hybrid_entity_search_scored(
+                            db,
+                            emb,
+                            &q,
+                            g,
+                            search_limit,
+                            k,
+                            min_similarity,
+                        )
+                        .await
+                    })
+                })
+                .await?;
+                let entries: Vec<RankEntry> = hits
+                    .iter()
+                    .map(|h| RankEntry {
+                        uuid: h.entity.uuid.clone(),
+                        rrf: h.search.rrf_score,
+                        text_match: h.search.text_match,
+                        bm25: h.search.bm25_score,
+                        a: h.search.name_similarity,
+                        b: h.search.summary_similarity,
+                    })
+                    .collect();
+                let window_len = if legacy {
+                    hits.len()
+                } else {
+                    hits.len().min(limit)
+                };
+                let mut hits = hits;
+                hits.truncate(window_len);
+                (hits, entries, window_len)
+            }
+        };
+
+    // 2. Render the window: `support` (always) and the `origins` filter (opt-in).
+    let db = load_db(&state)?;
+    let guard = state.write_lock.read().await;
+    let mut rendered =
+        tokio::task::spawn_blocking(move || -> Result<Vec<(Value, String)>, Error> {
+            let conn = db.connect()?;
+            let uuids: Vec<String> = hits.iter().map(|e| e.entity.uuid.clone()).collect();
+            let sup = crate::origin_reads::entity_support_with_episodes(
+                &conn,
+                &uuids,
+                origins.as_deref(),
+                chrono::Utc::now().timestamp_micros(),
+                include_episodes,
+                episode_cap,
+            )?;
+            let mut out = Vec::with_capacity(hits.len());
+            for e in hits {
+                let s = &sup[&e.entity.uuid];
+                if origins.is_some() && !s.matches {
+                    continue;
+                }
+                let mut v = serde_json::to_value(&e).unwrap_or(Value::Null);
+                s.annotate(&mut v);
+                s.annotate_provenance(&mut v);
+                let v = match &fields {
+                    Some(f) => crate::read_page::project(v, f),
+                    None => v,
+                };
+                out.push((v, e.entity.uuid.clone()));
+            }
+            Ok(out)
+        })
+        .await??;
+    drop(guard);
+    if legacy {
+        rendered.truncate(limit);
+    }
+    let pos_of: HashMap<&str, usize> = entries[..window_len.min(entries.len())]
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.uuid.as_str(), i))
+        .collect();
+    let rendered: Vec<(Value, usize)> = rendered
+        .into_iter()
+        .map(|(v, u)| {
+            let i = pos_of.get(u.as_str()).copied().unwrap_or(0);
+            (v, i)
+        })
+        .collect();
+    finish_ranked(
+        "knowledge_find_entities",
+        "nodes",
+        FIND_ENTITIES_TAG,
+        &shape,
+        rendered,
+        &entries,
+        window_len,
+        paged,
+        legacy,
+    )
+}
+
+/// `knowledge_find_relationships` (ADR-1034): the same ranked-snapshot walk as
+/// [`find_entities`], over facts.
+pub(super) async fn find_relationships(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+) -> Result<Value, Error> {
+    let p = &req.params;
+    let query = p["query"].as_str().unwrap_or("").to_string();
+    let group_ids = extract_optional_group_ids_preserve_empty(&p["group_ids"]);
+    let paged = is_paged(p);
+    let limit = parse_page_size(p, 10, paged)?;
+    let cursor = parse_cursor_strict(p)?;
+    let min_similarity = optional_min_similarity_param(&p["min_similarity"])?;
+    let belief = parse_belief_query(p)?;
+    let origins = crate::origin::parse_origins_param(p)?;
+    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
+    // `include` returns the keys as `[]` (ADR-0012, #410).
+    let include = crate::lean_reads::parse_include(&p["include"])?;
+    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::EDGE_FIELDS)?;
+    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
+
+    let shape = shape_of(
+        FIND_RELATIONSHIPS_TAG,
+        &json!({
+            "query": query,
+            "groups": group_ids.as_deref().map(sorted_set),
+            "min_similarity": min_similarity,
+            "origins": origins_shape(p),
+            "belief": belief_shape(p),
+        }),
+    );
+    let source = match &cursor {
+        Some(c) => RankedSource::Snapshot(parse_ranked_pos(&decode_cursor_strict(
+            c,
+            FIND_RELATIONSHIPS_TAG,
+            &shape,
+        )?)?),
+        None if paged => RankedSource::Fresh,
+        None => RankedSource::Legacy,
+    };
+    let legacy = matches!(source, RankedSource::Legacy);
+
+    let (hits, entries, window_len): (Vec<crate::types::ScoredEdge>, Vec<RankEntry>, usize) =
+        match source {
+            RankedSource::Snapshot(entries) => {
+                let window_len = entries.len().min(limit);
+                let uuids: Vec<String> = entries[..window_len]
+                    .iter()
+                    .map(|e| e.uuid.clone())
+                    .collect();
+                let db = load_db(&state)?;
+                let guard = state.write_lock.read().await;
+                let rows = tokio::task::spawn_blocking(move || {
+                    db.connect()?.get_relates_to_by_uuids(&uuids)
+                })
+                .await??;
+                drop(guard);
+                let mut by_uuid: HashMap<String, crate::types::RelatesToEdge> =
+                    rows.into_iter().map(|r| (r.uuid.clone(), r)).collect();
+                let hits = entries[..window_len]
+                    .iter()
+                    .filter_map(|e| {
+                        by_uuid
+                            .remove(&e.uuid)
+                            .map(|edge| crate::types::ScoredEdge {
+                                edge,
+                                search: crate::types::EdgeSearchEvidence {
+                                    rrf_score: e.rrf,
+                                    text_match: e.text_match,
+                                    bm25_score: e.bm25,
+                                    fact_similarity: e.a,
+                                },
+                            })
+                    })
+                    .collect();
+                (hits, entries, window_len)
+            }
+            _ => {
+                // Belief and origin filtering happen after fusion, so a legacy read over-fetches
+                // when either is on and truncates afterwards.
+                let search_limit = if legacy {
+                    if belief.as_ref().is_some_and(|b| b.filter) || origins.is_some() {
+                        limit.saturating_mul(BELIEF_OVERFETCH)
+                    } else {
+                        limit
+                    }
+                } else {
+                    RANKED_POOL.max(limit)
+                };
+                let st = Arc::clone(&state);
+                let (q, g) = (query.clone(), group_ids.clone());
+                let hits = with_index_retry(&state, || {
+                    let db = load_db(&st)?;
+                    let (q, g) = (q.clone(), g.clone());
+                    let emb = Arc::clone(&st.embedder);
+                    Ok(async move {
+                        search::hybrid_edge_search_scored(
+                            db,
+                            emb,
+                            &q,
+                            g,
+                            search_limit,
+                            min_similarity,
+                        )
+                        .await
+                    })
+                })
+                .await?;
+                let entries: Vec<RankEntry> = hits
+                    .iter()
+                    .map(|h| RankEntry {
+                        uuid: h.edge.uuid.clone(),
+                        rrf: h.search.rrf_score,
+                        text_match: h.search.text_match,
+                        bm25: h.search.bm25_score,
+                        a: h.search.fact_similarity,
+                        b: None,
+                    })
+                    .collect();
+                let window_len = if legacy {
+                    hits.len()
+                } else {
+                    hits.len().min(limit)
+                };
+                let mut hits = hits;
+                hits.truncate(window_len);
+                (hits, entries, window_len)
+            }
+        };
+
+    let db = load_db(&state)?;
+    let support_as_of_us = belief
+        .as_ref()
+        .map_or_else(|| chrono::Utc::now().timestamp_micros(), |b| b.as_of_us);
+    let guard = state.write_lock.read().await;
+    let mut rendered =
+        tokio::task::spawn_blocking(move || -> Result<Vec<(Value, String)>, Error> {
+            let conn = db.connect()?;
+            // `support` (always) and the `origins` filter (opt-in), from each edge's producing
+            // episodes and its same-fact siblings (issue #752).
+            let keys: Vec<crate::origin_reads::EdgeKey> = hits
+                .iter()
+                .map(|e| crate::origin_reads::EdgeKey {
+                    uuid: e.edge.uuid.clone(),
+                    group_id: e.edge.group_id.clone(),
+                    source_uuid: e.edge.source_node_uuid.clone(),
+                    target_uuid: e.edge.target_node_uuid.clone(),
+                    name: e.edge.name.clone(),
+                })
+                .collect();
+            let sup = crate::origin_reads::edge_support(
+                &conn,
+                &keys,
+                origins.as_deref(),
+                // Evaluate liveness at the belief query's instant when one is present, so `as_of` +
+                // `origins` / `support` agree with the `belief` block; otherwise "now".
+                support_as_of_us,
+            )?;
+            let hits: Vec<_> = if origins.is_some() {
+                hits.into_iter()
+                    .filter(|e| sup[&e.edge.uuid].matches)
+                    .collect()
+            } else {
+                hits
+            };
+            let mut vals: Vec<Value> = match &belief {
+                Some(q) => apply_belief(&conn, hits, |e| e.edge.uuid.as_str(), q)?,
+                None => hits
+                    .iter()
+                    .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                    .collect(),
+            };
+            for v in &mut vals {
+                if let Some(s) = v["uuid"].as_str().and_then(|u| sup.get(u)) {
+                    s.clone().annotate(v);
+                }
+            }
+            let uuids: Vec<String> = vals
+                .iter()
+                .map(|v| v["uuid"].as_str().unwrap_or("").to_string())
+                .collect();
+            let shaped = crate::lean_reads::shape_edges(vals, include, fields.as_deref());
+            Ok(shaped.into_iter().zip(uuids).collect())
+        })
+        .await??;
+    drop(guard);
+    if legacy {
+        rendered.truncate(limit);
+    }
+    let pos_of: HashMap<&str, usize> = entries[..window_len.min(entries.len())]
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.uuid.as_str(), i))
+        .collect();
+    let rendered: Vec<(Value, usize)> = rendered
+        .into_iter()
+        .map(|(v, u)| (v, pos_of.get(u.as_str()).copied().unwrap_or(0)))
+        .collect();
+    finish_ranked(
+        "knowledge_find_relationships",
+        "edges",
+        FIND_RELATIONSHIPS_TAG,
+        &shape,
+        rendered,
+        &entries,
+        window_len,
+        paged,
+        legacy,
+    )
 }

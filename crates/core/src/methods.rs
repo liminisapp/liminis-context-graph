@@ -116,6 +116,7 @@ pub const METHODS: &[MethodSpec] = &[
     MethodSpec {
         name: "knowledge_find_entities",
         params: &[
+            "cursor",
             "fields",
             "group_ids",
             "include_episodes",
@@ -138,6 +139,7 @@ pub const METHODS: &[MethodSpec] = &[
         params: &[
             "as_of",
             "believed_only",
+            "cursor",
             "fields",
             "group_ids",
             "include",

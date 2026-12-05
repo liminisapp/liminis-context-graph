@@ -784,3 +784,163 @@ async fn neighbors_unpaged_is_unchanged_and_bad_cursors_are_refused() {
     let e = err(&s, m, json!({"entity_uuid": "nb-000", "cursor": c})).await;
     assert_eq!(e["data"]["reason"], "invalid_cursor");
 }
+
+// ── ranked searches ──────────────────────────────────────────────────────────────────────────
+
+fn widget(conn: &Conn, i: usize) {
+    let mut e = entity(&format!("w{i:03}"), None, 0);
+    e.name = format!("widget {i:03}");
+    e.summary = format!("a widget numbered {i}");
+    conn.insert_entity(&e).unwrap();
+}
+
+#[tokio::test]
+async fn ranked_entity_walk_is_one_stable_ranking_under_concurrent_writes() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    {
+        let conn = db.connect().unwrap();
+        for i in 0..23 {
+            widget(&conn, i);
+        }
+    }
+    let m = "knowledge_find_entities";
+    // The unpaged ranking is the reference order.
+    let all = ok(&s, m, json!({"query": "widget", "num_results": 100})).await;
+    let reference = uuids_of(&all, "nodes");
+    assert_eq!(reference.len(), 23);
+    assert!(all.get("next_cursor").is_none(), "unpaged: no cursor keys");
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut cursor = json!("");
+    let mut pages = 0;
+    loop {
+        let r = ok(
+            &s,
+            m,
+            json!({"query": "widget", "cursor": cursor, "num_results": 5}),
+        )
+        .await;
+        assert!(r["count"].as_u64().unwrap() <= 5);
+        // Evidence rides along on every page.
+        for n in r["nodes"].as_array().unwrap() {
+            assert!(n["search"]["rrf_score"].is_number(), "{n}");
+        }
+        seen.extend(uuids_of(&r, "nodes"));
+        pages += 1;
+        // Writes between pages: a new hit enters the index, an old one is deleted.
+        if pages == 1 {
+            let conn = db.connect().unwrap();
+            widget(&conn, 100);
+            widget(&conn, 101);
+            conn.run_cypher("MATCH (e:Entity {uuid: 'w022'}) DETACH DELETE e")
+                .unwrap();
+        }
+        match &r["next_cursor"] {
+            Value::Null => break,
+            c => cursor = c.clone(),
+        }
+    }
+    let expected: Vec<String> = reference
+        .iter()
+        .filter(|u| u.as_str() != "w022")
+        .cloned()
+        .collect();
+    let mut seen_unique = seen.clone();
+    seen_unique.sort();
+    seen_unique.dedup();
+    assert_eq!(seen_unique.len(), seen.len(), "no duplicate across pages");
+    assert!(
+        !seen.iter().any(|u| u == "w100" || u == "w101"),
+        "a hit that appeared mid-walk is not part of this ranking"
+    );
+    // Everything the walk returned appears in the original ranking's order.
+    let positions: Vec<usize> = seen
+        .iter()
+        .map(|u| reference.iter().position(|r| r == u).unwrap())
+        .collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+    // The deleted hit may only be missing if it fell on a later page.
+    assert!(seen.len() >= expected.len() && seen.len() <= reference.len());
+    for u in &expected {
+        assert!(seen.contains(u), "{u} missing from the walk");
+    }
+
+    // A cursor is bound to the query.
+    let page = ok(
+        &s,
+        m,
+        json!({"query": "widget", "cursor": "", "num_results": 2}),
+    )
+    .await;
+    let c = page["next_cursor"].as_str().unwrap();
+    let e = err(&s, m, json!({"query": "gadget", "cursor": c})).await;
+    assert_eq!(e["code"], -32602);
+    assert_eq!(e["data"]["reason"], "invalid_cursor");
+    let e = err(&s, m, json!({"query": "widget", "cursor": "zz"})).await;
+    assert_eq!(e["code"], -32602);
+    // The other ranked read refuses this cursor.
+    let e = err(
+        &s,
+        "knowledge_find_relationships",
+        json!({"query": "widget", "cursor": c}),
+    )
+    .await;
+    assert_eq!(e["code"], -32602);
+}
+
+#[tokio::test]
+async fn ranked_edge_walk_covers_every_hit_once() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    {
+        let conn = db.connect().unwrap();
+        for i in 0..8 {
+            conn.insert_entity(&entity(&format!("x{i}"), None, 0))
+                .unwrap();
+        }
+        for i in 0..7 {
+            let mut e = edge(
+                &format!("r{i}"),
+                &format!("x{i}"),
+                &format!("x{}", i + 1),
+                "LINKS",
+                i,
+            );
+            e.fact = format!("gizmo links node {i}");
+            conn.insert_relates_to_edge(&e).unwrap();
+        }
+    }
+    let m = "knowledge_find_relationships";
+    let reference = uuids_of(
+        &ok(&s, m, json!({"query": "gizmo", "num_results": 50})).await,
+        "edges",
+    );
+    assert_eq!(reference.len(), 7);
+    let (ids, pages) = walk(
+        &s,
+        m,
+        "edges",
+        json!({"query": "gizmo", "fields": ["uuid", "search"]}),
+        3,
+    )
+    .await;
+    assert_eq!(ids, reference, "same ranking, page after page");
+    assert_eq!(pages, 3);
+    // Evidence survives onto later pages.
+    let page = ok(
+        &s,
+        m,
+        json!({"query": "gizmo", "cursor": "", "num_results": 3}),
+    )
+    .await;
+    let c = page["next_cursor"].as_str().unwrap().to_string();
+    let next = ok(
+        &s,
+        m,
+        json!({"query": "gizmo", "cursor": c, "num_results": 3}),
+    )
+    .await;
+    assert!(next["edges"][0]["search"]["rrf_score"].is_number());
+    assert!(next["edges"][0]["search"]["text_match"].is_boolean());
+}
