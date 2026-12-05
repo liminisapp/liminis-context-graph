@@ -132,7 +132,7 @@ when the service is degraded:
   you do not know.
 - `features` is a sorted, append-only list of stable strings. Test for a feature before you use
   what it adds, for example `process_document`, `retire_document`, `entity_provenance`,
-  `walk_provenance`, `unchanged_noop`, `document_max_bytes_env` and `request_size_limits`. A missing feature means an
+  `walk_provenance`, `unchanged_noop`, `document_max_bytes_env`, `request_size_limits` and `read_paging`. A missing feature means an
   older server: fall back or tell the user.
 - `methods` lists every method the dispatcher accepts, so a client never has to probe with a
   trial call.
@@ -328,6 +328,50 @@ neighbours call also returns `edges`, `center_uuid`, `node_count` and `edge_coun
 show the call shape; the params, result and progress-frame schemas for every method are in
 [Response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937).
 
+### Walking a whole group, or a hub, in pages
+
+A read that returns edges or entities is bounded by the server's reply ceiling
+(`limits.response_max_bytes` in `knowledge_capabilities`, 16 MiB by default). To read more than one
+reply holds, page it: send `cursor: ""`, then send back each `next_cursor` until it is `null`.
+`knowledge_list_relationships`, `knowledge_get_edges_by_group`, `knowledge_get_nodes_by_group`,
+`knowledge_get_entity_neighbors`, `knowledge_walk`, `knowledge_find_relationships` and
+`knowledge_find_entities` all take the same cursor, and so do `knowledge_get_episodes` and
+`knowledge_list_entities`.
+
+```python
+def walk_group(group, method="knowledge_list_relationships", key="edges", **filters):
+    cursor = ""
+    while cursor is not None:
+        page = call(method, {"group_ids": [group], "cursor": cursor, "num_results": 500,
+                             "fields": ["uuid", "source_node_uuid", "target_node_uuid", "name"],
+                             **filters})
+        yield from page[key]
+        cursor = page["next_cursor"]          # null on the last page
+
+# Every edge of a group, then only the OWNS edges touching one entity:
+all_edges = list(walk_group("my-app"))
+owns = list(walk_group("my-app", relation_types=["OWNS"], endpoint_uuid=entity_uuid))
+```
+
+- **Keep the request the same between pages.** The cursor is bound to the group scope, filters and
+  query; change one and the call fails with `-32602` / `invalid_cursor`. `fields` and `num_results`
+  may change.
+- **`truncated: true` is not an error.** The server cut the page to stay under its ceiling; keep
+  following `next_cursor`. Ask for a smaller `num_results` or a `fields` projection to get fuller
+  pages.
+- **`response_too_large` (`-32007`) is an error.** Either the read cannot be paged
+  (`knowledge_lint`, `knowledge_get_edges_by_uuids`, …) or one item alone is over the ceiling. Narrow
+  the request, or ask the operator to raise `LCG_RESPONSE_MAX_BYTES`.
+- **A hub.** `knowledge_get_entity_neighbors` pages the *edges* of the hub at a fixed
+  `num_results` and returns the nodes each page's edges reach; dedupe nodes by `uuid`.
+- **Searches page one ranking.** `knowledge_find_entities` / `knowledge_find_relationships` keep the
+  first page's ranking in the cursor, so pages never repeat or skip a hit even if the graph changes.
+- **No cursor, no change.** A call without `cursor` returns what it always did, unless the reply
+  would pass the ceiling, in which case it is cut with `truncated: true` and a `next_cursor`.
+
+The full protocol, the filters and the limits are in
+[Read paging and the reply-size guard](ipc-mcp-reference.md#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging).
+
 ## Provenance and citations
 
 Every fact traces back to the text it came from, so a client can cite its sources.
@@ -384,8 +428,8 @@ is enough to confirm you are talking to a server you support.
 
 - [IPC & MCP Reference](ipc-mcp-reference.md): every method, field and error.
 - [Configuration](configuration.md): every environment variable and flag, including
-  `LCG_SEARCH_MIN_SCORE`, `LCG_DOCUMENT_MAX_BYTES`, `LCG_REQUEST_MAX_BYTES` and
-  `LCG_CHUNK_TEXT_MAX_BYTES`.
+  `LCG_SEARCH_MIN_SCORE`, `LCG_DOCUMENT_MAX_BYTES`, `LCG_REQUEST_MAX_BYTES`,
+  `LCG_RESPONSE_MAX_BYTES` and `LCG_CHUNK_TEXT_MAX_BYTES`.
 - [Test Providers](test-providers.md): `--embedder test --extractor test`, to test your client
   without an LLM or a network.
 - [Operations](operations.md): the WAL, degraded mode and recovery.
