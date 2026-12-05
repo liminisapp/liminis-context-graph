@@ -1486,7 +1486,7 @@ default.
 **Edge provenance.** Each extracted edge records the episode that produced it. That is
 `producing_episode_uuids` in the `belief` object below, also returned as `episodes` (with
 `episode_source_descriptions`; see [Edge fields](#edge-fields-provenance-vs-endpoint-mentions-issue-960-feature-edge_provenance_descriptions)) —
-**not** the `episode_uuids` field on edge reads, which remains the either-endpoint inference (episodes mentioning the source or target) and is
+**not** the `episode_uuids` field on edge reads (opt-in since #1033), which remains the either-endpoint inference (episodes mentioning the source or target) and is
 not evidence for that specific relationship. Edges with no producing episode carry a `warrant`
 (`assertion` for `knowledge_assert_relationship`, `cross_group` for `knowledge_add_cross_group_edge`)
 and are believed until retracted. An extracted edge's `valid_at_source` is `text` when the extractor

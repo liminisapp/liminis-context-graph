@@ -2968,7 +2968,8 @@ async fn test_source_info_enrichment_list_relationships() {
     let v = dispatch_val(
         73,
         "knowledge_list_relationships",
-        json!({}),
+        // Endpoint mentions are opt-in since #1033.
+        json!({"include": ["endpoint_mentions"]}),
         Arc::clone(&state),
     )
     .await;
@@ -3052,7 +3053,8 @@ async fn test_source_info_enrichment_get_entity_neighbors() {
     let v = dispatch_val(
         76,
         "knowledge_get_entity_neighbors",
-        json!({"entity_uuid": src_uuid}),
+        // Endpoint mentions are opt-in since #1033.
+        json!({"entity_uuid": src_uuid, "include": ["endpoint_mentions"]}),
         Arc::clone(&state),
     )
     .await;

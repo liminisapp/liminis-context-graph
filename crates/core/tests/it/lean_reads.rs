@@ -205,7 +205,9 @@ async fn hub_neighbourhood_is_lean_by_default_and_full_with_include() {
     neighbourhood(&db.connect().unwrap(), HUB, EDGES);
 
     let params = json!({"entity_uuid": "hub", "num_results": EDGES, "group_ids": [G]});
+    let t0 = std::time::Instant::now();
     let lean = ok(&s, "knowledge_get_entity_neighbors", params.clone()).await;
+    let lean_elapsed = t0.elapsed();
     assert_eq!(lean["edge_count"], EDGES);
     assert_eq!(lean["node_count"], EDGES);
     for e in lean["edges"].as_array().unwrap() {
@@ -241,7 +243,16 @@ async fn hub_neighbourhood_is_lean_by_default_and_full_with_include() {
     // both endpoints' mentions (hub: 10,000, neighbour: 1 or 25), uncapped.
     let mut with = params.clone();
     with["include"] = json!(["endpoint_mentions"]);
+    let t0 = std::time::Instant::now();
     let full = ok(&s, "knowledge_get_entity_neighbors", with).await;
+    let full_elapsed = t0.elapsed();
+    eprintln!("neighbours, 10k-mention hub x 150 edges: default {lean_elapsed:?}, include {full_elapsed:?}");
+    // Keeping reads fast: the lean default must not be slower than the opt-in full read, with a
+    // loose margin for noise.
+    assert!(
+        lean_elapsed <= full_elapsed + std::time::Duration::from_secs(2),
+        "default {lean_elapsed:?} vs include {full_elapsed:?}"
+    );
     for e in full["edges"].as_array().unwrap() {
         let uuids = e["episode_uuids"].as_array().unwrap();
         let descs = e["source_descriptions"].as_array().unwrap();

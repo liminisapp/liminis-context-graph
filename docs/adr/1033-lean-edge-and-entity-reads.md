@@ -91,6 +91,10 @@ unspecified order). Clients that index `edge["episode_uuids"]` directly see a mi
 
 ## Consequences
 
+- Measured on the test fixture (debug build, 10,000-mention hub, 150 edges): the default
+  `knowledge_get_entity_neighbors` call took about 34 ms (count aggregate, batched rows, one
+  per-hub `LIMIT` query); the same call with `include: ["endpoint_mentions"]` took about 1.5 s,
+  dominated by the uncapped mention query and its serialisation.
 - A default `knowledge_get_entity_neighbors` reply is proportional to its edges and nodes: the test
   fixture (one entity with 10,000 mentions, 150 edges) stays under 3 KB per edge, versus tens of
   megabytes before.

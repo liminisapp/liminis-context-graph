@@ -221,7 +221,8 @@ async fn edges_report_only_their_own_provenance() {
     let e2 = chunk_from(&state, "c2", "b.md").await;
     let e3 = chunk_from(&state, "c3", "c.md").await;
 
-    for (method, edges) in both_reads(&state, &db, json!({})).await {
+    for (method, edges) in both_reads(&state, &db, json!({"include": ["endpoint_mentions"]})).await
+    {
         let f1 = edge_by_fact(&edges, "F1");
         assert_eq!(strs(&f1["episodes"]), vec![e1.clone()], "{method}");
         assert_eq!(
@@ -236,7 +237,8 @@ async fn edges_report_only_their_own_provenance() {
             vec!["b.md:c2".to_string()],
             "{method}"
         );
-        // The endpoint-mention fields are unchanged: they include the unrelated episode c3.
+        // The endpoint-mention fields (opt-in since #1033) are unchanged: they include the unrelated
+        // episode c3.
         let mentions = strs(&f1["episode_uuids"]);
         assert!(mentions.contains(&e3), "{method}: {f1}");
         assert!(!strs(&f1["episodes"]).contains(&e3), "{method}");
@@ -249,6 +251,20 @@ async fn edges_report_only_their_own_provenance() {
             f1["source_descriptions"].as_array().unwrap().len(),
             "{method}"
         );
+    }
+}
+
+/// Issue #1033: without the include, an edge carries its own provenance and no endpoint mentions.
+#[tokio::test]
+async fn endpoint_mentions_are_omitted_by_default() {
+    let (state, db, _d) = state_with(vec![extraction(&[("Alice", "Bob", "F1")])], None);
+    let e1 = chunk_from(&state, "c1", "a.md").await;
+    for (method, edges) in both_reads(&state, &db, json!({})).await {
+        let f1 = edge_by_fact(&edges, "F1");
+        assert_eq!(strs(&f1["episodes"]), vec![e1.clone()], "{method}");
+        assert!(f1.get("episode_source_descriptions").is_some(), "{method}");
+        assert!(f1.get("episode_uuids").is_none(), "{method}: {f1}");
+        assert!(f1.get("source_descriptions").is_none(), "{method}: {f1}");
     }
 }
 
@@ -281,7 +297,8 @@ async fn edges_without_producing_episodes_carry_neither_key() {
         &state,
     )
     .await;
-    for (method, edges) in both_reads(&state, &db, json!({})).await {
+    for (method, edges) in both_reads(&state, &db, json!({"include": ["endpoint_mentions"]})).await
+    {
         let a = edge_by_fact(&edges, "ASSERTED");
         assert!(a.get("episodes").is_none(), "{method}: {a}");
         assert!(
