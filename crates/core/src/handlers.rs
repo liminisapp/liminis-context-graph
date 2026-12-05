@@ -3063,8 +3063,7 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
         nodes.truncate(num_results);
         let pages = if needs_enrichment {
             let uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
-            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)
-                .unwrap_or_default()
+            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)?
         } else {
             HashMap::new()
         };
@@ -3562,8 +3561,7 @@ async fn handle_get_entity_neighbors(
         // Node mentions: capped, newest first, in the query (limit + count).
         let pages = if node_needs_mentions {
             let node_uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
-            conn.entity_mentions_capped(&node_uuid_refs, gid_slice, mentions_limit)
-                .unwrap_or_default()
+            conn.entity_mentions_capped(&node_uuid_refs, gid_slice, mentions_limit)?
         } else {
             HashMap::new()
         };
@@ -3636,8 +3634,7 @@ async fn handle_get_entities_by_source(
         let nodes = conn.get_entities_by_source(&source, gid_slice, num_results)?;
         let pages = if needs_mentions {
             let uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
-            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)
-                .unwrap_or_default()
+            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)?
         } else {
             HashMap::new()
         };

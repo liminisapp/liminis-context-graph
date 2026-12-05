@@ -953,14 +953,14 @@ descending), with `episode_uuids` and `source_descriptions` index-aligned:
 
 | Param | Meaning |
 |---|---|
-| `mentions_limit` | Non-negative integer, default **20**, maximum **500**. A larger value is **clamped** to 500, not rejected; a negative or non-integer value is an invalid-params error. `0` lists no mentions but still returns the count. |
+| `mentions_limit` | Non-negative integer, default **20** (**50** on `find_entities`, below), maximum **500**. A larger value is **clamped** to 500, not rejected; a negative or non-integer value is an invalid-params error. `0` lists no mentions but still returns the count. |
 
 | Key | Meaning |
 |---|---|
 | `mention_count` | The total number of mentioning episodes (distinct; superseded ones included, except on `find_entities`, where it is the live total). |
 | `mentions_truncated` | `true` only when the list was cut; **absent** otherwise. `find_entities` also keeps `episodes_truncated` with the same meaning. |
 
-`find_entities`: `mentions_limit` replaces its fixed cap of 50 when `include_episodes` is set;
+`find_entities`: its `mentions_limit` **defaults to 50** (the existing `include_episodes` cap, not the 20 of the other reads) and replaces that cap when `include_episodes` is set;
 without `include_episodes` the lists are `[]` and there is no `mention_count`. To read **every**
 mention of an entity, page `knowledge_get_episodes` with **`entity_uuid`** (below).
 

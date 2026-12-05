@@ -59,7 +59,7 @@ report no `mention_count` (a `0` there would be wrong).
 superseded ones included. That equals what `knowledge_get_episodes` with the new `entity_uuid`
 filter pages, which is the way to read every mention: it composes with `cursor`, `fields`, `uuids`
 and `group_ids`, and its cursor is bound to the entity. `knowledge_find_entities` keeps its own
-live-only list (ADR-0857): `mentions_limit` replaces its fixed cap of 50, `mention_count` is the
+live-only list (ADR-0857): its `mentions_limit` defaults to 50 (not 20) and replaces that fixed cap, `mention_count` is the
 live total, and `mentions_truncated` is emitted beside the existing `episodes_truncated`. Without
 `include_episodes` its lists are `[]` and no count query runs, so there is no `mention_count`.
 

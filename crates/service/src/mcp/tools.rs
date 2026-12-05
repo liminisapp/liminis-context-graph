@@ -147,6 +147,23 @@ fn mentions_limit_prop() -> Value {
     })
 }
 
+/// `mentions_limit` on `knowledge_find_entities` (issue #1033): it caps the `include_episodes`
+/// list, whose own default (ADR-0857) stays 50 rather than the 20 of every other entity read.
+fn find_entities_mentions_limit_prop() -> Value {
+    json!({
+        "type": "integer", "minimum": 0, "default": 50,
+        "description": "Cap on each hit's `episode_uuids` / `source_descriptions` when \
+                         `include_episodes` is true (issue #1033): the newest N live mentions, \
+                         newest first, index-aligned. Default 50 (the existing `include_episodes` \
+                         cap, unlike the 20 of the other entity reads); values above 500 are \
+                         clamped to 500. With `include_episodes` each hit also carries \
+                         `mention_count` (the live total) and, only when the list was cut, \
+                         `mentions_truncated: true` (alongside `episodes_truncated`). Ignored \
+                         without `include_episodes`. To read every mention, page \
+                         `knowledge_get_episodes` with `entity_uuid` and `fields`."
+    })
+}
+
 /// `fields` for the edge reads (issue #1033).
 fn edge_fields_prop() -> Value {
     let mut v = fields_prop(&lcg_core::lean_reads::EDGE_FIELDS.join(", "));
@@ -333,7 +350,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Maximum number of entities to return."
                         },
                         "min_similarity": min_similarity_prop(),
-                        "origins": origins_prop(), "mentions_limit": mentions_limit_prop(), "fields": fields_prop(&lcg_core::lean_reads::FIND_ENTITY_FIELDS.join(", ")),
+                        "origins": origins_prop(), "mentions_limit": find_entities_mentions_limit_prop(), "fields": fields_prop(&lcg_core::lean_reads::FIND_ENTITY_FIELDS.join(", ")),
                         "include_episodes": {
                             "type": "boolean", "default": false,
                             "description": "When true, fill each node's `episode_uuids`, \

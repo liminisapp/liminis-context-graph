@@ -32,8 +32,8 @@
       "type": "string"
     },
     "mentions_limit": {
-      "default": 20,
-      "description": "Cap on each entity's `episode_uuids` / `source_descriptions` (issue #1033): the newest N mentions, newest first, index-aligned. Default 20; values above 500 are clamped to 500. Each entity also carries `mention_count` (the total) and, only when the list was cut, `mentions_truncated: true`. To read every mention, page `knowledge_get_episodes` with `entity_uuid` and `fields`.",
+      "default": 50,
+      "description": "Cap on each hit's `episode_uuids` / `source_descriptions` when `include_episodes` is true (issue #1033): the newest N live mentions, newest first, index-aligned. Default 50 (the existing `include_episodes` cap, unlike the 20 of the other entity reads); values above 500 are clamped to 500. With `include_episodes` each hit also carries `mention_count` (the live total) and, only when the list was cut, `mentions_truncated: true` (alongside `episodes_truncated`). Ignored without `include_episodes`. To read every mention, page `knowledge_get_episodes` with `entity_uuid` and `fields`.",
       "minimum": 0,
       "type": "integer"
     },
