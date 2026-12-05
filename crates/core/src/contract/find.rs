@@ -75,7 +75,7 @@ pub struct FindEntitiesResult {
     pub nodes: Vec<EntityNode>,
     pub count: u64,
     /// Cursor for the next page of the ranked result set (issue #1034); `null` on the last page.
-    /// Present only when the request passed `cursor` or `fields`, or the reply was cut by the
+    /// Present only when the request passed `cursor`, or the reply was cut by the
     /// response-size ceiling.
     #[serde(default)]
     #[schemars(schema_with = "super::graph::cursor_or_null")]
@@ -182,7 +182,7 @@ pub struct FindRelationshipsResult {
     pub edges: Vec<RelationshipEdge>,
     pub count: u64,
     /// Cursor for the next page of the ranked result set (issue #1034); `null` on the last page.
-    /// Present only when the request passed `cursor` or `fields`, or the reply was cut by the
+    /// Present only when the request passed `cursor`, or the reply was cut by the
     /// response-size ceiling.
     #[serde(default)]
     #[schemars(schema_with = "super::graph::cursor_or_null")]

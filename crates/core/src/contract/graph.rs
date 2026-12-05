@@ -279,9 +279,10 @@ pub(super) fn cursor_or_null(_: &mut schemars::SchemaGenerator) -> schemars::Sch
     schemars::json_schema!({
         "oneOf": [{"type": "string"}, {"type": "null"}],
         "description": "Opaque cursor for the next page, or `null` on the last page. Present \
-                        only when the request passed `cursor`, `fields` or `name_prefix`, or \
-                        when the reply was cut by the response-size ceiling (`truncated: \
-                        true`, issue #1034), which always carries one."
+                        only when the request passed `cursor` (for `knowledge_get_episodes` and \
+                        `knowledge_list_entities` also `fields` or `name_prefix`), or when the \
+                        reply was cut by the response-size ceiling (`truncated: true`, issue \
+                        #1034), which always carries one."
     })
 }
 
@@ -319,6 +320,16 @@ pub struct EntityNeighborsResult {
     pub node_count: u64,
     /// Number of entries in `edges`.
     pub edge_count: u64,
+    /// Cursor for the next page of edges (issue #1034); `null` on the last page. Present only
+    /// when the request passed `cursor`, or the reply was cut by the response-size
+    /// ceiling.
+    #[serde(default)]
+    #[schemars(schema_with = "cursor_or_null")]
+    pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at an edge boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 // ── knowledge_resolve_entity ─────────────────────────────────────────────────────────────────

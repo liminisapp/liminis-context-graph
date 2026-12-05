@@ -10,7 +10,7 @@ use crate::db::{EdgeAfter, EdgeOrder, RelFilter};
 use crate::read_guard::{fit_prefix, serialized_len};
 use crate::read_page::{
     created_pos, decode_cursor_strict, encode_cursor, is_paged, parse_created_pos,
-    parse_cursor_strict, parse_page_size, shape_of, sorted_set, EDGES_BY_GROUP_TAG,
+    parse_cursor_strict, parse_page_size, shape_of, sorted_set, EDGES_BY_GROUP_TAG, NEIGHBORS_TAG,
     NODES_BY_GROUP_TAG, RELATIONSHIPS_TAG,
 };
 
@@ -558,4 +558,410 @@ pub(super) async fn get_nodes_by_group(
             }
         },
     )
+}
+
+// ── snapshot cursors (ranked reads, the walk, and cut unpaged neighbors) ─────────────────────
+
+/// Most uuids a snapshot cursor carries. A cursor is `~70` bytes per uuid, so this bounds it at
+/// about 350 KB. Larger result sets are walked with a keyset cursor instead.
+pub(super) const MAX_SNAPSHOT: usize = 5000;
+
+/// `{"o":"snap","s":[...]}`: the uuids still to return, in order.
+fn snap_pos(remaining: &[String]) -> Value {
+    json!({
+        "o": "snap",
+        "s": remaining.iter().map(|u| crate::read_page::pack_uuid(u)).collect::<Vec<_>>(),
+    })
+}
+
+/// The uuids of a snapshot position, or `None` when `pos` is not one.
+fn parse_snap(pos: &Value) -> Result<Option<Vec<String>>, Error> {
+    if pos["o"].as_str() != Some("snap") {
+        return Ok(None);
+    }
+    let bad = || Error::InvalidCursor("malformed".to_string());
+    let arr = pos["s"].as_array().ok_or_else(bad)?;
+    arr.iter()
+        .map(|v| {
+            v.as_str()
+                .and_then(crate::read_page::unpack_uuid)
+                .ok_or_else(bad)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Adds the paging keys to a reply object.
+fn page_keys(mut out: Value, paged: bool, truncated: bool, next: Option<String>) -> Value {
+    if paged || truncated {
+        out["next_cursor"] = json!(next);
+    }
+    if truncated {
+        out["truncated"] = json!(true);
+    }
+    out
+}
+
+/// Bytes of the paging keys a reply may gain, for budgeting.
+fn page_keys_overhead(tag: &str, shape: &str, pos: Option<Value>) -> usize {
+    PAGE_KEYS_OVERHEAD
+        + pos
+            .map(|p| encode_cursor(tag, shape, p).len() + 16)
+            .unwrap_or(0)
+}
+
+// ── knowledge_get_entity_neighbors ───────────────────────────────────────────────────────────
+
+/// Where a neighbors call reads from.
+enum NeighborSource {
+    /// No cursor, no `fields`: the legacy out-then-in `uuid DESC` read, byte-identical.
+    Legacy,
+    /// Paged: `created_at, uuid` order across both directions, from a keyset position.
+    Keyset(Option<EdgeAfter>),
+    /// A continuation of a cut legacy read, or a snapshot: the uuids still to return.
+    Snapshot(Vec<String>),
+}
+
+/// `knowledge_get_entity_neighbors`: pages the **edges**; each page carries those edges and the
+/// nodes they reach (a node reached on several pages is repeated: dedupe by uuid; every edge
+/// appears exactly once). Paged calls merge the outgoing and incoming keyset queries in
+/// `created_at, uuid` order, each limited in storage to one page plus one row.
+pub(super) async fn get_entity_neighbors(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+) -> Result<Value, Error> {
+    use crate::lean_reads as lean;
+
+    let p = &req.params;
+    let entity_uuid = p["entity_uuid"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::Ipc("entity_uuid is required".to_string()))?
+        .to_string();
+    let paged = is_paged(p);
+    let page_size = parse_page_size(p, 50, paged)?;
+    let cursor = parse_cursor_strict(p)?;
+    let group_ids = extract_optional_group_ids(&p["group_ids"]);
+    let belief = parse_belief_query(p)?;
+    // Lean reads (issue #1033): endpoint mentions on edges are opt-in; node mentions are capped.
+    let include = lean::parse_include(&p["include"])?;
+    let mentions_limit = lean::parse_mentions_limit(&p["mentions_limit"])?;
+    let edge_fields = lean::parse_fields(&p["fields"], lean::EDGE_FIELDS)?;
+    let node_fields = lean::parse_fields(&p["node_fields"], crate::read_page::ENTITY_FIELDS)?;
+    lean::check_fields_vs_include(edge_fields.as_deref(), include)?;
+    let node_needs_mentions = lean::entity_needs_mentions(node_fields.as_deref());
+
+    let shape = shape_of(
+        NEIGHBORS_TAG,
+        &json!({
+            "entity_uuid": entity_uuid,
+            "groups": group_ids.as_deref().map(sorted_set),
+            "belief": belief_shape(p),
+        }),
+    );
+    let source = match &cursor {
+        Some(c) => {
+            let pos = decode_cursor_strict(c, NEIGHBORS_TAG, &shape)?;
+            match parse_snap(&pos)? {
+                Some(s) => NeighborSource::Snapshot(s),
+                None => {
+                    let (o, a) = parse_edge_pos(&pos)?;
+                    if o != EdgeOrder::CreatedAsc {
+                        return Err(Error::InvalidCursor("malformed".to_string()));
+                    }
+                    NeighborSource::Keyset(Some(a))
+                }
+            }
+        }
+        None if paged => NeighborSource::Keyset(None),
+        None => NeighborSource::Legacy,
+    };
+    let legacy = matches!(source, NeighborSource::Legacy);
+    let fetch = if legacy && belief.as_ref().is_some_and(|b| b.filter) {
+        page_size.saturating_mul(BELIEF_OVERFETCH)
+    } else {
+        page_size
+    };
+    let center = entity_uuid.clone();
+
+    struct Fetched {
+        /// Edge values (shaped), their cursor positions and the other endpoint of each.
+        edges: Vec<Value>,
+        /// Position after edge `i`.
+        after: Vec<Option<Value>>,
+        /// The other endpoint of edge `i`.
+        neighbor_of: Vec<String>,
+        /// Position after the whole window when more follows it.
+        after_window: Option<Value>,
+        /// Every candidate node, in the order the storage layer returned them.
+        nodes: Vec<(String, Value)>,
+        /// Legacy reads report the nodes of edges a belief filter dropped too.
+        legacy_node_uuids: Vec<String>,
+    }
+
+    let db = load_db(&state)?;
+    let _guard = state.write_lock.read().await;
+    let f: Fetched = tokio::task::spawn_blocking(move || {
+        let conn = db.connect()?;
+        let gid_refs: Vec<&str> = group_ids
+            .as_deref()
+            .map(|v| v.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
+
+        // 1. The window of edges, with the cursor position after each.
+        let mut after_window: Option<Value> = None;
+        let mut positions: Vec<Option<Value>> = Vec::new();
+        let (mut edges, legacy_neighbor_uuids): (Vec<crate::types::RelatesToEdge>, Vec<String>) =
+            match &source {
+                NeighborSource::Legacy => {
+                    let (e, n) = conn.get_entity_neighbors(&center, gid_slice, fetch)?;
+                    (e, n)
+                }
+                NeighborSource::Keyset(after) => {
+                    let out_filter = RelFilter {
+                        group_ids: gid_slice,
+                        source_uuid: Some(&center),
+                        ..Default::default()
+                    };
+                    let in_filter = RelFilter {
+                        group_ids: gid_slice,
+                        target_uuid: Some(&center),
+                        ..Default::default()
+                    };
+                    let mut rows = conn.list_relationships_page(
+                        &out_filter,
+                        EdgeOrder::CreatedAsc,
+                        after.as_ref(),
+                        page_size + 1,
+                    )?;
+                    rows.extend(conn.list_relationships_page(
+                        &in_filter,
+                        EdgeOrder::CreatedAsc,
+                        after.as_ref(),
+                        page_size + 1,
+                    )?);
+                    rows.sort_by(|(a, ua), (b, ub)| {
+                        (ua.is_none(), ua.unwrap_or(0), &a.uuid).cmp(&(
+                            ub.is_none(),
+                            ub.unwrap_or(0),
+                            &b.uuid,
+                        ))
+                    });
+                    rows.dedup_by(|a, b| a.0.uuid == b.0.uuid);
+                    let more = rows.len() > page_size;
+                    rows.truncate(page_size);
+                    for (e, us) in &rows {
+                        positions.push(Some(edge_pos(EdgeOrder::CreatedAsc, *us, &e.uuid)));
+                    }
+                    if more {
+                        after_window = positions.last().cloned().flatten();
+                    }
+                    (rows.into_iter().map(|(e, _)| e).collect(), vec![])
+                }
+                NeighborSource::Snapshot(uuids) => {
+                    let window: Vec<&String> = uuids.iter().take(page_size).collect();
+                    let refs: Vec<&str> = window.iter().map(|u| u.as_str()).collect();
+                    let mut by_uuid: HashMap<String, crate::types::RelatesToEdge> = conn
+                        .get_edges_by_uuids(&refs)?
+                        .into_iter()
+                        .map(|e| (e.uuid.clone(), e))
+                        .collect();
+                    let mut out = Vec::new();
+                    for (i, u) in window.iter().enumerate() {
+                        // An edge deleted since the snapshot simply drops out.
+                        if let Some(e) = by_uuid.remove(u.as_str()) {
+                            out.push(e);
+                            positions.push(Some(snap_pos(&uuids[i + 1..])));
+                        }
+                    }
+                    if uuids.len() > page_size {
+                        after_window = Some(snap_pos(&uuids[page_size..]));
+                    }
+                    (out, vec![])
+                }
+            };
+        let legacy_node_uuids = if legacy {
+            legacy_neighbor_uuids
+        } else {
+            vec![]
+        };
+        if matches!(source, NeighborSource::Legacy) {
+            // Legacy order is kept; a cut continues as a snapshot of this reply's remaining edges.
+            positions = edges.iter().map(|_| None).collect();
+        }
+
+        // 2. Endpoint mentions on opt-in (uncapped, ADR-0012).
+        if include {
+            let all_entity_uuids_owned = edge_endpoint_uuids(&edges);
+            let all_entity_uuid_refs: Vec<&str> =
+                all_entity_uuids_owned.iter().map(String::as_str).collect();
+            let ep_info = conn
+                .get_episode_info_for_entities(&all_entity_uuid_refs, gid_slice)
+                .unwrap_or_default();
+            for edge in &mut edges {
+                enrich_edge_from_entity_ep_info(edge, &ep_info);
+            }
+        }
+        let neighbor_of_raw: HashMap<String, String> = edges
+            .iter()
+            .map(|e| {
+                let n = if e.source_node_uuid == center {
+                    e.target_node_uuid.clone()
+                } else {
+                    e.source_node_uuid.clone()
+                };
+                (e.uuid.clone(), n)
+            })
+            .collect();
+        let pos_of: HashMap<String, Option<Value>> = edges
+            .iter()
+            .zip(positions.iter())
+            .map(|(e, p)| (e.uuid.clone(), p.clone()))
+            .collect();
+
+        // 3. Belief, provenance, shaping.
+        let mut edge_values: Vec<Value> = match &belief {
+            Some(q) => {
+                let mut v = apply_belief(&conn, edges, |e| e.uuid.as_str(), q)?;
+                if legacy {
+                    v.truncate(page_size);
+                }
+                v
+            }
+            None => edges
+                .into_iter()
+                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                .collect(),
+        };
+        attach_edge_provenance(&conn, &mut edge_values)?;
+        let after: Vec<Option<Value>> = edge_values
+            .iter()
+            .map(|v| {
+                v["uuid"]
+                    .as_str()
+                    .and_then(|u| pos_of.get(u).cloned())
+                    .flatten()
+            })
+            .collect();
+        let neighbor_of: Vec<String> = edge_values
+            .iter()
+            .map(|v| {
+                v["uuid"]
+                    .as_str()
+                    .and_then(|u| neighbor_of_raw.get(u).cloned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let edge_values = lean::shape_edges(edge_values, include, edge_fields.as_deref());
+
+        // 4. Candidate nodes: every endpoint reached by the window, mentions capped.
+        let mut want: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for u in neighbor_of.iter().chain(legacy_node_uuids.iter()) {
+            if seen.insert(u.clone()) {
+                want.push(u.clone());
+            }
+        }
+        let rows = conn.get_entities_by_uuids(&want)?;
+        let pages = if node_needs_mentions {
+            let refs: Vec<&str> = rows.iter().map(|n| n.uuid.as_str()).collect();
+            conn.entity_mentions_capped(&refs, gid_slice, mentions_limit)?
+        } else {
+            HashMap::new()
+        };
+        let nodes: Vec<(String, Value)> = rows
+            .into_iter()
+            .map(|n| {
+                let page = pages.get(&n.uuid);
+                (
+                    n.uuid.clone(),
+                    lean::entity_value(n, page, node_fields.as_deref()),
+                )
+            })
+            .collect();
+        Ok::<_, crate::error::Error>(Fetched {
+            edges: edge_values,
+            after,
+            neighbor_of,
+            after_window,
+            nodes,
+            legacy_node_uuids,
+        })
+    })
+    .await??;
+    drop(_guard);
+
+    let n = f.edges.len();
+    // The cursor after the first `k` edges of this page.
+    let legacy_remaining = |k: usize| -> Option<Value> {
+        // A cut legacy read continues as a snapshot of the edges it did not return.
+        let rest: Vec<String> = f.edges[k..]
+            .iter()
+            .filter_map(|e| e["uuid"].as_str().map(str::to_string))
+            .collect();
+        (!rest.is_empty()).then(|| snap_pos(&rest))
+    };
+    let cursor_after = |k: usize| -> Option<Value> {
+        if legacy {
+            if k < n {
+                legacy_remaining(k)
+            } else {
+                None
+            }
+        } else if k < n {
+            f.after.get(k - 1).cloned().flatten()
+        } else {
+            f.after_window.clone()
+        }
+    };
+    let reply = |k: usize| -> Value {
+        let reached: std::collections::HashSet<&str> =
+            f.neighbor_of[..k].iter().map(String::as_str).collect();
+        let legacy_all = legacy && k == n;
+        let legacy_set: std::collections::HashSet<&str> =
+            f.legacy_node_uuids.iter().map(String::as_str).collect();
+        let nodes: Vec<&Value> = f
+            .nodes
+            .iter()
+            .filter(|(u, _)| {
+                if legacy_all {
+                    legacy_set.contains(u.as_str()) || reached.contains(u.as_str())
+                } else {
+                    reached.contains(u.as_str())
+                }
+            })
+            .map(|(_, v)| v)
+            .collect();
+        json!({
+            "center_uuid": p["entity_uuid"].as_str().unwrap_or(""),
+            "nodes": nodes,
+            "edges": &f.edges[..k],
+            "count": nodes.len(),
+            "node_count": nodes.len(),
+            "edge_count": k,
+        })
+    };
+    let overhead = page_keys_overhead(NEIGHBORS_TAG, &shape, cursor_after(1.min(n)));
+    let fit = crate::read_guard::fit_count("knowledge_get_entity_neighbors", n, overhead, reply)?;
+    let k = fit.count;
+    let next = cursor_after(k);
+    if fit.truncated && legacy {
+        let remaining = n - k;
+        if remaining > MAX_SNAPSHOT {
+            return Err(crate::read_guard::too_large(
+                "knowledge_get_entity_neighbors",
+                crate::response_limits::response_max_bytes(),
+                0,
+                "the unpaged read is too large to continue; page it with cursor \"\" and a \
+                 smaller num_results",
+            ));
+        }
+    }
+    Ok(page_keys(
+        reply(k),
+        paged,
+        fit.truncated,
+        next.map(|pos| encode_cursor(NEIGHBORS_TAG, &shape, pos)),
+    ))
 }

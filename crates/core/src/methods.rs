@@ -390,6 +390,7 @@ pub const METHODS: &[MethodSpec] = &[
         params: &[
             "as_of",
             "believed_only",
+            "cursor",
             "entity_uuid",
             "fields",
             "group_ids",

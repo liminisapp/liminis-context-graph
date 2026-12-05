@@ -671,3 +671,116 @@ async fn group_reads_page_every_item_once_in_created_order() {
     assert_eq!(none["count"], 0);
     assert!(none["next_cursor"].is_null());
 }
+
+// ── knowledge_get_entity_neighbors ───────────────────────────────────────────────────────────
+
+/// A hub with `n` neighbours; edge `i` points hub -> nb-i for even `i` and nb-i -> hub for odd
+/// `i`, so both directions are exercised. Pairs of edges share a timestamp.
+fn hub(conn: &Conn, n: usize) {
+    conn.insert_entity(&entity("hub", None, 0)).unwrap();
+    for i in 0..n {
+        let nb = format!("nb-{i:03}");
+        conn.insert_entity(&entity(&nb, None, 0)).unwrap();
+        let (src, dst) = if i % 2 == 0 {
+            ("hub", nb.as_str())
+        } else {
+            (nb.as_str(), "hub")
+        };
+        conn.insert_relates_to_edge(&edge(
+            &format!("h{i:03}"),
+            src,
+            dst,
+            "LINKS",
+            (i / 2) as i64,
+        ))
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn hub_neighbors_page_in_fixed_size_with_each_edge_once() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    hub(&db.connect().unwrap(), 23);
+    let m = "knowledge_get_entity_neighbors";
+    let mut edges = Vec::new();
+    let mut nodes = std::collections::BTreeSet::new();
+    let mut cursor = json!("");
+    let mut sizes = Vec::new();
+    loop {
+        let r = ok(
+            &s,
+            m,
+            json!({"entity_uuid": "hub", "cursor": cursor, "num_results": 5}),
+        )
+        .await;
+        sizes.push(r["edge_count"].as_u64().unwrap());
+        assert_eq!(r["center_uuid"], "hub");
+        let page_edges = uuids_of(&r, "edges");
+        // The nodes of a page are exactly the other endpoints of its edges.
+        let node_ids: std::collections::BTreeSet<String> =
+            uuids_of(&r, "nodes").into_iter().collect();
+        assert_eq!(node_ids.len(), page_edges.len(), "{r}");
+        nodes.extend(node_ids);
+        edges.extend(page_edges);
+        match &r["next_cursor"] {
+            Value::Null => break,
+            c => cursor = c.clone(),
+        }
+    }
+    assert_eq!(sizes, [5, 5, 5, 5, 3], "fixed page size, remainder last");
+    assert_eq!(
+        edges,
+        (0..23).map(|i| format!("h{i:03}")).collect::<Vec<_>>()
+    );
+    assert_eq!(nodes.len(), 23);
+}
+
+#[tokio::test]
+async fn neighbors_unpaged_is_unchanged_and_bad_cursors_are_refused() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    hub(&db.connect().unwrap(), 6);
+    let m = "knowledge_get_entity_neighbors";
+    let r = ok(&s, m, json!({"entity_uuid": "hub", "num_results": 4})).await;
+    // out (even, uuid desc) then in (odd, uuid desc), truncated to 4.
+    assert_eq!(uuids_of(&r, "edges"), ["h004", "h002", "h000", "h005"]);
+    let keys: Vec<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "center_uuid",
+            "nodes",
+            "edges",
+            "count",
+            "node_count",
+            "edge_count"
+        ]
+    );
+    // `fields` alone does not page.
+    let r = ok(&s, m, json!({"entity_uuid": "hub", "fields": ["uuid"]})).await;
+    assert!(r.get("next_cursor").is_none());
+
+    for bad in [
+        json!({"num_results": 0}),
+        json!({"num_results": "a"}),
+        json!({"cursor": "zz"}),
+    ] {
+        let mut p = json!({"entity_uuid": "hub"});
+        for (k, v) in bad.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let e = err(&s, m, p).await;
+        assert_eq!(e["code"], -32602, "{e}");
+    }
+    // A cursor for another centre is refused.
+    let page = ok(
+        &s,
+        m,
+        json!({"entity_uuid": "hub", "cursor": "", "num_results": 2}),
+    )
+    .await;
+    let c = page["next_cursor"].as_str().unwrap();
+    let e = err(&s, m, json!({"entity_uuid": "nb-000", "cursor": c})).await;
+    assert_eq!(e["data"]["reason"], "invalid_cursor");
+}

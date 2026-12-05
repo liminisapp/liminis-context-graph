@@ -106,8 +106,8 @@ fn read_cursor_prop() -> Value {
         "type": "string",
         "description": "Opaque paging cursor (issue #1034). Pass an empty string to start a \
                          walk, then pass back each response's `next_cursor` until it is null; \
-                         every item is returned exactly once. Sending `cursor` or `fields` makes \
-                         the response carry `next_cursor`. A reply cut by the response-size \
+                         every item is returned exactly once. Sending `cursor` makes \
+                         the response carry `next_cursor` (`fields` alone does not). A reply cut by the response-size \
                          ceiling (`truncated: true`) always carries one. A cursor is valid only \
                          for the method and the scope / filter / query params it was issued \
                          for (changing `fields`, `num_results` or `include` is fine); anything \
@@ -949,17 +949,22 @@ pub fn registry() -> Vec<ToolSpec> {
                            index-aligned beside it; both are omitted for an edge with no \
                            producing episode. Does \
                            not include episode `attributes` (issue #528) — this path returns \
-                           edges and nodes, never a full episode object.",
+                           edges and nodes, never a full episode object. Pageable (issue \
+                           #1034): `num_results` is the page size in **edges**; pass `cursor` \
+                           (\"\" to start) and follow `next_cursor` until null to fetch a hub's \
+                           edges in fixed-size pages, ordered by `created_at`, then `uuid`. Each \
+                           page carries its edges and the nodes they reach (a node may repeat \
+                           across pages; dedupe by uuid; every edge appears exactly once). A reply \
+                           over the server's response-size ceiling is cut at an edge boundary \
+                           and returned with `truncated: true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
                     "properties": with_belief(json!({
                         "entity_uuid": {"type": "string", "description": "Center entity UUID (required)."},
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 50,
-                            "description": "Maximum number of neighbors to return."
-                        },
+                        "num_results": page_size_prop(Some(50), "Page size: the maximum number of edges (and the nodes they reach) to return."),
+                        "cursor": read_cursor_prop(),
                         "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop(), "node_fields": entity_fields_prop(), "mentions_limit": mentions_limit_prop()
                     })),
                     "required": ["entity_uuid"]

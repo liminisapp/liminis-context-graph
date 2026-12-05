@@ -126,6 +126,61 @@ pub fn fit_prefix_with(
     })
 }
 
+/// For replies whose size is not a sum over items (a page whose nodes depend on which edges it
+/// keeps, a walk with hop headers): the largest `k <= n` for which `build(k)` serializes within
+/// the ceiling, found by binary search (the size is monotone in `k`). Fails with
+/// `response_too_large` when not even one item fits.
+pub fn fit_count(
+    method: &str,
+    n: usize,
+    fixed_overhead: usize,
+    build: impl Fn(usize) -> Value,
+) -> Result<Fit, Error> {
+    fit_count_with(method, n, fixed_overhead, response_max_bytes(), build)
+}
+
+/// [`fit_count`] against an explicit ceiling.
+pub fn fit_count_with(
+    method: &str,
+    n: usize,
+    fixed_overhead: usize,
+    ceiling: usize,
+    build: impl Fn(usize) -> Value,
+) -> Result<Fit, Error> {
+    let budget = ceiling
+        .saturating_sub(reserve_for(ceiling))
+        .saturating_sub(fixed_overhead);
+    let fits = |k: usize| serialized_len(&build(k), budget).is_ok();
+    if fits(n) {
+        return Ok(Fit {
+            count: n,
+            truncated: false,
+        });
+    }
+    let (mut lo, mut hi) = (0usize, n);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == 0 {
+        let actual = serialized_len(&build(1.min(n)), usize::MAX).unwrap_or(budget + 1);
+        return Err(too_large(
+            method,
+            ceiling,
+            actual + fixed_overhead,
+            "a single item is larger than the limit; raise it",
+        ));
+    }
+    Ok(Fit {
+        count: lo,
+        truncated: true,
+    })
+}
+
 /// Whether `method` is classified read-only (the only methods the backstop applies to: failing a
 /// write after it committed would report a false failure).
 pub fn is_read_only(method: &str) -> bool {
@@ -215,6 +270,33 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn fit_count_finds_the_largest_fitting_k() {
+        // Reply size grows by ~20 bytes per item.
+        let build = |k: usize| json!({"items": (0..k).map(|i| format!("item-{i:012}")).collect::<Vec<_>>()});
+        let ceiling = 4096;
+        let all = fit_count_with("m", 10, 0, ceiling, build).unwrap();
+        assert_eq!(
+            all,
+            Fit {
+                count: 10,
+                truncated: false
+            }
+        );
+        let cut = fit_count_with("m", 1000, 0, ceiling, build).unwrap();
+        assert!(
+            cut.truncated && cut.count > 100 && cut.count < 1000,
+            "{cut:?}"
+        );
+        let budget = ceiling - reserve_for(ceiling);
+        assert!(serialized_len(&build(cut.count), budget).is_ok());
+        assert!(serialized_len(&build(cut.count + 1), budget).is_err());
+        // Not even one fits.
+        let e =
+            fit_count_with("m", 3, 0, 4096, |k| json!({"x": "y".repeat(5000 * k)})).unwrap_err();
+        assert!(matches!(e, Error::ResponseTooLarge { .. }));
     }
 
     #[test]

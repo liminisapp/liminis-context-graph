@@ -185,7 +185,7 @@
     },
     "next_cursor": {
       "default": null,
-      "description": "Cursor for the next page of the ranked result set (issue #1034); `null` on the last page.\nPresent only when the request passed `cursor` or `fields`, or the reply was cut by the\nresponse-size ceiling.",
+      "description": "Cursor for the next page of the ranked result set (issue #1034); `null` on the last page.\nPresent only when the request passed `cursor`, or the reply was cut by the\nresponse-size ceiling.",
       "oneOf": [
         {
           "type": "string"

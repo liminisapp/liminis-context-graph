@@ -328,9 +328,11 @@ pub fn decode_cursor_strict(cursor: &str, tag: &str, shape: &str) -> Result<Valu
 }
 
 /// Whether the request is in paged mode for the #1034 reads: a `cursor` key (an empty string or a
-/// JSON null counts) or a `fields` key is present.
+/// JSON null counts) is present. Unlike `knowledge_get_episodes` / `knowledge_list_entities`
+/// (ADR-0667), `fields` alone does not page these reads: the #1033 edge and entity reads already
+/// answered `fields` without a `next_cursor`, and that reply must stay byte-identical.
 pub fn is_paged(p: &Value) -> bool {
-    has_key(p, "cursor") || has_key(p, "fields")
+    has_key(p, "cursor")
 }
 
 /// Parses `cursor` for a #1034 read: absent, null and `""` start a walk; anything but a string is
@@ -628,7 +630,7 @@ mod tests {
     fn is_paged_and_cursor_parse() {
         assert!(!is_paged(&json!({"num_results": 3})));
         assert!(is_paged(&json!({"cursor": ""})));
-        assert!(is_paged(&json!({"fields": ["uuid"]})));
+        assert!(!is_paged(&json!({"fields": ["uuid"]})));
         assert_eq!(parse_cursor_strict(&json!({"cursor": ""})).unwrap(), None);
         assert!(parse_cursor_strict(&json!({"cursor": 3})).is_err());
     }
