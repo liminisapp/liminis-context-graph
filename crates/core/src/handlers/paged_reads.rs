@@ -1731,37 +1731,41 @@ pub(super) async fn walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value
     // `entries`: the ordered `(hop, uuid)` list this walk serves from; `window`: the leading
     // `window_len` of them resolved to edges of this run (an entry the graph no longer produces
     // drops out), each with its index in `entries`.
-    let (entries, window_len, window): (Vec<(usize, String)>, usize, Vec<((usize, usize), usize)>) =
-        match snapshot {
-            None => {
-                let entries: Vec<(usize, String)> = flat.iter().map(flat_key).collect();
-                if !legacy && entries.len() > MAX_SNAPSHOT {
-                    return Err(Error::Ipc(format!(
+    #[allow(clippy::type_complexity)]
+    let (entries, window_len, window): (
+        Vec<(usize, String)>,
+        usize,
+        Vec<((usize, usize), usize)>,
+    ) = match snapshot {
+        None => {
+            let entries: Vec<(usize, String)> = flat.iter().map(flat_key).collect();
+            if !legacy && entries.len() > MAX_SNAPSHOT {
+                return Err(Error::Ipc(format!(
                         "the walk returns {} edges, more than a paged walk can carry ({MAX_SNAPSHOT}): \
                          narrow `hops`, `relation_types` or `group_ids`",
                         entries.len()
                     )));
-                }
-                let window_len = if legacy {
-                    entries.len()
-                } else {
-                    entries.len().min(page_size)
-                };
-                let window = (0..window_len).map(|i| (flat[i], i)).collect();
-                (entries, window_len, window)
             }
-            Some(entries) => {
-                let at: HashMap<(usize, String), (usize, usize)> =
-                    flat.iter().map(|f| (flat_key(f), *f)).collect();
-                let window_len = entries.len().min(page_size);
-                let window = entries[..window_len]
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, k)| at.get(k).map(|f| (*f, i)))
-                    .collect();
-                (entries, window_len, window)
-            }
-        };
+            let window_len = if legacy {
+                entries.len()
+            } else {
+                entries.len().min(page_size)
+            };
+            let window = (0..window_len).map(|i| (flat[i], i)).collect();
+            (entries, window_len, window)
+        }
+        Some(entries) => {
+            let at: HashMap<(usize, String), (usize, usize)> =
+                flat.iter().map(|f| (flat_key(f), *f)).collect();
+            let window_len = entries.len().min(page_size);
+            let window = entries[..window_len]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, k)| at.get(k).map(|f| (*f, i)))
+                .collect();
+            (entries, window_len, window)
+        }
+    };
 
     let n = window.len();
     let envelope = |hops: Vec<Value>, facts_text: String| -> Value {
