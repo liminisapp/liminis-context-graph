@@ -584,6 +584,25 @@ pub struct CapabilitiesResult {
     pub features: Vec<String>,
     /// Sorted names of every IPC method the dispatcher accepts.
     pub methods: Vec<String>,
+    /// The read limits in force (issue #1034, feature `read_paging`).
+    pub limits: CapabilitiesLimits,
+}
+
+/// Read limits reported by `knowledge_capabilities` (issue #1034).
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct CapabilitiesLimits {
+    /// Byte ceiling on any read reply, as configured (`LCG_RESPONSE_MAX_BYTES`, default 16 MiB).
+    /// A pageable read over it is cut with `truncated: true`; any other fails `response_too_large`.
+    pub response_max_bytes: u64,
+    /// The environment variable that sets `response_max_bytes`.
+    pub response_max_bytes_setting: String,
+    /// Row ceiling: always `null`, the page size (`max_page_size`) is the row bound.
+    pub row_ceiling: Nullable<u64>,
+    /// Largest page size a paged call accepts; a larger `num_results` is clamped to it.
+    pub max_page_size: u64,
+    /// Default `num_results` of each paged read, keyed by method name.
+    pub default_page_size: std::collections::BTreeMap<String, u64>,
 }
 
 // ── knowledge_get_ontology ───────────────────────────────────────────────────────────────────
