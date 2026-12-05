@@ -303,6 +303,31 @@ mod tests {
         );
     }
 
+    /// Issue #1034: a tool result whose wire size (structured content plus its text copy) is over
+    /// the ceiling becomes a structured `response_too_large` error for a read, never the result;
+    /// a write's reply is left alone (failing it would misreport a committed write).
+    #[test]
+    fn oversized_tool_result_becomes_response_too_large_for_reads_only() {
+        let ceiling = lcg_core::response_limits::configured_response_max_bytes();
+        // One string at the ceiling: the structured content and its text copy are each that big.
+        let big = json!({"blob": "x".repeat(ceiling)});
+        let resp = || IpcResponse::Ok {
+            jsonrpc: "2.0".to_string(),
+            id: json!(1),
+            result: big.clone(),
+        };
+        let read = ipc_response_to_call_tool_result("knowledge_list_relationships", resp());
+        assert_eq!(read.is_error, Some(true));
+        let payload = read.structured_content.expect("structured error");
+        assert_eq!(payload["code"], -32007);
+        assert_eq!(payload["data"]["reason"], "response_too_large");
+        assert_eq!(payload["data"]["method"], "knowledge_list_relationships");
+        assert_eq!(payload["data"]["limit_bytes"], ceiling);
+
+        let write = ipc_response_to_call_tool_result("knowledge_add_episode", resp());
+        assert_ne!(write.is_error, Some(true));
+    }
+
     fn test_state() -> StdArc<AppState> {
         StdArc::new(AppState::from_env(
             StdArc::new(NoopSink),

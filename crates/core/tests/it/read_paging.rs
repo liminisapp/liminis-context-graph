@@ -561,6 +561,28 @@ fn cursor_cases() -> Vec<(&'static str, Value, Value)> {
             json!({"group_ids": [G], "num_results": 1}),
             json!({"group_ids": ["other"], "num_results": 1}),
         ),
+        (
+            "knowledge_get_entity_neighbors",
+            json!({"entity_uuid": "hub", "num_results": 1}),
+            json!({"entity_uuid": "nb-001", "num_results": 1}),
+        ),
+        (
+            "knowledge_walk",
+            json!({"start": "name-hub", "group_ids": [G], "num_results": 1,
+                   "hops": [{"phrase": "links", "direction": "any"}]}),
+            json!({"start": "name-hub", "group_ids": [G], "num_results": 1,
+                   "hops": [{"phrase": "owns", "direction": "any"}]}),
+        ),
+        (
+            "knowledge_find_relationships",
+            json!({"query": "LINKS", "num_results": 1}),
+            json!({"query": "OWNS", "num_results": 1}),
+        ),
+        (
+            "knowledge_find_entities",
+            json!({"query": "widget", "num_results": 1}),
+            json!({"query": "gadget", "num_results": 1}),
+        ),
     ]
 }
 
@@ -571,6 +593,10 @@ async fn cursor_matrix_garbage_cross_method_changed_params_and_fields_only_chang
     {
         let conn = db.connect().unwrap();
         ring(&conn, 6);
+        hub(&conn, 6);
+        for i in 0..6 {
+            widget(&conn, i);
+        }
     }
     let mut minted: Vec<(&str, String)> = Vec::new();
     for (method, mint, changed) in cursor_cases() {
@@ -579,7 +605,7 @@ async fn cursor_matrix_garbage_cross_method_changed_params_and_fields_only_chang
         let page = ok(&s, method, m).await;
         let cursor = page["next_cursor"]
             .as_str()
-            .expect("a next page")
+            .unwrap_or_else(|| panic!("{method}: expected a next page, got {page}"))
             .to_string();
         minted.push((method, cursor.clone()));
 
@@ -605,15 +631,19 @@ async fn cursor_matrix_garbage_cross_method_changed_params_and_fields_only_chang
         ok(&s, method, p).await;
     }
     // a cursor minted by another paged read
-    for (method, _, _) in cursor_cases() {
+    for (method, mint, _) in cursor_cases() {
         for (other, cursor) in &minted {
             if *other == method {
                 continue;
             }
-            let e = err(&s, method, json!({"cursor": cursor})).await;
+            let mut p = mint.clone();
+            p["cursor"] = json!(cursor);
+            let e = err(&s, method, p).await;
             assert_eq!(e["code"], -32602, "{method} given {other}'s cursor: {e}");
+            assert_eq!(e["data"]["reason"], "invalid_cursor", "{method}: {e}");
         }
     }
+    assert_eq!(minted.len(), 7, "all seven paged reads are in the matrix");
 }
 
 // ── group reads ──────────────────────────────────────────────────────────────────────────────
