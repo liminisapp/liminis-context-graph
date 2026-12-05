@@ -1444,6 +1444,7 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
 
 mod batch;
 mod chunk_ingest;
+mod paged_reads;
 
 async fn handle_knowledge_process_chunk(
     req: &IpcRequest,
@@ -2451,67 +2452,11 @@ async fn handle_delete_episode(req: &IpcRequest, state: Arc<AppState>) -> Result
 }
 
 async fn handle_get_nodes_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
-    // Optional projection (issue #1033). Mention lists are never populated here, so no cap or
-    // `mention_count` applies.
-    let fields =
-        crate::lean_reads::parse_fields(&req.params["fields"], crate::read_page::ENTITY_FIELDS)?;
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let nodes = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Option<Vec<&str>> = group_ids
-            .as_ref()
-            .map(|v| v.iter().map(String::as_str).collect());
-        conn.get_entities_by_group_ids(gid_refs.as_deref())
-    })
-    .await??;
-    drop(_guard);
-
-    let count = nodes.len();
-    if let Some(f) = &fields {
-        let nodes: Vec<Value> = nodes
-            .into_iter()
-            .map(|n| crate::lean_reads::entity_value_unenriched(n, Some(f)))
-            .collect();
-        return Ok(json!({"nodes": nodes, "count": count}));
-    }
-    Ok(json!({"nodes": nodes, "count": count}))
+    paged_reads::get_nodes_by_group(req, state).await
 }
 
 async fn handle_get_edges_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
-    let belief = parse_belief_query(&req.params)?;
-    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
-    // `include` returns the keys as `[]` (ADR-0012, #410).
-    let include = crate::lean_reads::parse_include(&req.params["include"])?;
-    let fields =
-        crate::lean_reads::parse_fields(&req.params["fields"], crate::lean_reads::EDGE_FIELDS)?;
-    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let edges = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Option<Vec<&str>> = group_ids
-            .as_ref()
-            .map(|v| v.iter().map(String::as_str).collect());
-        let edges = conn.get_edges_by_group_ids(gid_refs.as_deref())?;
-        match &belief {
-            Some(q) => apply_belief(&conn, edges, |e| e.uuid.as_str(), q),
-            None => Ok(edges
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect()),
-        }
-    })
-    .await??;
-    drop(_guard);
-
-    let edges = crate::lean_reads::shape_edges(edges, include, fields.as_deref());
-    let count = edges.len();
-    Ok(json!({"edges": edges, "count": count}))
+    paged_reads::get_edges_by_group(req, state).await
 }
 
 async fn handle_get_edges_by_uuids(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
@@ -3129,69 +3074,7 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
 }
 
 async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let p = &req.params;
-    let num_results_raw = p["num_results"].as_i64().unwrap_or(1000);
-    if num_results_raw <= 0 {
-        return Err(Error::Ipc("num_results must be > 0".to_string()));
-    }
-    let num_results = num_results_raw as usize;
-    let group_ids = extract_optional_group_ids(&p["group_ids"]);
-    let belief = parse_belief_query(p)?;
-    // Lean reads (issue #1033): endpoint mentions are opt-in.
-    let include = crate::lean_reads::parse_include(&p["include"])?;
-    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::EDGE_FIELDS)?;
-    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
-    let fetch = if belief.as_ref().is_some_and(|b| b.filter) {
-        num_results.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        num_results
-    };
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let facts = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Vec<&str> = group_ids
-            .as_deref()
-            .map(|v| v.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
-        let mut facts = conn.list_relationships(gid_slice, fetch)?;
-        // Uncapped, opt-in endpoint mentions (ADR-0012, #1023); the default skips the query.
-        if include {
-            let entity_uuids_owned = edge_endpoint_uuids(&facts);
-            let entity_uuid_refs: Vec<&str> =
-                entity_uuids_owned.iter().map(String::as_str).collect();
-            let ep_info = conn
-                .get_episode_info_for_entities(&entity_uuid_refs, gid_slice)
-                .unwrap_or_default();
-            for edge in &mut facts {
-                enrich_edge_from_entity_ep_info(edge, &ep_info);
-            }
-        }
-        let mut facts: Vec<Value> = match &belief {
-            Some(q) => {
-                let mut v = apply_belief(&conn, facts, |e| e.uuid.as_str(), q)?;
-                v.truncate(num_results);
-                v
-            }
-            None => facts
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect(),
-        };
-        attach_edge_provenance(&conn, &mut facts)?;
-        Ok::<_, crate::error::Error>(crate::lean_reads::shape_edges(
-            facts,
-            include,
-            fields.as_deref(),
-        ))
-    })
-    .await??;
-    drop(_guard);
-
-    let count = facts.len();
-    Ok(json!({ "edges": facts, "count": count }))
+    paged_reads::list_relationships(req, state).await
 }
 
 // ── knowledge_get_ontology / knowledge_walk (issue #820, ADR-0820) ────────────

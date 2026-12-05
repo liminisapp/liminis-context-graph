@@ -99,6 +99,37 @@ fn cursor_prop() -> Value {
     })
 }
 
+/// `cursor` of the reads paged by issue #1034 (ADR-1034): a keyset or snapshot cursor, not the
+/// ADR-0667 one, but used the same way.
+fn read_cursor_prop() -> Value {
+    json!({
+        "type": "string",
+        "description": "Opaque paging cursor (issue #1034). Pass an empty string to start a \
+                         walk, then pass back each response's `next_cursor` until it is null; \
+                         every item is returned exactly once. Sending `cursor` or `fields` makes \
+                         the response carry `next_cursor`. A reply cut by the response-size \
+                         ceiling (`truncated: true`) always carries one. A cursor is valid only \
+                         for the method and the scope / filter / query params it was issued \
+                         for (changing `fields`, `num_results` or `include` is fine); anything \
+                         else is rejected as invalid params."
+    })
+}
+
+/// `num_results` as the page size of a read paged by issue #1034.
+fn page_size_prop(default: Option<u64>, what: &str) -> Value {
+    let mut v = json!({
+        "type": "integer", "minimum": 1,
+        "description": format!(
+            "{what} In a paged call (`cursor` or `fields` present) a value above 10000 is \
+             clamped to 10000; zero or negative is invalid params."
+        )
+    });
+    if let Some(d) = default {
+        v["default"] = json!(d);
+    }
+    v
+}
+
 fn fields_prop(allowed: &str) -> Value {
     json!({
         "type": "array",
@@ -571,12 +602,21 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_get_nodes_by_group",
             description: "List all entity nodes belonging to the given group IDs, or every \
-                           group's nodes when group_ids is omitted.",
+                           group's nodes when group_ids is omitted. Ordered by `created_at`, \
+                           then `uuid`. Pageable (issue #1034): pass `cursor` (\"\" to start) and \
+                           follow `next_cursor` until null, with `num_results` as the page \
+                           size. A reply over the server's response-size ceiling is cut at a \
+                           node boundary and returned with `truncated: true` and a \
+                           `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": {"group_ids": group_ids_prop(), "fields": entity_fields_prop()}
+                    "properties": {
+                        "group_ids": group_ids_prop(), "fields": entity_fields_prop(),
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(None, "Page size (default 1000 in a paged call; an unpaged call returns the whole group, subject to the response-size ceiling).")
+                    }
                 })
             },
         },
@@ -588,12 +628,21 @@ pub fn registry() -> Vec<ToolSpec> {
                            #1033) and, with `include: [\"endpoint_mentions\"]`, are always empty \
                            on this read path (not populated). `fields` projects each edge. \
                            Does not include episode `attributes` (issue #528) — this path \
-                           returns edges, never a full episode object.",
+                           returns edges, never a full episode object. Ordered by `created_at`, then \
+                           `uuid`. Pageable (issue #1034): pass `cursor` (\"\" to start) and \
+                           follow `next_cursor` until null, with `num_results` as the page \
+                           size. A reply over the server's response-size ceiling is cut at an \
+                           edge boundary and returned with `truncated: true` and a \
+                           `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": with_belief(json!({"group_ids": group_ids_prop(), "include": include_prop(false), "fields": edge_fields_prop()}))
+                    "properties": with_belief(json!({
+                        "group_ids": group_ids_prop(), "include": include_prop(false), "fields": edge_fields_prop(),
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(None, "Page size (default 1000 in a paged call; an unpaged call returns the whole group, subject to the response-size ceiling).")
+                    }))
                 })
             },
         },
@@ -851,17 +900,36 @@ pub fn registry() -> Vec<ToolSpec> {
                            producing episode. The response returns the \
                            relationship list under the `edges` key. Does not include episode \
                            `attributes` (issue #528) — this path returns edges, never a full \
-                           episode object.",
+                           episode object. Pageable and filterable (issue #1034): pass `cursor` \
+                           (\"\" to start) and follow `next_cursor` until null; a paged walk is \
+                           ordered by `created_at`, then `uuid`, and returns every edge exactly \
+                           once (an unpaged call keeps the `uuid` descending order). Filters \
+                           `relation_types` (exact), `source_uuid`, `target_uuid`, \
+                           `endpoint_uuid` (either side), `source_kind`, `target_kind`, \
+                           `valid_at` (edges valid at that instant) and `invalid_at` (edges \
+                           invalidated at or before it) all combine with each other, with \
+                           `cursor` and with `fields`. A reply over the server's response-size \
+                           ceiling is cut at an edge boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
                     "properties": with_belief(json!({
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 1000,
-                            "description": "Maximum number of relationships to return."
+                        "num_results": page_size_prop(Some(1000), "Page size: the maximum number of relationships to return."),
+                        "cursor": read_cursor_prop(),
+                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop(),
+                        "relation_types": {
+                            "type": "array", "minItems": 1, "items": {"type": "string"},
+                            "description": "Keep only edges whose `relation_type` is exactly one of these."
                         },
-                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop()
+                        "source_uuid": {"type": "string", "description": "Keep only edges whose source entity has this uuid."},
+                        "target_uuid": {"type": "string", "description": "Keep only edges whose target entity has this uuid."},
+                        "endpoint_uuid": {"type": "string", "description": "Keep only edges with this entity as source or target. Combines with `source_uuid` / `target_uuid` as a conjunction."},
+                        "source_kind": {"type": "string", "description": "Keep only edges whose source entity has this kind (`Entity` also matches not-yet-backfilled entities)."},
+                        "target_kind": {"type": "string", "description": "Keep only edges whose target entity has this kind."},
+                        "valid_at": {"type": "string", "format": "date-time", "description": "Keep only edges valid at this instant (RFC 3339): `valid_at` unset or <= it, and `invalid_at` unset or > it."},
+                        "invalid_at": {"type": "string", "format": "date-time", "description": "Keep only edges that were invalidated at or before this instant (RFC 3339)."}
                     }))
                 })
             },

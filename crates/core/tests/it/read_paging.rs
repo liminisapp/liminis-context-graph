@@ -3,6 +3,7 @@
 use crate::common::{self, Svc};
 use lcg_core::db::{EdgeAfter, EdgeOrder, RelFilter};
 use lcg_core::{Conn, EntityRow, RelatesToEdge};
+use serde_json::{json, Value};
 
 const G: &str = "pg";
 const DIM: usize = 4;
@@ -302,4 +303,371 @@ fn entity_page_orders_by_created_then_uuid_with_null_last() {
         after = Some((*us, last.uuid.clone()));
     }
     assert_eq!(out, ["n1", "n2", "n3", "n5", "n4"]);
+}
+
+// ── handler-level helpers ────────────────────────────────────────────────────────────────────
+
+async fn ok(s: &Svc, method: &str, params: Value) -> Value {
+    let v = common::call(s, method, params).await;
+    assert!(v.get("error").is_none(), "{method} errored: {v}");
+    v["result"].clone()
+}
+
+/// The JSON-RPC error object of a call that must fail.
+async fn err(s: &Svc, method: &str, params: Value) -> Value {
+    let v = common::call(s, method, params).await;
+    assert!(
+        v.get("error").is_some(),
+        "{method} should have errored: {v}"
+    );
+    v["error"].clone()
+}
+
+fn uuids_of(page: &Value, key: &str) -> Vec<String> {
+    page[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("no {key} in {page}"))
+        .iter()
+        .map(|e| e["uuid"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Follows `next_cursor` from `""` until `null`, returning every item's uuid in order and the
+/// page count. `base` carries the filters; `fields` must keep `uuid`.
+async fn walk(s: &Svc, method: &str, key: &str, base: Value, page: usize) -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut cursor = json!("");
+    let mut pages = 0;
+    loop {
+        let mut params = base.clone();
+        params["cursor"] = cursor.clone();
+        params["num_results"] = json!(page);
+        let r = ok(s, method, params).await;
+        assert!(r["count"].as_u64().unwrap() as usize <= page, "{r}");
+        out.extend(uuids_of(&r, key));
+        pages += 1;
+        assert!(pages < 10_000, "walk does not terminate");
+        match &r["next_cursor"] {
+            Value::Null => break,
+            Value::String(c) => cursor = json!(c),
+            other => panic!("bad next_cursor {other}"),
+        }
+    }
+    (out, pages)
+}
+
+// ── knowledge_list_relationships ─────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn list_relationships_walk_yields_relationship_count_edges_once_while_others_read() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    {
+        let conn = db.connect().unwrap();
+        ring(&conn, 40);
+    }
+    let status = ok(&s, "knowledge_status", json!({})).await;
+    let total = status["relationship_count"].as_u64().unwrap() as usize;
+    assert_eq!(total, 40);
+
+    // Other connections read while the walk runs.
+    let readers = async {
+        for _ in 0..5 {
+            ok(
+                &s,
+                "knowledge_get_edges_by_group",
+                json!({"group_ids": [G]}),
+            )
+            .await;
+            ok(
+                &s,
+                "knowledge_list_relationships",
+                json!({"num_results": 7}),
+            )
+            .await;
+        }
+    };
+    let walker = walk(
+        &s,
+        "knowledge_list_relationships",
+        "edges",
+        json!({"fields": ["uuid", "fact"]}),
+        7,
+    );
+    let ((ids, pages), _) = tokio::join!(walker, readers);
+    assert_eq!(ids.len(), total, "exactly relationship_count edges");
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), total, "no duplicates");
+    assert_eq!(pages, 6, "40 edges in pages of 7");
+    // created_at then uuid: pairs share a timestamp, so this is plain uuid order here.
+    let expect: Vec<String> = (0..40).map(|i| format!("ed{i:02}")).collect();
+    assert_eq!(ids, expect);
+
+    // `fields` changes neither membership nor order.
+    let (full, _) = walk(&s, "knowledge_list_relationships", "edges", json!({}), 7).await;
+    assert_eq!(full, ids);
+    // A page projected to `fields` carries only those keys.
+    let r = ok(
+        &s,
+        "knowledge_list_relationships",
+        json!({"cursor": "", "num_results": 2, "fields": ["uuid", "fact"]}),
+    )
+    .await;
+    let keys: Vec<&str> = r["edges"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["uuid", "fact"]);
+}
+
+#[tokio::test]
+async fn list_relationships_filters_compose_with_paging_and_fields() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    {
+        let conn = db.connect().unwrap();
+        conn.insert_entity(&entity("p1", Some("Person"), 0))
+            .unwrap();
+        conn.insert_entity(&entity("p2", Some("Person"), 0))
+            .unwrap();
+        conn.insert_entity(&entity("o1", Some("Org"), 0)).unwrap();
+        for i in 0..6 {
+            conn.insert_relates_to_edge(&edge(
+                &format!("w{i}"),
+                if i % 2 == 0 { "p1" } else { "p2" },
+                "o1",
+                "WORKS_AT",
+                i,
+            ))
+            .unwrap();
+        }
+        conn.insert_relates_to_edge(&edge("k1", "p1", "p2", "KNOWS", 10))
+            .unwrap();
+    }
+    let l = "knowledge_list_relationships";
+    let f = json!(["uuid"]);
+    let run = |extra: Value| {
+        let s = &s;
+        let f = f.clone();
+        async move {
+            let mut base = json!({"fields": f});
+            for (k, v) in extra.as_object().unwrap() {
+                base[k] = v.clone();
+            }
+            walk(s, l, "edges", base, 2).await.0
+        }
+    };
+    assert_eq!(run(json!({"relation_types": ["KNOWS"]})).await, ["k1"]);
+    assert_eq!(
+        run(json!({"relation_types": ["WORKS_AT"], "source_uuid": "p1"})).await,
+        ["w0", "w2", "w4"]
+    );
+    assert_eq!(
+        run(json!({"endpoint_uuid": "p2"})).await,
+        ["w1", "w3", "w5", "k1"]
+    );
+    assert_eq!(run(json!({"target_kind": "Person"})).await, ["k1"]);
+    assert_eq!(
+        run(json!({"source_kind": "Person", "target_kind": "Org", "target_uuid": "o1"}))
+            .await
+            .len(),
+        6
+    );
+    assert!(run(json!({"relation_types": ["NOPE"]})).await.is_empty());
+    // An empty page is `next_cursor: null`, not an error.
+    let r = ok(&s, l, json!({"cursor": "", "relation_types": ["NOPE"]})).await;
+    assert_eq!(r["count"], 0);
+    assert!(r["next_cursor"].is_null());
+    // Timestamps.
+    let r = ok(
+        &s,
+        l,
+        json!({"valid_at": "2026-02-01T00:00:00Z", "fields": ["uuid"]}),
+    )
+    .await;
+    assert_eq!(
+        r["count"], 7,
+        "edges without bounds are valid at any instant"
+    );
+}
+
+#[tokio::test]
+async fn list_relationships_unpaged_keeps_legacy_order_and_shape() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    {
+        let conn = db.connect().unwrap();
+        ring(&conn, 6);
+    }
+    let r = ok(
+        &s,
+        "knowledge_list_relationships",
+        json!({"num_results": 4}),
+    )
+    .await;
+    assert_eq!(uuids_of(&r, "edges"), ["ed05", "ed04", "ed03", "ed02"]);
+    let keys: Vec<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["edges", "count"],
+        "no next_cursor / truncated when unpaged"
+    );
+}
+
+#[tokio::test]
+async fn list_relationships_rejects_bad_params_as_invalid_params() {
+    let s = common::svc(true);
+    for bad in [
+        json!({"num_results": 0}),
+        json!({"num_results": -3}),
+        json!({"num_results": "x"}),
+        json!({"relation_types": []}),
+        json!({"relation_types": [1]}),
+        json!({"source_uuid": 5}),
+        json!({"endpoint_uuid": ""}),
+        json!({"valid_at": "yesterday"}),
+        json!({"invalid_at": 12}),
+        json!({"source_kind": 3}),
+        json!({"cursor": 7}),
+    ] {
+        let e = err(&s, "knowledge_list_relationships", bad.clone()).await;
+        assert_eq!(e["code"], -32602, "{bad}: {e}");
+        assert_eq!(e["data"]["reason"], "invalid_params", "{bad}: {e}");
+    }
+}
+
+// ── cursor rejection matrix ──────────────────────────────────────────────────────────────────
+
+/// Each paged read with a cursor-minting request and a request whose membership-affecting params
+/// differ (so its cursor must be refused).
+fn cursor_cases() -> Vec<(&'static str, Value, Value)> {
+    vec![
+        (
+            "knowledge_list_relationships",
+            json!({"relation_types": ["KNOWS"], "num_results": 1}),
+            json!({"relation_types": ["OWNS"], "num_results": 1}),
+        ),
+        (
+            "knowledge_get_edges_by_group",
+            json!({"group_ids": [G], "num_results": 1}),
+            json!({"group_ids": ["other"], "num_results": 1}),
+        ),
+        (
+            "knowledge_get_nodes_by_group",
+            json!({"group_ids": [G], "num_results": 1}),
+            json!({"group_ids": ["other"], "num_results": 1}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn cursor_matrix_garbage_cross_method_changed_params_and_fields_only_change() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    {
+        let conn = db.connect().unwrap();
+        ring(&conn, 6);
+    }
+    let mut minted: Vec<(&str, String)> = Vec::new();
+    for (method, mint, changed) in cursor_cases() {
+        let mut m = mint.clone();
+        m["cursor"] = json!("");
+        let page = ok(&s, method, m).await;
+        let cursor = page["next_cursor"]
+            .as_str()
+            .expect("a next page")
+            .to_string();
+        minted.push((method, cursor.clone()));
+
+        // garbage / non-hex / truncated
+        for bad in ["zz", "not a cursor", &cursor[..cursor.len() - 2]] {
+            let mut p = mint.clone();
+            p["cursor"] = json!(bad);
+            let e = err(&s, method, p).await;
+            assert_eq!(e["code"], -32602, "{method} {bad}: {e}");
+            assert_eq!(e["data"]["reason"], "invalid_cursor", "{method}: {e}");
+        }
+        // same read, different membership params
+        let mut p = changed.clone();
+        p["cursor"] = json!(cursor);
+        let e = err(&s, method, p).await;
+        assert_eq!(e["code"], -32602, "{method} changed params: {e}");
+        assert_eq!(e["data"]["reason"], "invalid_cursor");
+        // `fields` and the page size do not belong to the shape
+        let mut p = mint.clone();
+        p["cursor"] = json!(cursor);
+        p["fields"] = json!(["uuid"]);
+        p["num_results"] = json!(3);
+        ok(&s, method, p).await;
+    }
+    // a cursor minted by another paged read
+    for (method, _, _) in cursor_cases() {
+        for (other, cursor) in &minted {
+            if *other == method {
+                continue;
+            }
+            let e = err(&s, method, json!({"cursor": cursor})).await;
+            assert_eq!(e["code"], -32602, "{method} given {other}'s cursor: {e}");
+        }
+    }
+}
+
+// ── group reads ──────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn group_reads_page_every_item_once_in_created_order() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    {
+        let conn = db.connect().unwrap();
+        ring(&conn, 9);
+    }
+    let (edges, _) = walk(
+        &s,
+        "knowledge_get_edges_by_group",
+        "edges",
+        json!({"group_ids": [G]}),
+        4,
+    )
+    .await;
+    assert_eq!(
+        edges,
+        (0..9).map(|i| format!("ed{i:02}")).collect::<Vec<_>>()
+    );
+    let (nodes, pages) = walk(
+        &s,
+        "knowledge_get_nodes_by_group",
+        "nodes",
+        json!({"group_ids": [G], "fields": ["uuid", "name"]}),
+        4,
+    )
+    .await;
+    assert_eq!(nodes.len(), 9);
+    assert_eq!(pages, 3);
+    let mut d = nodes.clone();
+    d.sort();
+    d.dedup();
+    assert_eq!(d.len(), 9);
+    // Unpaged: the whole group, in the defined order, no cursor keys.
+    let all = ok(
+        &s,
+        "knowledge_get_edges_by_group",
+        json!({"group_ids": [G]}),
+    )
+    .await;
+    assert_eq!(uuids_of(&all, "edges"), edges);
+    assert!(all.get("next_cursor").is_none());
+    // An empty group list matches no group; it is a page of nothing, not a fall-through to all.
+    let none = ok(
+        &s,
+        "knowledge_get_edges_by_group",
+        json!({"group_ids": [], "cursor": ""}),
+    )
+    .await;
+    assert_eq!(none["count"], 0);
+    assert!(none["next_cursor"].is_null());
 }

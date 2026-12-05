@@ -105,6 +105,10 @@
       },
       "type": "array"
     },
+    "truncated": {
+      "description": "Present (`true`) only when the reply was cut at an entity boundary by the response-size\nceiling (`LCG_RESPONSE_MAX_BYTES`, issue #1034); `next_cursor` then continues from the cut.",
+      "type": "boolean"
+    },
     "warnings": {
       "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
       "items": {
