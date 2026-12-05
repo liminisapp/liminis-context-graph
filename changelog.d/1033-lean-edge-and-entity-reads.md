@@ -1,9 +1,9 @@
 ### Upgrading
 
-- **BREAKING for raw-socket clients (#1033): edge reads no longer return endpoint mentions by
-  default, and entity mention lists are capped.** Liminis's `graphiti_service.py` and any other
-  raw-socket or MCP client that reads `edge["episode_uuids"]` / `edge["source_descriptions"]`, or
-  that expects a complete `episode_uuids` on an entity, must change. To get the old edge shape pass
+- **BREAKING for raw-socket and MCP clients (#1033): edge reads no longer return endpoint mentions
+  by default, and entity mention lists are capped.** A client that reads
+  `edge["episode_uuids"]` / `edge["source_descriptions"]`, or expects a complete `episode_uuids` on
+  an entity, must change. To get the old edge shape pass
   `include: ["endpoint_mentions"]` on `knowledge_get_entity_neighbors`,
   `knowledge_list_relationships`, `knowledge_find_relationships`, `knowledge_get_edges_by_group`
   or `knowledge_get_edges_by_uuids`. To get (up to) the old entity lists pass
