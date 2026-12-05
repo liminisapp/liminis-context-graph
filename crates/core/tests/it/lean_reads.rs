@@ -364,15 +364,24 @@ async fn every_edge_read_is_lean_by_default_and_honours_include() {
     neighbourhood(&db.connect().unwrap(), 30, 3);
 
     // The enumeration test: the edge-returning methods are derived from the published result
-    // schemas (every edge shape has `source_node_uuid`), so a new edge read cannot be added
+    // schemas (an object with both `source_node_uuid` and `episode_uuids` properties: `GraphEdge` and
+    // `RelationshipEdge`), so a new edge read cannot be added
     // without being named here — and so without the opt-in behaviour below.
-    let derived: std::collections::BTreeSet<&str> = lcg_core::contract::METHODS
-        .iter()
-        .copied()
-        .filter(|m| {
-            let schema = common::schema(lcg_core::contract::Kind::Result, m).to_string();
-            schema.contains("\"source_node_uuid\"")
-        })
+    fn has_edge_shape(v: &Value) -> bool {
+        match v {
+            Value::Object(o) => {
+                let both = o.get("properties").is_some_and(|p| {
+                    p.get("source_node_uuid").is_some() && p.get("episode_uuids").is_some()
+                });
+                both || o.values().any(has_edge_shape)
+            }
+            Value::Array(a) => a.iter().any(has_edge_shape),
+            _ => false,
+        }
+    }
+    let derived: std::collections::BTreeSet<&str> = lcg_core::contract::methods()
+        .into_iter()
+        .filter(|m| has_edge_shape(&common::schema(lcg_core::contract::Kind::Result, m)))
         .collect();
     let expected: std::collections::BTreeSet<&str> = EDGE_READS.iter().copied().collect();
     assert_eq!(
