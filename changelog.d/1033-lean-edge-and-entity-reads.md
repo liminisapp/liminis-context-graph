@@ -22,9 +22,11 @@
     `knowledge_get_edges_by_group` and `knowledge_get_edges_by_uuids` they were always `[]`, so the
     include returns `[]` there. `knowledge_walk` edges never carried them and are unchanged.
   - Entity reads (`knowledge_get_entity_neighbors` nodes, `knowledge_list_entities`,
-    `knowledge_get_entities_by_source`, `knowledge_find_entities` with `include_episodes`) return
-    at most 20 mentions, newest first (the order was previously unspecified), plus `mention_count`
-    and, when cut, `mentions_truncated: true`. `mentions_limit` raises the cap up to 500.
+    `knowledge_get_entities_by_source`) return at most 20 mentions, newest first (the order was
+    previously unspecified), plus `mention_count` and, when cut, `mentions_truncated: true`.
+    `knowledge_find_entities` with `include_episodes` keeps its existing default of 50 live
+    episodes (`episodes_truncated`, ADR-0857) and also reports `mention_count` and
+    `mentions_truncated`. `mentions_limit` raises or lowers the cap on every entity read, up to 500.
 
 ### Added
 
