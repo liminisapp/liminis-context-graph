@@ -12,7 +12,7 @@
       "type": "string"
     },
     "entity_uuid": {
-      "description": "Only episodes that mention this entity (issue #1033), newest first, superseded ones included: the same set as the entity's `mention_count`. Compose with `cursor`/`next_cursor` and `fields` to page every mention. An unknown entity returns an empty page.",
+      "description": "Only episodes that mention this entity (issue #1033), newest first, superseded ones included: the same set as the `mention_count` of `list_entities`, `get_entity_neighbors` and `get_entities_by_source` (on `find_entities` the count is live-only and can be lower). Compose with `cursor`/`next_cursor` and `fields` to page every mention. An unknown entity returns an empty page.",
       "type": "string"
     },
     "fields": {
