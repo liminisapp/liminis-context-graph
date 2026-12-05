@@ -263,6 +263,149 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+// ── Issue #1034 (ADR-1034): cursors for the remaining edge / entity reads ──────────────────────
+
+/// `knowledge_list_relationships`.
+pub const RELATIONSHIPS_TAG: &str = "relationships";
+/// `knowledge_get_edges_by_group`.
+pub const EDGES_BY_GROUP_TAG: &str = "edges_by_group";
+/// `knowledge_get_nodes_by_group`.
+pub const NODES_BY_GROUP_TAG: &str = "nodes_by_group";
+/// `knowledge_get_entity_neighbors`.
+pub const NEIGHBORS_TAG: &str = "neighbors";
+/// `knowledge_walk`.
+pub const WALK_TAG: &str = "walk";
+/// `knowledge_find_entities`.
+pub const FIND_ENTITIES_TAG: &str = "find_entities";
+/// `knowledge_find_relationships`.
+pub const FIND_RELATIONSHIPS_TAG: &str = "find_relationships";
+
+/// Largest page a paged-mode request may ask for; a larger `num_results` is clamped to it.
+pub const MAX_PAGE_SIZE: usize = 10_000;
+
+/// Canonical JSON: object keys sorted recursively (the workspace enables `preserve_order`, so
+/// the serialized key order would otherwise depend on how the caller built the object).
+fn canonical(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            let mut out = serde_json::Map::new();
+            for k in keys {
+                out.insert(k.clone(), canonical(&m[k]));
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(canonical).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Shape hash of a read's membership- and order-affecting params. `params` is a JSON object the
+/// handler assembles from exactly those params (group scope, filters, query, kind, ...), with
+/// set-valued entries already sorted and de-duplicated by the handler. `fields`, `num_results`
+/// and other presentation params must not be put in it. The tag is hashed too, so shapes of
+/// different reads never collide. Separate from [`shape_hash`], which stays byte-identical.
+pub fn shape_of(tag: &str, params: &Value) -> String {
+    let c = json!([tag, canonical(params)]).to_string();
+    hex_encode(&Sha256::digest(c.as_bytes()))
+}
+
+/// Sorted, de-duplicated copy of a string list, for building a [`shape_of`] input.
+pub fn sorted_set(items: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = items.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Like [`decode_cursor`] but a failure is [`Error::InvalidCursor`] (`-32602`).
+pub fn decode_cursor_strict(cursor: &str, tag: &str, shape: &str) -> Result<Value, Error> {
+    decode_cursor(cursor, tag, shape).map_err(|e| match e {
+        Error::Ipc(m) => Error::InvalidCursor(m.trim_start_matches("invalid cursor: ").to_string()),
+        other => other,
+    })
+}
+
+/// Whether the request is in paged mode for the #1034 reads: a `cursor` key (an empty string or a
+/// JSON null counts) or a `fields` key is present.
+pub fn is_paged(p: &Value) -> bool {
+    has_key(p, "cursor") || has_key(p, "fields")
+}
+
+/// Parses `cursor` for a #1034 read: absent, null and `""` start a walk; anything but a string is
+/// invalid-params.
+pub fn parse_cursor_strict(p: &Value) -> Result<Option<String>, Error> {
+    match &p["cursor"] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.is_empty() => Ok(None),
+        Value::String(s) => Ok(Some(s.clone())),
+        _ => Err(Error::InvalidArgument(
+            "cursor must be a string".to_string(),
+        )),
+    }
+}
+
+/// The requested page size (`num_results`): `default` when absent or null, otherwise a positive
+/// integer or [`Error::InvalidArgument`]. In `paged` mode a value over [`MAX_PAGE_SIZE`] is clamped
+/// to it; an unpaged call is left as asked (byte-identity with earlier releases).
+pub fn parse_page_size(p: &Value, default: usize, paged: bool) -> Result<usize, Error> {
+    let n = match &p["num_results"] {
+        Value::Null => return Ok(default),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) if i > 0 => i as usize,
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "num_results must be a positive integer".to_string(),
+                ))
+            }
+        },
+        _ => {
+            return Err(Error::InvalidArgument(
+                "num_results must be a positive integer".to_string(),
+            ))
+        }
+    };
+    Ok(if paged { n.min(MAX_PAGE_SIZE) } else { n })
+}
+
+/// Keyset position `{c: created_at µs | null, u: uuid}` for a `created_at`-ordered list.
+pub fn created_pos(created_us: Option<i64>, uuid: &str) -> Value {
+    json!({ "c": created_us, "u": uuid })
+}
+
+/// Reads a position written by [`created_pos`].
+pub fn parse_created_pos(pos: &Value) -> Result<(Option<i64>, String), Error> {
+    let bad = || Error::InvalidCursor("malformed".to_string());
+    let u = pos["u"].as_str().ok_or_else(bad)?.to_string();
+    let c = match &pos["c"] {
+        Value::Null => None,
+        v => Some(v.as_i64().ok_or_else(bad)?),
+    };
+    Ok((c, u))
+}
+
+/// Packs a uuid for a snapshot cursor: a canonical hyphenated uuid becomes its 32 hex digits,
+/// anything else is kept verbatim behind a `~` marker.
+pub fn pack_uuid(u: &str) -> String {
+    match uuid::Uuid::parse_str(u) {
+        Ok(id) if id.hyphenated().to_string() == u.to_ascii_lowercase() && u.len() == 36 => {
+            id.simple().to_string()
+        }
+        _ => format!("~{u}"),
+    }
+}
+
+/// Inverse of [`pack_uuid`].
+pub fn unpack_uuid(p: &str) -> Option<String> {
+    if let Some(raw) = p.strip_prefix('~') {
+        return Some(raw.to_string());
+    }
+    uuid::Uuid::parse_str(p)
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,6 +554,83 @@ mod tests {
         // A lint cursor never decodes as an episodes cursor.
         let c = encode_cursor(LINT_TAG, &base, json!({"c": 0}));
         assert!(decode_cursor(&c, EPISODES_TAG, &base).is_err());
+    }
+
+    #[test]
+    fn shape_of_is_key_order_independent_and_tag_scoped() {
+        let a = shape_of(WALK_TAG, &json!({"a": 1, "b": {"x": 1, "y": 2}}));
+        let b = shape_of(WALK_TAG, &json!({"b": {"y": 2, "x": 1}, "a": 1}));
+        assert_eq!(a, b);
+        assert_ne!(
+            a,
+            shape_of(NEIGHBORS_TAG, &json!({"a": 1, "b": {"x": 1, "y": 2}}))
+        );
+        assert_ne!(
+            a,
+            shape_of(WALK_TAG, &json!({"a": 2, "b": {"x": 1, "y": 2}}))
+        );
+    }
+
+    #[test]
+    fn strict_decode_maps_to_invalid_cursor() {
+        let shape = shape_of(RELATIONSHIPS_TAG, &json!({}));
+        let c = encode_cursor(RELATIONSHIPS_TAG, &shape, created_pos(Some(5), "u"));
+        let pos = decode_cursor_strict(&c, RELATIONSHIPS_TAG, &shape).unwrap();
+        assert_eq!(parse_created_pos(&pos).unwrap(), (Some(5), "u".to_string()));
+        for bad in [
+            decode_cursor_strict("zz", RELATIONSHIPS_TAG, &shape),
+            decode_cursor_strict(&c, EDGES_BY_GROUP_TAG, &shape),
+            decode_cursor_strict(
+                &c,
+                RELATIONSHIPS_TAG,
+                &shape_of(RELATIONSHIPS_TAG, &json!({"x": 1})),
+            ),
+        ] {
+            assert!(matches!(bad, Err(Error::InvalidCursor(_))), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn page_size_validation_and_clamp() {
+        assert_eq!(parse_page_size(&json!({}), 50, false).unwrap(), 50);
+        assert_eq!(
+            parse_page_size(&json!({"num_results": 7}), 50, false).unwrap(),
+            7
+        );
+        for bad in [json!(0), json!(-1), json!("3"), json!(1.5)] {
+            assert!(matches!(
+                parse_page_size(&json!({"num_results": bad}), 50, false),
+                Err(Error::InvalidArgument(_))
+            ));
+        }
+        assert_eq!(
+            parse_page_size(&json!({"num_results": 99999}), 50, true).unwrap(),
+            MAX_PAGE_SIZE
+        );
+        assert_eq!(
+            parse_page_size(&json!({"num_results": 99999}), 50, false).unwrap(),
+            99999
+        );
+    }
+
+    #[test]
+    fn uuid_pack_round_trip() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let packed = pack_uuid(&id);
+        assert_eq!(packed.len(), 32);
+        assert_eq!(unpack_uuid(&packed).unwrap(), id);
+        for raw in ["e1", "0123456789abcdef0123456789abcdef", "ABC-def"] {
+            assert_eq!(unpack_uuid(&pack_uuid(raw)).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn is_paged_and_cursor_parse() {
+        assert!(!is_paged(&json!({"num_results": 3})));
+        assert!(is_paged(&json!({"cursor": ""})));
+        assert!(is_paged(&json!({"fields": ["uuid"]})));
+        assert_eq!(parse_cursor_strict(&json!({"cursor": ""})).unwrap(), None);
+        assert!(parse_cursor_strict(&json!({"cursor": 3})).is_err());
     }
 
     #[test]
