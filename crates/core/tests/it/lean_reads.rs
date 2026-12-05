@@ -756,3 +756,80 @@ async fn find_entities_mentions_limit_count_and_fields() {
     let n = ok(&s, "knowledge_find_entities", p).await["nodes"][0].clone();
     assert_eq!(n, json!({"uuid": "findme", "mention_count": 7}));
 }
+
+// ── get_entities_by_source: cap, count, limit and projection ─────────────────────────────────
+
+/// Entity `uuid` mentioned by `n` episodes that all carry `source_file = source`.
+fn entity_with_sourced_mentions(conn: &Conn, uuid: &str, n: usize, source: &str) {
+    conn.insert_entity(&entity(uuid, uuid)).unwrap();
+    for i in 0..n {
+        let ep = format!("{uuid}-ep-{i:05}");
+        let mut row = episode(&ep, i);
+        row.source_file = Some(source.to_string());
+        conn.insert_episodic(&row).unwrap();
+        mentions(conn, uuid, &ep);
+    }
+}
+
+#[tokio::test]
+async fn entities_by_source_cap_count_limit_and_fields() {
+    let s = common::svc(true);
+    let db = s.state.db.load_full().unwrap();
+    let conn = db.connect().unwrap();
+    entity_with_sourced_mentions(&conn, "bs-big", 25, "notes.md");
+    let q = json!({"source": "notes.md", "group_ids": [G]});
+
+    // Default cap of 20, newest first, with the true count and the truncation flag.
+    let r = ok(&s, "knowledge_get_entities_by_source", q.clone()).await;
+    assert_eq!(r["count"], 1, "{r}");
+    let n = &r["nodes"][0];
+    assert_eq!(n["uuid"], "bs-big");
+    assert_eq!(n["mention_count"], 25);
+    assert_eq!(n["mentions_truncated"], true);
+    assert_eq!(n["episode_uuids"].as_array().unwrap().len(), 20);
+    assert_eq!(n["source_descriptions"].as_array().unwrap().len(), 20);
+    assert_eq!(n["episode_uuids"][0], "bs-big-ep-00024");
+    assert_eq!(n["source_descriptions"][0], "desc-bs-big-ep-00024");
+
+    // `mentions_limit: 500` returns every mention, untruncated (the eval harness relies on this).
+    let mut p = q.clone();
+    p["mentions_limit"] = json!(500);
+    let n = ok(&s, "knowledge_get_entities_by_source", p).await["nodes"][0].clone();
+    assert_eq!(n["episode_uuids"].as_array().unwrap().len(), 25);
+    assert_eq!(n["mention_count"], 25);
+    assert!(n.get("mentions_truncated").is_none(), "{n}");
+
+    // A limit equal to the count is not truncated; one below it is.
+    let mut p = q.clone();
+    p["mentions_limit"] = json!(24);
+    let n = ok(&s, "knowledge_get_entities_by_source", p).await["nodes"][0].clone();
+    assert_eq!(n["episode_uuids"].as_array().unwrap().len(), 24);
+    assert_eq!(n["mentions_truncated"], true);
+
+    // Zero: no list, the count stays.
+    let mut p = q.clone();
+    p["mentions_limit"] = json!(0);
+    let n = ok(&s, "knowledge_get_entities_by_source", p).await["nodes"][0].clone();
+    assert_eq!(n["episode_uuids"], json!([]));
+    assert_eq!(n["mention_count"], 25);
+    assert_eq!(n["mentions_truncated"], true);
+
+    // Validation.
+    let mut p = q.clone();
+    p["mentions_limit"] = json!(-1);
+    assert!(err(&s, "knowledge_get_entities_by_source", p)
+        .await
+        .contains("mentions_limit"));
+
+    // `fields` without a mention key skips the mention query; with one it returns the capped key.
+    let mut p = q.clone();
+    p["fields"] = json!(["uuid", "name"]);
+    let n = ok(&s, "knowledge_get_entities_by_source", p).await["nodes"][0].clone();
+    assert_eq!(n, json!({"uuid": "bs-big", "name": "bs-big"}));
+    let mut p = q;
+    p["fields"] = json!(["uuid", "mention_count", "episode_uuids"]);
+    let n = ok(&s, "knowledge_get_entities_by_source", p).await["nodes"][0].clone();
+    assert_eq!(n["mention_count"], 25);
+    assert_eq!(n["episode_uuids"].as_array().unwrap().len(), 20);
+    assert!(n.get("name").is_none());
+}
