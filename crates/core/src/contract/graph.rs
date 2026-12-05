@@ -794,8 +794,18 @@ pub struct WalkFound {
     pub completion_hop_ran: bool,
     /// 1-based hop at which the walk could not move; `null` when it did not dead-end.
     pub dead_end_at: Nullable<u64>,
-    /// The walked facts as a human-readable bullet list.
+    /// The walked facts as a human-readable bullet list. On a page of a paged walk (issue #1034)
+    /// it covers that page's edges only.
     pub facts_text: String,
+    /// Cursor for the next page of edges (issue #1034); `null` on the last page. Present only
+    /// when the request passed `cursor`, or the reply was cut by the response-size ceiling.
+    #[serde(default)]
+    #[schemars(schema_with = "cursor_or_null")]
+    pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at an edge boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 /// `start` did not resolve to any entity.

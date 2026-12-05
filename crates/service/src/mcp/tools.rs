@@ -1044,7 +1044,16 @@ pub fn registry() -> Vec<ToolSpec> {
                            producing episodes falls back to its legacy sources, capped at 20 \
                            with `episodes_truncated` set when sources were dropped — there it \
                            means the source list was cut, not that live producers exist). \
-                           Without the flag the response is unchanged. Read-only.",
+                           Without the flag the response is unchanged. Pageable (issue #1034): \
+                           pass `cursor` (\"\" to start) and follow `next_cursor` until null; \
+                           `num_results` is the page size in EDGES. The first page records the \
+                           walk's own edge order in the cursor and each page's `hops` hold only \
+                           that page's edges (hop numbers kept, `facts_text` covering them); \
+                           later pages re-run the walk and serve the next slice of that order, so \
+                           every edge is returned exactly once. A paged walk of more than 5000 \
+                           edges is refused: narrow `hops` or `group_ids`. A reply over the \
+                           server's response-size ceiling is cut at an edge boundary and \
+                           returned with `truncated: true` and a `next_cursor`. Read-only.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -1078,6 +1087,8 @@ pub fn registry() -> Vec<ToolSpec> {
                         "query": {"type": "string", "description": "The question text; ranks the completion hop (which does not run without it)."},
                         "mode": {"type": "string", "enum": ["single", "list", "history"], "default": "single", "description": "single: top 3 per hop; list: top 10; history: top 10 and includes invalidated edges."},
                         "direction_mode": {"type": "string", "enum": ["soft", "hard"], "default": "soft", "description": "soft: matching edges get a +0.05 ranking bonus; hard: only matching edges are kept (falls back to all if no moving edge matches). A frontier entity's own self-loop (a value fact, offered on the last hop of a value walk) matches either direction: it gets the soft bonus, is always kept in hard mode, and never decides the fallback."},
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(Some(100), "Page size in edges (paged calls only)."),
                         "include_provenance": {"type": "boolean", "default": false, "description": "When true, each returned edge also carries `episodes` (UUIDs of its LIVE producing episodes only, at most 20), `episodes_truncated` (true when more than 20 live producers exist) and `source_files` (distinct source files of all live producers; legacy episodes and edges fall back to their stored source description; for an edge with no recorded producers the fallback list is itself capped at 20 and `episodes_truncated` then means sources were dropped). Superseded or deleted episodes are never listed. Default false: the response is unchanged."}
                         ,
                         "include": {

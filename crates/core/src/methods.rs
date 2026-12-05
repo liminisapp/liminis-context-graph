@@ -412,6 +412,7 @@ pub const METHODS: &[MethodSpec] = &[
         name: "knowledge_walk",
         params: &[
             "answer_type",
+            "cursor",
             "direction_mode",
             "fields",
             "group_ids",
@@ -419,6 +420,7 @@ pub const METHODS: &[MethodSpec] = &[
             "include",
             "include_provenance",
             "mode",
+            "num_results",
             "query",
             "start",
         ],

@@ -12,7 +12,7 @@ use crate::read_page::{
     created_pos, decode_cursor_strict, encode_cursor, is_paged, parse_created_pos,
     parse_cursor_strict, parse_page_size, shape_of, sorted_set, EDGES_BY_GROUP_TAG,
     FIND_ENTITIES_TAG, FIND_RELATIONSHIPS_TAG, NEIGHBORS_TAG, NODES_BY_GROUP_TAG,
-    RELATIONSHIPS_TAG,
+    RELATIONSHIPS_TAG, WALK_TAG,
 };
 
 /// Bytes allowed for the fixed keys of a page (`count`, `next_cursor`, `truncated`).
@@ -1558,4 +1558,322 @@ pub(super) async fn find_relationships(
         paged,
         legacy,
     )
+}
+
+// ── knowledge_walk ───────────────────────────────────────────────────────────────────────────
+
+/// `{"o":"walk","w":[[hop, packed uuid], ...]}`: the walk's remaining `(hop, edge)` pairs.
+fn walk_pos(entries: &[(usize, String)]) -> Value {
+    json!({
+        "o": "walk",
+        "w": entries
+            .iter()
+            .map(|(h, u)| json!([h, crate::read_page::pack_uuid(u)]))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn parse_walk_pos(pos: &Value) -> Result<Vec<(usize, String)>, Error> {
+    let bad = || Error::InvalidCursor("malformed".to_string());
+    if pos["o"].as_str() != Some("walk") {
+        return Err(bad());
+    }
+    pos["w"]
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|v| {
+            let a = v.as_array().ok_or_else(bad)?;
+            let h = a.first().and_then(Value::as_u64).ok_or_else(bad)? as usize;
+            let u = a
+                .get(1)
+                .and_then(Value::as_str)
+                .and_then(crate::read_page::unpack_uuid)
+                .ok_or_else(bad)?;
+            Ok((h, u))
+        })
+        .collect()
+}
+
+/// `knowledge_walk` (ADR-1034). The traversal runs in Rust and cannot be limited in storage, so
+/// every call runs it (the first page of a paged walk records the walk's flattened
+/// `(hop, edge uuid)` order, in the walk's own deterministic order, as a snapshot in the cursor;
+/// later pages re-run the walk and serve the next slice of *that* order, dropping an edge the
+/// graph no longer produces and never adding a new one). A page's `hops` hold only that page's
+/// edges (hop numbers preserved), and its `facts_text` covers those edges. A paged walk of more
+/// than [`MAX_SNAPSHOT`] edges is refused: narrow `hops` or `group_ids`.
+pub(super) async fn walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
+    use crate::walk as wk;
+    let p = &req.params;
+    let paged = is_paged(p);
+    let page_size = parse_page_size(p, 100, paged)?;
+    let cursor = parse_cursor_strict(p)?;
+    let group_ids = extract_optional_group_ids(&p["group_ids"])
+        .unwrap_or_else(|| vec![DEFAULT_GROUP_ID.to_string()]);
+    // Pure param parsing and shape validation live in `walk::parse_request`, so a caller that
+    // builds walk requests (lcg-eval graph-qa, #821) can check them with the same code.
+    let wk::ParsedWalkRequest { start, mut plan } = wk::parse_request(p)?;
+    let (mode, direction_mode) = (plan.mode, plan.direction_mode);
+    // Lean reads (issue #1033): walk edges never carry endpoint mentions, so `include` is
+    // validated and otherwise ignored (a walk reply never changes); `fields` projects each edge.
+    crate::lean_reads::parse_include(&p["include"])?;
+    let edge_fields =
+        crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::WALK_EDGE_FIELDS)?;
+
+    let shape = shape_of(
+        WALK_TAG,
+        &json!({
+            "start": start,
+            "groups": sorted_set(&group_ids),
+            "hops": p["hops"],
+            "mode": p["mode"],
+            "direction_mode": p["direction_mode"],
+            "answer_type": p["answer_type"],
+            "query": p["query"],
+        }),
+    );
+    let snapshot = match &cursor {
+        Some(c) => Some(parse_walk_pos(&decode_cursor_strict(c, WALK_TAG, &shape)?)?),
+        None => None,
+    };
+    let legacy = !paged;
+
+    // Embed the hop phrases and the query (query-side instruction). An embedder failure is an
+    // explicit error, never a walk over zero vectors.
+    let mut hop_embs = Vec::with_capacity(plan.hops.len());
+    for h in &plan.hops {
+        hop_embs.push(state.embedder.embed(&h.phrase, EmbedRole::Query).await?);
+    }
+    let query_emb = match plan.query.as_deref() {
+        Some(q) if plan.answer_type.is_some() => {
+            Some(state.embedder.embed(q, EmbedRole::Query).await?)
+        }
+        _ => None,
+    };
+    let embeddings = wk::WalkEmbeddings {
+        hops: hop_embs,
+        query: query_emb,
+    };
+
+    // One effective ontology per walked group: `signature_mismatch` is checked against the
+    // ontology of each edge's own group.
+    let ontologies: std::collections::HashMap<String, Option<Arc<crate::ontology::Ontology>>> =
+        group_ids
+            .iter()
+            .map(|g| (g.clone(), state.peek_or_load_ontology(g)))
+            .collect();
+    let db = load_db(&state)?;
+    let guard = state.write_lock.read().await;
+    let gids = group_ids.clone();
+    let start_name = start.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.connect()?;
+        let starts = resolve_walk_start(&conn, &gids, &start_name)?;
+        if starts.is_empty() {
+            return Ok::<_, Error>(None);
+        }
+        plan.start = starts.iter().map(|e| e.uuid.clone()).collect();
+        let graph = DbWalkGraph {
+            conn: &conn,
+            group_ids: gids,
+        };
+        let resolve = |gid: &str| ontologies.get(gid).and_then(|o| o.as_deref());
+        let outcome = wk::run_with_ontologies(&graph, &resolve, &plan, &embeddings)?;
+        Ok(Some((starts, outcome)))
+    })
+    .await??;
+    drop(guard);
+
+    let (starts, outcome) = match result {
+        Some(r) => r,
+        None => {
+            return Ok(json!({
+                "found": false,
+                "start": start,
+                "message": format!(
+                    "start {start:?} did not resolve to any entity in group(s) {group_ids:?}"
+                ),
+                "start_entities": [],
+                "start_entity_count": 0,
+                "hops": [],
+                "fallbacks": wk::WalkFallbacks::default(),
+                "completion_hop_ran": false,
+                "dead_end_at": null,
+                "facts_text": "",
+            }));
+        }
+    };
+    let start_entities: Vec<Value> = starts
+        .iter()
+        .map(|e| {
+            json!({
+                "uuid": e.uuid,
+                "name": e.name,
+                "type": wk::primary_type(&e.labels),
+                "group_id": e.group_id,
+            })
+        })
+        .collect();
+
+    // The walk's flattened edge order: (position of the hop in `outcome.hops`, edge index).
+    let flat: Vec<(usize, usize)> = outcome
+        .hops
+        .iter()
+        .enumerate()
+        .flat_map(|(hi, h)| (0..h.edges.len()).map(move |ei| (hi, ei)))
+        .collect();
+    let flat_key = |&(hi, ei): &(usize, usize)| {
+        (
+            outcome.hops[hi].hop,
+            outcome.hops[hi].edges[ei].uuid.clone(),
+        )
+    };
+    // `entries`: the ordered `(hop, uuid)` list this walk serves from; `window`: the leading
+    // `window_len` of them resolved to edges of this run (an entry the graph no longer produces
+    // drops out), each with its index in `entries`.
+    let (entries, window_len, window): (Vec<(usize, String)>, usize, Vec<((usize, usize), usize)>) =
+        match snapshot {
+            None => {
+                let entries: Vec<(usize, String)> = flat.iter().map(flat_key).collect();
+                if !legacy && entries.len() > MAX_SNAPSHOT {
+                    return Err(Error::Ipc(format!(
+                        "the walk returns {} edges, more than a paged walk can carry ({MAX_SNAPSHOT}): \
+                         narrow `hops`, `relation_types` or `group_ids`",
+                        entries.len()
+                    )));
+                }
+                let window_len = if legacy {
+                    entries.len()
+                } else {
+                    entries.len().min(page_size)
+                };
+                let window = (0..window_len).map(|i| (flat[i], i)).collect();
+                (entries, window_len, window)
+            }
+            Some(entries) => {
+                let at: HashMap<(usize, String), (usize, usize)> =
+                    flat.iter().map(|f| (flat_key(f), *f)).collect();
+                let window_len = entries.len().min(page_size);
+                let window = entries[..window_len]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, k)| at.get(k).map(|f| (*f, i)))
+                    .collect();
+                (entries, window_len, window)
+            }
+        };
+
+    let n = window.len();
+    let envelope = |hops: Vec<Value>, facts_text: String| -> Value {
+        json!({
+            "found": true,
+            "start": start,
+            "group_ids": group_ids,
+            "mode": mode,
+            "direction_mode": direction_mode,
+            "start_entity_count": start_entities.len(),
+            "start_entities": start_entities,
+            "hops": hops,
+            "fallbacks": outcome.fallbacks,
+            "completion_hop_ran": outcome.completion_hop_ran,
+            "dead_end_at": outcome.dead_end_at,
+            "facts_text": facts_text,
+        })
+    };
+    let edge_value = |e: &wk::WalkEdge| -> Value {
+        let v = serde_json::to_value(e).unwrap_or(Value::Null);
+        match &edge_fields {
+            Some(f) => crate::read_page::project(v, f),
+            None => v,
+        }
+    };
+    // The reply for the first `k` window edges. The unpaged, uncut reply is the walk verbatim.
+    let reply = |k: usize| -> Value {
+        if legacy && k == n {
+            let hops: Vec<Value> = outcome
+                .hops
+                .iter()
+                .map(|h| {
+                    json!({
+                        "hop": h.hop,
+                        "completion": h.completion,
+                        "candidate_count": h.candidate_count,
+                        "count": h.edges.len(),
+                        "edges": h.edges.iter().map(&edge_value).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            return envelope(hops, outcome.facts_text.clone());
+        }
+        // Regroup the kept edges by hop, keeping hop order.
+        let mut kept: Vec<wk::WalkHop> = Vec::new();
+        for ((hi, ei), _) in &window[..k] {
+            let src = &outcome.hops[*hi];
+            if kept.last().map(|h| h.hop) != Some(src.hop) {
+                kept.push(wk::WalkHop {
+                    hop: src.hop,
+                    completion: src.completion,
+                    candidate_count: src.candidate_count,
+                    edges: Vec::new(),
+                });
+            }
+            kept.last_mut()
+                .expect("just pushed")
+                .edges
+                .push(src.edges[*ei].clone());
+        }
+        // A walk with no edges at all keeps its (empty) hop headers.
+        if kept.is_empty() && flat.is_empty() {
+            kept = outcome.hops.clone();
+        }
+        let hops: Vec<Value> = kept
+            .iter()
+            .map(|h| {
+                json!({
+                    "hop": h.hop,
+                    "completion": h.completion,
+                    "candidate_count": h.candidate_count,
+                    "count": h.edges.len(),
+                    "edges": h.edges.iter().map(&edge_value).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        envelope(hops, wk::facts_text(&kept))
+    };
+    let cursor_after = |k: usize| -> Option<Value> {
+        let from = if k < n {
+            window[k - 1].1 + 1
+        } else {
+            window_len
+        };
+        let rest = &entries[from.min(entries.len())..];
+        if rest.is_empty() || (legacy && k >= n) {
+            None
+        } else {
+            Some(walk_pos(rest))
+        }
+    };
+    let overhead = page_keys_overhead(WALK_TAG, &shape, cursor_after(1.min(n)));
+    let fit = crate::read_guard::fit_count("knowledge_walk", n, overhead, reply)?;
+    let k = fit.count;
+    let next = cursor_after(k);
+    if fit.truncated {
+        if let Some(Value::Object(m)) = &next {
+            if m["w"].as_array().is_some_and(|w| w.len() > MAX_SNAPSHOT) {
+                return Err(crate::read_guard::too_large(
+                    "knowledge_walk",
+                    crate::response_limits::response_max_bytes(),
+                    0,
+                    "the walk is too large to continue; page it with cursor \"\" and a smaller \
+                     num_results, or narrow `hops` / `group_ids`",
+                ));
+            }
+        }
+    }
+    Ok(page_keys(
+        reply(k),
+        paged,
+        fit.truncated,
+        next.map(|pos| encode_cursor(WALK_TAG, &shape, pos)),
+    ))
 }
