@@ -9,11 +9,11 @@
             "minimum": 0,
             "type": "integer"
           },
-          "description": "Default `num_results` of each paged read, keyed by method name.",
+          "description": "Default `num_results` of each read that clamps to `max_page_size`, keyed by method name.",
           "type": "object"
         },
         "max_page_size": {
-          "description": "Largest page size a paged call accepts; a larger `num_results` is clamped to it.",
+          "description": "Largest `num_results` a paged call of the reads listed in `default_page_size` accepts; a\nlarger value is clamped to it. `knowledge_get_episodes` and `knowledge_list_entities` size\ntheir pages with their own parameters and are not clamped.",
           "minimum": 0,
           "type": "integer"
         },

@@ -599,9 +599,11 @@ pub struct CapabilitiesLimits {
     pub response_max_bytes_setting: String,
     /// Row ceiling: always `null`, the page size (`max_page_size`) is the row bound.
     pub row_ceiling: Nullable<u64>,
-    /// Largest page size a paged call accepts; a larger `num_results` is clamped to it.
+    /// Largest `num_results` a paged call of the reads listed in `default_page_size` accepts; a
+    /// larger value is clamped to it. `knowledge_get_episodes` and `knowledge_list_entities` size
+    /// their pages with their own parameters and are not clamped.
     pub max_page_size: u64,
-    /// Default `num_results` of each paged read, keyed by method name.
+    /// Default `num_results` of each read that clamps to `max_page_size`, keyed by method name.
     pub default_page_size: std::collections::BTreeMap<String, u64>,
 }
 

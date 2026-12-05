@@ -125,15 +125,16 @@ pub fn payload() -> Value {
     })
 }
 
-/// Default page size (`num_results`) of each paged read, as reported under `limits`.
+/// Default page size (`num_results`) of each read that takes `num_results` as its page size and
+/// clamps it to `max_page_size`, as reported under `limits`. `knowledge_get_episodes` (`last_n`)
+/// and `knowledge_list_entities` (ADR-0667) page on their own parameters, unclamped, so they are
+/// not listed.
 const DEFAULT_PAGE_SIZES: &[(&str, u64)] = &[
     ("knowledge_find_entities", 10),
     ("knowledge_find_relationships", 10),
     ("knowledge_get_edges_by_group", 1000),
     ("knowledge_get_entity_neighbors", 50),
-    ("knowledge_get_episodes", 50),
     ("knowledge_get_nodes_by_group", 1000),
-    ("knowledge_list_entities", 500),
     ("knowledge_list_relationships", 1000),
     ("knowledge_walk", 100),
 ];

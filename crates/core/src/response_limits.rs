@@ -119,9 +119,16 @@ pub fn response_max_bytes() -> usize {
         .unwrap_or(configured)
 }
 
-/// Run `fut` with the effective ceiling divided by `divisor` (at least 1), floored at the minimum.
+/// Floor of an effective (divided) ceiling. Lower than [`MIN_ALLOWED_RESPONSE_BYTES`] on purpose:
+/// flooring the divided value at 4 KiB would leave a small configured ceiling (up to about 12 KiB
+/// under the standalone MCP backend) undivided, so a page that fills the handler budget would pass
+/// the wire check instead of being cut at an item boundary.
+pub const MIN_EFFECTIVE_RESPONSE_BYTES: usize = 1024;
+
+/// Run `fut` with the effective ceiling divided by `divisor` (at least 1), floored at
+/// [`MIN_EFFECTIVE_RESPONSE_BYTES`].
 pub async fn with_ceiling_divisor<F: std::future::Future>(divisor: usize, fut: F) -> F::Output {
-    let eff = (configured_response_max_bytes() / divisor.max(1)).max(MIN_ALLOWED_RESPONSE_BYTES);
+    let eff = (configured_response_max_bytes() / divisor.max(1)).max(MIN_EFFECTIVE_RESPONSE_BYTES);
     CEILING_OVERRIDE.scope(eff, fut).await
 }
 
@@ -166,7 +173,20 @@ mod tests {
         let configured = configured_response_max_bytes();
         assert_eq!(response_max_bytes(), configured);
         let inside = with_ceiling_divisor(2, async { response_max_bytes() }).await;
-        assert_eq!(inside, (configured / 2).max(MIN_ALLOWED_RESPONSE_BYTES));
+        assert_eq!(inside, (configured / 2).max(MIN_EFFECTIVE_RESPONSE_BYTES));
         assert_eq!(response_max_bytes(), configured);
+    }
+
+    #[tokio::test]
+    async fn divisor_floor_is_below_the_configured_minimum() {
+        // A divided ceiling is floored at MIN_EFFECTIVE_RESPONSE_BYTES, not at the 4 KiB
+        // configurable minimum, so a small configured ceiling is still divided.
+        let configured = configured_response_max_bytes();
+        let d = configured / 3000;
+        let inside = with_ceiling_divisor(d, async { response_max_bytes() }).await;
+        assert!(inside < MIN_ALLOWED_RESPONSE_BYTES, "{inside}");
+        assert_eq!(inside, (configured / d).max(MIN_EFFECTIVE_RESPONSE_BYTES));
+        let floor = with_ceiling_divisor(usize::MAX, async { response_max_bytes() }).await;
+        assert_eq!(floor, MIN_EFFECTIVE_RESPONSE_BYTES);
     }
 }

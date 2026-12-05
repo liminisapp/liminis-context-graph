@@ -56,16 +56,33 @@ pub fn reserve_for(ceiling: usize) -> usize {
 }
 
 /// Build the `response_too_large` error for `method`.
+///
+/// `limit_bytes` is the configured ceiling (the value of `LCG_RESPONSE_MAX_BYTES`, as
+/// `knowledge_capabilities` reports it). When `ceiling` is the task-local effective ceiling of a
+/// standalone MCP call, which is lower to leave room for the wire encoding, the error says so in
+/// its message rather than reporting a number that matches neither the setting nor capabilities.
 pub fn too_large(method: &str, ceiling: usize, actual: usize, hint: &str) -> Error {
+    let configured = crate::response_limits::configured_response_max_bytes();
+    let (limit, effective_note) = if ceiling == response_max_bytes() && ceiling != configured {
+        (
+            configured,
+            format!(
+                "; this call's effective limit is {ceiling} bytes, because a standalone MCP \
+                 result is sent twice on the wire"
+            ),
+        )
+    } else {
+        (ceiling, String::new())
+    };
     Error::ResponseTooLarge {
         method: method.to_string(),
-        limit_bytes: ceiling,
+        limit_bytes: limit,
         actual_bytes: actual,
         setting: RESPONSE_ENV_VAR,
         hint: if hint.is_empty() {
-            String::new()
+            effective_note
         } else {
-            format!("; {hint}")
+            format!("; {hint}{effective_note}")
         },
     }
 }
@@ -217,6 +234,30 @@ pub fn check_reply(method: &str, resp: &crate::ipc::IpcResponse) -> Result<(), E
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn too_large_reports_the_configured_limit_inside_a_divisor_scope() {
+        let configured = crate::response_limits::configured_response_max_bytes();
+        let plain = too_large("m", response_max_bytes(), 9, "");
+        assert!(matches!(
+            plain,
+            Error::ResponseTooLarge { limit_bytes, .. } if limit_bytes == configured
+        ));
+        let inside = crate::response_limits::with_ceiling_divisor(4, async {
+            too_large("m", response_max_bytes(), 9, "")
+        })
+        .await;
+        match &inside {
+            Error::ResponseTooLarge { limit_bytes, .. } => assert_eq!(*limit_bytes, configured),
+            other => panic!("{other:?}"),
+        }
+        let msg = inside.to_string();
+        assert!(msg.contains(&format!("{}-byte limit", configured)), "{msg}");
+        assert!(
+            msg.contains(&format!("effective limit is {}", configured / 4)),
+            "{msg}"
+        );
+    }
 
     #[test]
     fn serialized_len_counts_and_aborts() {

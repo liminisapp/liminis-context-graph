@@ -1131,7 +1131,14 @@ fn finish_ranked(
     let n = items.len();
     let cursor_after = |k: usize| -> Option<Value> {
         let from = if k < n { idx[k - 1] + 1 } else { window_len };
-        let rest = &entries[from.min(entries.len())..];
+        // A legacy call over-fetches (`origins` / belief filters) and keeps only `num_results`
+        // hits; a continuation covers just those, never the over-fetched tail.
+        let to = if legacy {
+            idx.last().map_or(0, |i| i + 1).min(entries.len())
+        } else {
+            entries.len()
+        };
+        let rest = &entries[from.min(to)..to];
         // A legacy (unpaged) call that is not cut has no next page.
         if rest.is_empty() || (legacy && k >= n) {
             None
@@ -1908,4 +1915,64 @@ pub(super) async fn walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value
         fit.truncated,
         next.map(|pos| encode_cursor(WALK_TAG, &shape, pos)),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cut legacy ranked read continues over the hits it was asked for, not the over-fetched
+    /// tail (`origins` / belief filters over-fetch by `BELIEF_OVERFETCH`).
+    #[tokio::test]
+    async fn cut_legacy_ranked_continuation_excludes_the_overfetched_tail() {
+        let entries: Vec<RankEntry> = (0..12)
+            .map(|i| RankEntry {
+                uuid: format!("00000000-0000-0000-0000-{i:012}"),
+                rrf: 0.5,
+                text_match: true,
+                bm25: None,
+                a: None,
+                b: None,
+            })
+            .collect();
+        // Asked for 4 hits; over-fetch rendered the survivors at ranks 0, 2, 5 and 7.
+        let idx = [0usize, 2, 5, 7];
+        let big = "x".repeat(600);
+        let rendered: Vec<(Value, usize)> = idx
+            .iter()
+            .map(|i| (json!({"uuid": entries[*i].uuid, "pad": big}), *i))
+            .collect();
+        let shape = "shape";
+        // 16 MiB / 4096 = the 4 KiB ceiling: four 600-byte items plus the cursor do not fit.
+        let out = crate::response_limits::with_ceiling_divisor(4096, async {
+            finish_ranked(
+                "knowledge_find_entities",
+                "nodes",
+                FIND_ENTITIES_TAG,
+                shape,
+                rendered,
+                &entries,
+                entries.len(),
+                false,
+                true,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(out["truncated"], json!(true), "{out}");
+        let kept = out["count"].as_u64().unwrap() as usize;
+        assert!(kept >= 1 && kept < idx.len(), "{out}");
+        let cursor = out["next_cursor"].as_str().expect("a continuation");
+        let pos = crate::read_page::decode_cursor_strict(cursor, FIND_ENTITIES_TAG, shape).unwrap();
+        let rest = parse_ranked_pos(&pos).unwrap();
+        // Everything after the last kept hit, up to the last hit that was asked for (rank 7).
+        let expect: Vec<&str> = entries[idx[kept - 1] + 1..=7]
+            .iter()
+            .map(|e| e.uuid.as_str())
+            .collect();
+        assert_eq!(
+            rest.iter().map(|e| e.uuid.as_str()).collect::<Vec<_>>(),
+            expect
+        );
+    }
 }

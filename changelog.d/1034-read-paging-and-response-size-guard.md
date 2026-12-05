@@ -46,8 +46,11 @@
   at startup, applied on the socket, the named pipe and `--mcp-stdio`. `knowledge_get_episodes` and
   `knowledge_list_entities` are cut at an item boundary under it too.
 - **`limits` in `knowledge_capabilities` and the `read_paging` feature (#1034).** Reports
-  `response_max_bytes`, `row_ceiling` (always `null`), `max_page_size` and each read's
-  `default_page_size`.
+  `response_max_bytes`, `row_ceiling` (always `null`), `max_page_size` and the
+  `default_page_size` of each of the seven paged reads (`knowledge_get_episodes` and
+  `knowledge_list_entities` keep their own page parameters and are not clamped or listed).
+  Over `--mcp-stdio` a `response_too_large` error still reports the configured `limit_bytes`; its
+  message gives the lower effective limit that leaves room for the wire encoding.
 
 ### Response schemas
 

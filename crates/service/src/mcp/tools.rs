@@ -99,6 +99,21 @@ fn cursor_prop() -> Value {
     })
 }
 
+/// `cursor` of the two ADR-0667 reads that the response-size ceiling can also cut: as
+/// [`cursor_prop`], plus the note that a cut reply always carries `next_cursor` (issue #1034).
+fn cursor_prop_cut() -> Value {
+    json!({
+        "type": "string",
+        "description": "Opaque paging cursor (issue #667). Pass an empty string to start \
+                         paging, then pass back each response's `next_cursor` until it is \
+                         null. Sending `cursor`, `fields` or `name_prefix` makes the response \
+                         carry `next_cursor`; a reply cut by the response-size ceiling \
+                         (`truncated: true`, issue #1034) always carries one. A cursor is only \
+                         valid for the same group, kind and name_prefix filters it was issued \
+                         for; anything else is rejected."
+    })
+}
+
 /// `cursor` of the reads paged by issue #1034 (ADR-1034): a keyset or snapshot cursor, not the
 /// ADR-0667 one, but used the same way.
 fn read_cursor_prop() -> Value {
@@ -591,7 +606,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only episodes whose name starts with this prefix \
                                              (case-sensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(), "entity_uuid": {
+                        "cursor": cursor_prop_cut(), "entity_uuid": {
                             "type": "string",
                             "description": "Only episodes that mention this entity (issue #1033), \
                                              newest first, superseded ones included: the same set \
@@ -893,7 +908,7 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only entities whose name starts with this prefix \
                                              (case-insensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(), "mentions_limit": mentions_limit_prop(),
+                        "cursor": cursor_prop_cut(), "mentions_limit": mentions_limit_prop(),
                         "fields": entity_fields_prop()
                     }
                 })
