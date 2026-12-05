@@ -2141,6 +2141,11 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
     )
 }
 
+/// `knowledge_lint` (issue #755, ADR-0755): a deterministic, LLM-free, read-only health report.
+///
+/// Validation (including the cursor) happens before any DB work. The read lock is held only while
+/// the snapshot loads — a consistent view — and released before the CPU-bound analysis, so writers
+/// never queue behind it; it is re-taken briefly to hydrate the returned page with entity names.
 async fn handle_lint(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
     use crate::lint;
 

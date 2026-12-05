@@ -12,6 +12,13 @@
   it did before, and unpaged `knowledge_list_relationships` and `knowledge_get_entity_neighbors`
   keep their order. Detect the new behaviour with the `read_paging` feature string in
   `knowledge_capabilities`.
+- **`num_results` is now validated on the seven paged reads (#1034, FR-010).** A value that is zero,
+  negative or not an integer is invalid-params (`-32602`, `reason: "invalid_params"`) with or without
+  a `cursor`. Before, `knowledge_find_entities`, `knowledge_find_relationships` and
+  `knowledge_get_entity_neighbors` read it with a lenient parse (`0` returned an empty page, a
+  negative or non-integer value fell back to the default), and `knowledge_list_relationships`
+  answered `num_results <= 0` with `-32000`. `knowledge_walk` previously ignored `num_results` and now
+  validates it too. Callers that pass such a value must stop; valid positive values behave as before.
 - **`knowledge_get_edges_by_group` and `knowledge_get_nodes_by_group` now return in a defined order
   (#1034):** `created_at`, then `uuid`. It was previously unspecified.
 
