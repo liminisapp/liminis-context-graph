@@ -2102,20 +2102,14 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
     .await??;
     drop(_guard);
 
-    let next_cursor = if rows.len() > last_n {
-        rows.truncate(last_n);
-        rows.last().map(|(row, us)| {
-            rp::encode_cursor(
-                rp::EPISODES_TAG,
-                &shape,
-                json!({ "created_at_us": us, "uuid": row.uuid }),
-            )
-        })
-    } else {
-        None
-    };
-
-    let count = rows.len();
+    let has_more = rows.len() > last_n;
+    rows.truncate(last_n);
+    // Resume position after each kept row; the size guard may cut the page short of `last_n`
+    // (issue #1034), in which case the cursor continues from the last row that survived.
+    let positions: Vec<Value> = rows
+        .iter()
+        .map(|(row, us)| json!({ "created_at_us": us, "uuid": row.uuid }))
+        .collect();
     let episodes: Vec<Value> = rows
         .into_iter()
         .map(|(row, _)| {
@@ -2126,18 +2120,27 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
             }
         })
         .collect();
-    if opts.paged {
-        Ok(json!({"episodes": episodes, "count": count, "next_cursor": next_cursor}))
-    } else {
-        Ok(json!({"episodes": episodes, "count": count}))
-    }
+    let total = episodes.len();
+    paged_reads::finish(
+        "knowledge_get_episodes",
+        "episodes",
+        episodes,
+        serde_json::Map::new(),
+        rp::EPISODES_TAG,
+        &shape,
+        opts.paged,
+        |k| {
+            if k < total {
+                positions.get(k.saturating_sub(1)).cloned()
+            } else if has_more {
+                positions.last().cloned()
+            } else {
+                None
+            }
+        },
+    )
 }
 
-/// `knowledge_lint` (issue #755, ADR-0755): a deterministic, LLM-free, read-only health report.
-///
-/// Validation (including the cursor) happens before any DB work. The read lock is held only while
-/// the snapshot loads — a consistent view — and released before the CPU-bound analysis, so writers
-/// never queue behind it; it is re-taken briefly to hydrate the returned page with entity names.
 async fn handle_lint(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
     use crate::lint;
 
@@ -2835,14 +2838,7 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
     .await??;
     drop(_guard);
 
-    let next_cursor = if has_more {
-        nodes
-            .last()
-            .map(|n| rp::encode_cursor(rp::ENTITIES_TAG, &shape, json!({ "uuid": n.uuid })))
-    } else {
-        None
-    };
-    let count = nodes.len();
+    let positions: Vec<Value> = nodes.iter().map(|n| json!({ "uuid": n.uuid })).collect();
     let nodes: Vec<Value> = nodes
         .into_iter()
         .map(|n| {
@@ -2850,11 +2846,25 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
             crate::lean_reads::entity_value(n, page, opts.fields.as_deref())
         })
         .collect();
-    if opts.paged {
-        Ok(json!({ "nodes": nodes, "count": count, "next_cursor": next_cursor }))
-    } else {
-        Ok(json!({ "nodes": nodes, "count": count }))
-    }
+    let total = nodes.len();
+    paged_reads::finish(
+        "knowledge_list_entities",
+        "nodes",
+        nodes,
+        serde_json::Map::new(),
+        rp::ENTITIES_TAG,
+        &shape,
+        opts.paged,
+        |k| {
+            if k < total {
+                positions.get(k.saturating_sub(1)).cloned()
+            } else if has_more {
+                positions.last().cloned()
+            } else {
+                None
+            }
+        },
+    )
 }
 
 async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
