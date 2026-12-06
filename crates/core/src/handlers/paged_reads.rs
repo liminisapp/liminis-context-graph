@@ -1220,22 +1220,34 @@ fn finish_ranked(
     // continuation covers just those, never the over-fetched tail. A paged call's snapshot carries
     // as many of the top-ranked hits as fit in a quarter of the ceiling (the cursor is hex, over
     // 200 bytes per hit), so a small ceiling shortens the ranked set instead of failing the read.
-    let first_from = if 1 < n { idx[0] + 1 } else { window_len };
     let full_to = if legacy {
         idx.last().map_or(0, |i| i + 1).min(entries.len())
     } else {
         entries.len()
     };
-    let to = if legacy {
-        full_to
-    } else {
-        let budget = crate::response_limits::response_max_bytes() / 4;
-        trim_snapshot(first_from, full_to, budget, |t| {
-            encode_cursor(tag, shape, ranked_pos(&entries[first_from.min(t)..t])).len() + 16
-        })
+    let budget = crate::response_limits::response_max_bytes() / 4;
+    // Where the snapshot of a cursor that continues from `from` ends. It is sized for that very
+    // `from` (the entry after the last hit the page keeps), and always carries at least one entry
+    // while a tail exists, so a cut page never ends the walk early.
+    let to_for = |from: usize| -> usize {
+        if legacy || from >= full_to {
+            return full_to;
+        }
+        let t = trim_snapshot(from, full_to, budget, |t| {
+            encode_cursor(tag, shape, ranked_pos(&entries[from..t])).len() + 16
+        });
+        t.max(from + 1)
+    };
+    let from_after = |k: usize| -> usize {
+        if k < n {
+            idx[k - 1] + 1
+        } else {
+            window_len
+        }
     };
     let cursor_after = |k: usize| -> Option<Value> {
-        let from = if k < n { idx[k - 1] + 1 } else { window_len };
+        let from = from_after(k);
+        let to = to_for(from);
         let rest = &entries[from.min(to)..to];
         // A legacy (unpaged) call that is not cut has no next page.
         if rest.is_empty() || (legacy && k >= n) {
@@ -1244,7 +1256,17 @@ fn finish_ranked(
             Some(ranked_pos(rest))
         }
     };
-    let cursor_cost = |pos| cursor_overhead(method, tag, shape, pos);
+    // The cursor of a cut page continues from at or after the first kept hit's successor, so its
+    // size never passes the one probed here (a trimmed snapshot is reserved at the full budget).
+    let cursor_cost = |pos| -> Result<usize, Error> {
+        let len = cursor_overhead(method, tag, shape, pos)?;
+        let probe_from = from_after(1.min(n));
+        Ok(if !legacy && to_for(probe_from) < full_to {
+            len.max(budget)
+        } else {
+            len
+        })
+    };
     let fit = if legacy {
         let whole = crate::read_guard::fit_prefix(method, &items, PAGE_KEYS_OVERHEAD)?;
         if whole.truncated {
@@ -2142,5 +2164,69 @@ mod tests {
         );
         // It is the head of the ranking: the next hits in order.
         assert_eq!(rest[0].uuid, entries[1].uuid);
+    }
+    fn rank_entries(n: usize) -> Vec<RankEntry> {
+        (0..n)
+            .map(|i| RankEntry {
+                uuid: format!("00000000-0000-0000-0000-{i:012}"),
+                rrf: 0.031_25,
+                text_match: true,
+                bm25: Some(1.5),
+                a: Some(0.5),
+                b: Some(0.25),
+            })
+            .collect()
+    }
+
+    /// A multi-hit page at the 4 KiB floor must always continue from the first hit it did not
+    /// render, cut or not: the snapshot trim is sized for that position, never for the first
+    /// hit's, so the cursor can neither be `null` early nor skip hits.
+    #[tokio::test]
+    async fn paged_ranked_small_ceiling_cursor_continues_after_every_rendered_hit() {
+        let entries = rank_entries(500);
+        let shape = "shape";
+        // (rendered hits, bytes of padding per hit): a cut page, then an uncut one.
+        for (window, pad) in [(20usize, 300usize), (8, 10)] {
+            let rendered: Vec<(Value, usize)> = (0..window)
+                .map(|i| (json!({"uuid": entries[i].uuid, "pad": "x".repeat(pad)}), i))
+                .collect();
+            let out = crate::response_limits::with_ceiling_divisor(4096, async {
+                finish_ranked(
+                    "knowledge_find_entities",
+                    "nodes",
+                    FIND_ENTITIES_TAG,
+                    shape,
+                    rendered,
+                    &entries,
+                    window,
+                    true,
+                    false,
+                )
+            })
+            .await
+            .expect("a page of small hits fits");
+            let k = out["count"].as_u64().unwrap() as usize;
+            assert!(k >= 1 && k <= window, "{out}");
+            assert_eq!(
+                out["truncated"] == json!(true),
+                k < window,
+                "truncated iff cut: {out}"
+            );
+            if pad == 300 {
+                assert!(k < window, "the ceiling should cut this page");
+            }
+            let cursor = out["next_cursor"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a tail exists, so the cursor must too: {out}"));
+            assert!(serde_json::to_string(&out).unwrap().len() <= 4096);
+            let pos =
+                crate::read_page::decode_cursor_strict(cursor, FIND_ENTITIES_TAG, shape).unwrap();
+            let rest = parse_ranked_pos(&pos).unwrap();
+            assert!(!rest.is_empty());
+            assert_eq!(
+                rest[0].uuid, entries[k].uuid,
+                "continues at the first unrendered hit"
+            );
+        }
     }
 }

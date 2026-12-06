@@ -2324,7 +2324,8 @@ page. A snapshot is capped at 5000 entries: a paged walk over more edges is refu
 error telling the caller to narrow `hops` or `group_ids`. A continuation cursor may take at most
 half of the reply ceiling: a paged ranked read carries as many of the top hits as fit in a quarter of
 it (so a small `LCG_RESPONSE_MAX_BYTES` shortens the ranked set the walk covers, at 4 KiB to a few
-hits), and a paged walk, a cut unpaged walk or a cut unpaged neighbors read whose cursor would pass
+hits; the snapshot is sized from the first hit a page did not render, so a page with a tail
+always carries a `next_cursor`), and a paged walk, a cut unpaged walk or a cut unpaged neighbors read whose cursor would pass
 half of it fails with `response_too_large`, naming the cursor size. For
 `knowledge_walk` every page carries the envelope (`start_entities`, `fallbacks`,
 `completion_hop_ran`, `dead_end_at`); only `hops` and `facts_text` are per page: `hops` hold only
