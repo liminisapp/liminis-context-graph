@@ -212,8 +212,8 @@ pub fn check_reply(method: &str, resp: &crate::ipc::IpcResponse) -> Result<(), E
     if !is_read_only(method) {
         return Ok(());
     }
-    // A small fixed-size reply can never be near the ceiling; skip serializing when the
-    // payload is trivially small.
+    // The counting writer aborts once the ceiling is passed, so this costs at most one bounded
+    // serialization per read-only reply (the handler's own measuring is a separate pass).
     let ceiling = response_max_bytes();
     match serialized_len(resp, ceiling) {
         Ok(_) => Ok(()),

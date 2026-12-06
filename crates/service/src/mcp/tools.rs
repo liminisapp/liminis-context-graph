@@ -954,9 +954,9 @@ pub fn registry() -> Vec<ToolSpec> {
                         "target_uuid": {"type": "string", "description": "Keep only edges whose target entity has this uuid."},
                         "endpoint_uuid": {"type": "string", "description": "Keep only edges with this entity as source or target. Combines with `source_uuid` / `target_uuid` as a conjunction."},
                         "source_kind": {"type": "string", "description": "Keep only edges whose source entity has this kind (`Entity` also matches not-yet-backfilled entities)."},
-                        "target_kind": {"type": "string", "description": "Keep only edges whose target entity has this kind."},
-                        "valid_at": {"type": "string", "format": "date-time", "description": "Keep only edges valid at this instant (RFC 3339): `valid_at` unset or <= it, and `invalid_at` unset or > it."},
-                        "invalid_at": {"type": "string", "format": "date-time", "description": "Keep only edges that were invalidated at or before this instant (RFC 3339)."}
+                        "target_kind": {"type": "string", "description": "Keep only edges whose target entity has this kind (`Entity` also matches not-yet-backfilled entities)."},
+                        "valid_at": {"type": "string", "description": "Keep only edges valid at this instant (RFC 3339, or `YYYY-MM-DD HH:MM:SS` read as UTC): `valid_at` unset or <= it, and `invalid_at` unset or > it."},
+                        "invalid_at": {"type": "string", "description": "Keep only edges that were invalidated at or before this instant (RFC 3339, or `YYYY-MM-DD HH:MM:SS` read as UTC)."}
                     }))
                 })
             },

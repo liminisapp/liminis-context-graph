@@ -50,8 +50,7 @@
       "type": "array"
     },
     "invalid_at": {
-      "description": "Keep only edges that were invalidated at or before this instant (RFC 3339).",
-      "format": "date-time",
+      "description": "Keep only edges that were invalidated at or before this instant (RFC 3339, or `YYYY-MM-DD HH:MM:SS` read as UTC).",
       "type": "string"
     },
     "num_results": {
@@ -77,7 +76,7 @@
       "type": "string"
     },
     "target_kind": {
-      "description": "Keep only edges whose target entity has this kind.",
+      "description": "Keep only edges whose target entity has this kind (`Entity` also matches not-yet-backfilled entities).",
       "type": "string"
     },
     "target_uuid": {
@@ -85,8 +84,7 @@
       "type": "string"
     },
     "valid_at": {
-      "description": "Keep only edges valid at this instant (RFC 3339): `valid_at` unset or <= it, and `invalid_at` unset or > it.",
-      "format": "date-time",
+      "description": "Keep only edges valid at this instant (RFC 3339, or `YYYY-MM-DD HH:MM:SS` read as UTC): `valid_at` unset or <= it, and `invalid_at` unset or > it.",
       "type": "string"
     }
   },
