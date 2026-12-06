@@ -873,6 +873,64 @@ async fn cut_unpaged_neighbors_continue_when_fields_omit_uuid() {
     );
 }
 
+/// A cut unpaged `knowledge_list_relationships` call continues only through the rows its own
+/// `num_results` selected: following `next_cursor` to `null` yields exactly `num_results` edges in
+/// total, in the legacy order, equal to the uncut result, even though the graph holds many more.
+#[tokio::test]
+async fn cut_unpaged_list_relationships_continuation_is_bounded_by_num_results() {
+    let s = common::svc(true);
+    let db = conn_of(&s);
+    let conn = db.connect().unwrap();
+    conn.insert_entity(&entity("a", None, 0)).unwrap();
+    conn.insert_entity(&entity("b", None, 0)).unwrap();
+    let total = 60;
+    for i in 0..total {
+        let mut e = edge(&format!("r{i:03}"), "a", "b", "LINKS", i as i64);
+        e.fact = format!("fact-{i:03} {}", "x".repeat(300));
+        conn.insert_relates_to_edge(&e).unwrap();
+    }
+    let m = "knowledge_list_relationships";
+    let wanted = 25;
+
+    // The uncut result for the same `num_results`.
+    let uncut = ok(&s, m, json!({"num_results": wanted})).await;
+    let expect = uuids_of(&uncut, "edges");
+    assert_eq!(expect.len(), wanted);
+    assert!(uncut.get("next_cursor").is_none() && uncut.get("truncated").is_none());
+
+    // Follow-ups repeat `num_results`, or omit it: the bound lives in the cursor either way.
+    for follow_num in [Some(wanted), None, Some(3)] {
+        let mut got: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut cuts = 0;
+        loop {
+            let mut p = json!({"num_results": wanted});
+            if let Some(c) = &cursor {
+                p = json!({"cursor": c});
+                if let Some(n) = follow_num {
+                    p["num_results"] = json!(n);
+                }
+            }
+            // 16 MiB / 4096 = the 4 KiB floor, so a page of ~700-byte edges must be cut.
+            let r = lcg_core::response_limits::with_ceiling_divisor(4096, ok(&s, m, p)).await;
+            got.extend(uuids_of(&r, "edges"));
+            if r["truncated"] == json!(true) {
+                cuts += 1;
+            }
+            match r["next_cursor"].as_str() {
+                Some(c) => cursor = Some(c.to_string()),
+                None => break,
+            }
+        }
+        assert!(cuts >= 1, "the ceiling should have cut the read");
+        assert_eq!(
+            got, expect,
+            "continuation (follow-up num_results {follow_num:?}) must yield exactly the \
+             original selection, in order"
+        );
+    }
+}
+
 // ── ranked searches ──────────────────────────────────────────────────────────────────────────
 
 fn widget(conn: &Conn, i: usize) {

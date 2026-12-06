@@ -358,7 +358,8 @@ owns = list(walk_group("my-app", relation_types=["OWNS"], endpoint_uuid=entity_u
   may change.
 - **`truncated: true` is not an error.** The server cut the page to stay under its ceiling; keep
   following `next_cursor`. Ask for a smaller `num_results` or a `fields` projection to get fuller
-  pages.
+  pages. If the cut call had no `cursor` and asked for `num_results: N`, following `next_cursor` to
+  `null` yields the rest of those same N rows (not the whole remaining graph).
 - **`response_too_large` (`-32007`) is an error.** Either the read cannot be paged
   (`knowledge_lint`, `knowledge_get_edges_by_uuids`, …) or one item alone is over the ceiling. Narrow
   the request, or ask the operator to raise `LCG_RESPONSE_MAX_BYTES`.

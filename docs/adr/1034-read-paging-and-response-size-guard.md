@@ -95,7 +95,10 @@ A generic `shape_of(tag, canonical params)` hashes the membership- and order-aff
   the rendered string is second-precision.
 - **Order versus byte-identity.** Unpaged `list_relationships` keeps `uuid DESC` and unpaged
   neighbors keep out-then-in; a guard cut of such a call mints a cursor in the legacy order (a `uuid`
-  keyset, as `list_entities` has). Paged mode uses `created_at, uuid`. Ascending was chosen so that
+  keyset, as `list_entities` has). A cut unpaged `list_relationships` also records, in the
+  position, the `uuid` of the last row its `num_results` selected (`e`, inclusive), and a
+  continuation drops rows past it, so following the cursor to `null` yields exactly the rest of
+  that original selection and not the whole remaining graph. Paged mode uses `created_at, uuid`. Ascending was chosen so that
   rows appended to a growing graph land at the tail of a walk. `get_*_by_group` had no defined order,
   so it moves to `created_at, uuid` unconditionally (called out in the changelog).
 - **Neighbors:** each direction is keyset-limited to one page and merged in Rust; a page carries its

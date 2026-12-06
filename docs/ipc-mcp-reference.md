@@ -2283,7 +2283,10 @@ page. `count` is always the number of items in the page.
 **Unpaged order is unchanged.** Without a `cursor`, `knowledge_list_relationships` keeps its `uuid`
 descending order and `knowledge_get_entity_neighbors` its out-then-in order, so existing callers see
 byte-identical replies. If the size guard cuts such a call, the `next_cursor` it carries continues
-in that same legacy order. The one exception is `knowledge_get_edges_by_group` /
+in that same legacy order and is **bounded by the original `num_results`**: it records the last
+row that call selected, so following `next_cursor` to `null` yields exactly the remaining
+`num_results - k` rows of the original selection (the uncut result), and then `null`, whatever
+`num_results` the follow-up requests carry. The one exception is `knowledge_get_edges_by_group` /
 `knowledge_get_nodes_by_group`, whose unpaged order used to be undefined and is now
 `created_at`, `uuid`.
 

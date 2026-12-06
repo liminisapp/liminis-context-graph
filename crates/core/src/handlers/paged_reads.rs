@@ -186,6 +186,21 @@ fn parse_edge_pos(pos: &Value) -> Result<(EdgeOrder, EdgeAfter), Error> {
     }
 }
 
+/// Adds the inclusive last-allowed `uuid` (`e`) to a legacy-order position. A cut unpaged
+/// `knowledge_list_relationships` mints its continuation with it, so following the cursor ends
+/// at the last row the caller's `num_results` originally selected.
+fn with_end(mut pos: Value, end: &Option<String>) -> Value {
+    if let (Some(e), Value::Object(_)) = (end, &pos) {
+        pos["e"] = json!(e);
+    }
+    pos
+}
+
+/// The `e` bound of a legacy-order position, if the cursor carries one.
+fn parse_edge_end(pos: &Value) -> Option<String> {
+    pos["e"].as_str().map(str::to_string)
+}
+
 /// Edges as JSON, belief-annotated (and filtered) when asked.
 fn edges_to_values(
     conn: &crate::db::Conn<'_>,
@@ -239,13 +254,19 @@ pub(super) async fn list_relationships(
     );
     // A cursor carries its own order, so a cursor minted by a cut unpaged call keeps walking the
     // legacy order; otherwise paged calls use the paged order.
-    let (order, after) = match &cursor {
+    let (order, after, end_in) = match &cursor {
         Some(c) => {
-            let (o, a) = parse_edge_pos(&decode_cursor_strict(c, RELATIONSHIPS_TAG, &shape)?)?;
-            (o, Some(a))
+            let pos = decode_cursor_strict(c, RELATIONSHIPS_TAG, &shape)?;
+            let (o, a) = parse_edge_pos(&pos)?;
+            let end = if o == EdgeOrder::UuidDesc {
+                parse_edge_end(&pos)
+            } else {
+                None
+            };
+            (o, Some(a), end)
         }
-        None if paged => (EdgeOrder::CreatedAsc, None),
-        None => (EdgeOrder::UuidDesc, None),
+        None if paged => (EdgeOrder::CreatedAsc, None, None),
+        None => (EdgeOrder::UuidDesc, None, None),
     };
     // Legacy unpaged reads over-fetch under a belief filter (ADR-0705) and truncate afterwards.
     let legacy_unpaged = !paged;
@@ -280,6 +301,12 @@ pub(super) async fn list_relationships(
             invalid_at: f.invalid_at.as_deref(),
         };
         let mut rows = conn.list_relationships_page(&filter, order, after.as_ref(), fetch)?;
+        // A continuation of a cut unpaged call stops at the last row the original `num_results`
+        // selected: rows past `end_in` (descending `uuid`) are not part of that selection.
+        if let Some(end) = &end_in {
+            let within = rows.iter().take_while(|(e, _)| e.uuid >= *end).count();
+            rows.truncate(within);
+        }
         let more = !legacy_unpaged && rows.len() > page_size;
         rows.truncate(if legacy_unpaged { fetch } else { page_size });
         let mut pos_of: HashMap<String, Value> = HashMap::with_capacity(rows.len());
@@ -311,15 +338,26 @@ pub(super) async fn list_relationships(
             facts.truncate(page_size);
         }
         attach_edge_provenance(&conn, &mut facts)?;
+        // The last row of the original selection bounds every continuation of a cut legacy call.
+        let end = if legacy_unpaged {
+            facts
+                .last()
+                .and_then(|f| f["uuid"].as_str())
+                .map(str::to_string)
+        } else {
+            end_in
+        };
         let positions: Vec<Value> = facts
             .iter()
             .map(|f| {
                 f["uuid"]
                     .as_str()
                     .and_then(|u| pos_of.get(u).cloned())
+                    .map(|pos| with_end(pos, &end))
                     .unwrap_or(Value::Null)
             })
             .collect();
+        let next_after_fetch = next_after_fetch.map(|pos| with_end(pos, &end));
         Ok::<_, crate::error::Error>((
             crate::lean_reads::shape_edges(facts, include, fields.as_deref()),
             positions,

@@ -10,8 +10,9 @@
   clients that read very large replies (a hub's neighbors, a whole group) must follow `next_cursor`
   or handle the error. A call with no `cursor` whose reply is under the ceiling returns exactly what
   it did before, and unpaged `knowledge_list_relationships` and `knowledge_get_entity_neighbors`
-  keep their order. Detect the new behaviour with the `read_paging` feature string in
-  `knowledge_capabilities`.
+  keep their order. A cut unpaged `knowledge_list_relationships` call continues only through the
+  rows its own `num_results` selected. Detect the new behaviour with the `read_paging` feature
+  string in `knowledge_capabilities`.
 - **`num_results` is now validated on the paged reads (#1034, FR-010).** A value that is zero,
   negative or not an integer is invalid-params (`-32602`, `reason: "invalid_params"`) with or without
   a `cursor`. Before, `knowledge_find_entities`, `knowledge_find_relationships` and
