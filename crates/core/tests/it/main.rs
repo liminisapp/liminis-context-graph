@@ -39,6 +39,7 @@ mod db_dedup;
 mod dedup_integration;
 mod default_group_warning;
 mod degraded_startup;
+mod detached_batch;
 mod document_counters;
 mod document_mode;
 mod document_resume;
