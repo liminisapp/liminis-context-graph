@@ -118,11 +118,11 @@ If you time out on the client side instead, close the connection and retry on a 
   still safe: an identical resubmission is a no-op (`unchanged_noop`, issue #858) that returns the
   existing episode, and a changed one supersedes it as usual.
 
-## IPC methods (62)
+## IPC methods (63)
 
-The socket dispatch handles **62 methods**: 61 `knowledge_*` methods plus `health_check`.
+The socket dispatch handles **63 methods**: 62 `knowledge_*` methods plus `health_check`.
 `health_check` is the one method not prefixed `knowledge_*`, and it is the reason the IPC
-surface (62) and the MCP tool registry (61, below) differ by exactly one — `health_check` is
+surface (63) and the MCP tool registry (62, below) differ by exactly one — `health_check` is
 not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy` /
 `ready_for_reads` semantics they would otherwise look for are in the
 [Health check contract](#health-check-contract) below
@@ -138,7 +138,7 @@ not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy
 | Direct assertion | `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | Search | `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_search_passages`, `knowledge_query_cypher` |
 | Typed walk (read-only) | `knowledge_get_ontology`, `knowledge_walk` |
-| Graph reads | `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_get_entities_by_source` |
+| Graph reads | `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_entity_context`, `knowledge_get_entities_by_source` |
 | Correction reads | `knowledge_get_correction_changes`, `knowledge_get_affected_work` |
 | Notebook health | `knowledge_lint` |
 | Deletion | `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_delete_by_group`, `knowledge_clear_all` |
@@ -255,7 +255,7 @@ during a rebuild and under any `--writable-groups` policy.
               "chunk_progress", "chunk_supersede", "delete_orphan_prune",
               "document_max_bytes_env", "document_resume_partial", "edge_provenance_descriptions",
               "embedding_profiles",
-              "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
+              "entity_aliases", "entity_context", "entity_provenance", "episode_source_fields", "exact_source_match",
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lean_reads", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "ordered_ingest", "origin", "passage_expansion", "passage_legs", "passage_query_variants",
@@ -303,6 +303,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
 | `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; `knowledge_merge_entities` and `same_as` corrections record the merged-away name (a short-name merge records no alias); the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
+| `entity_context` | #1041 ([ADR-1041](adr/1041-entity-context-read.md)) | `knowledge_entity_context` returns an entity, its newest live mentioning-episode excerpts, its top facts and their neighbours in one LLM-free read, with per-list `counts`, `truncated` and `next` hints ([details](#one-entity-in-one-call-knowledge_entity_context-issue-1041-feature-entity_context)). Additive; no storage change. |
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance, and `knowledge_get_episodes` can filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |
@@ -708,7 +709,7 @@ union of all active scopes.
 
 | Scope | Methods |
 |-------|---------|
-| `read` | `knowledge_status`, `knowledge_capabilities`, `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_search_passages`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_get_ontology`, `knowledge_walk`, `knowledge_get_entities_by_source`, `knowledge_rebuild_status`, `knowledge_validate_corrections`, `knowledge_get_correction_changes`, `knowledge_get_affected_work`, `knowledge_lint`, `knowledge_preview_chunks` |
+| `read` | `knowledge_status`, `knowledge_capabilities`, `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_search_passages`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_entity_context`, `knowledge_get_ontology`, `knowledge_walk`, `knowledge_get_entities_by_source`, `knowledge_rebuild_status`, `knowledge_validate_corrections`, `knowledge_get_correction_changes`, `knowledge_get_affected_work`, `knowledge_lint`, `knowledge_preview_chunks` |
 | `write` | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_add_episode`, `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_mark_chunk_removed`, `knowledge_supersede_document`, `knowledge_move_document`, `knowledge_retire_document`, `knowledge_clear_all`, `knowledge_apply_corrections`, `knowledge_merge_entities`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reprocess_relation_types`, `knowledge_add_cross_group_edge`, `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | `cypher` | `knowledge_query_cypher` |
 | `admin` | `knowledge_dump_wal`, `knowledge_strip_wal_embeddings`, `knowledge_prepare_checkpoint`, `knowledge_wal_mark_create`, `knowledge_wal_mark_list`, `knowledge_wal_mark_delete`, `knowledge_rebuild_from_wal`, `knowledge_recover`, `knowledge_recover_full`, `knowledge_close`, `knowledge_build_indices`, `knowledge_rebind_pointers`, `knowledge_delete_by_group`, `knowledge_backfill_summary_embeddings`, `knowledge_reembed_missing`, `knowledge_reload_ontology`, `knowledge_stamp_origin` |
@@ -1000,6 +1001,65 @@ has the keys the result schema lists as always present.
 `mentions_limit: 500` (entities, up to the maximum). Detect the feature with `lean_reads` in
 `knowledge_capabilities`. Entity mention lists are now newest first on every read that fills them.
 
+### One entity in one call: `knowledge_entity_context` (issue #1041, feature `entity_context`)
+
+A client doing its own synthesis used to chain `knowledge_find_entities`, a scan of recent episodes,
+a substring match of the entity's name against their text, and one `knowledge_get_entity_neighbors`
+per seed. The substring match is wrong whenever a name is ambiguous. `knowledge_entity_context`
+(read scope) returns the exact answer in one call, from the stored `MENTIONS` edges and edge
+provenance; it makes no LLM or embedding call ([ADR-0820](adr/0820-caller-plans-walk-no-lcg-llm.md),
+[ADR-1041](adr/1041-entity-context-read.md)).
+
+| Param | Meaning |
+|---|---|
+| `entity_uuid` or `name` (+ `kind`) | Which entity. `name` resolves exactly as `knowledge_resolve_entity` (case-insensitive; ambiguous across kinds without `kind` is an error). `entity_uuid` wins when both are given; neither is invalid params. An unresolved name, an unknown uuid or an entity outside `group_ids` is `{found: false}` with empty lists, not an error. |
+| `group_ids` | Omitted: every group (a `name` is then resolved in the default group, as `knowledge_resolve_entity` does with no `group_id`). `[]`: nothing, so `found: false`. A given list scopes the excerpts, facts and neighbours too, and a `name` is tried in each group in order. |
+| `max_excerpts` / `max_facts` / `max_neighbors` | Defaults **10** / **20** / **20**, maximums **50** / **100** / **100**; larger values are clamped, `0` is allowed (an empty list that still reports its total); negative or non-integer is invalid params. |
+| `excerpt_chars` | Characters per excerpt `text`: default **400**, maximum **4000**, minimum 1. |
+| `mentions_limit` | The entity and neighbour mention cap ([lean reads](#lean-reads-capped-entity-mentions-opt-in-endpoint-mentions-fields-issue-1033-feature-lean_reads)): default 20, maximum 500. |
+| `as_of`, `believed_only` | Belief is **always on** here, since every fact carries `belief`: `believed_only` defaults to `true` and `as_of` to now. `believed_only: false` keeps unbelieved facts, annotated and ranked last. `as_of` also decides which episodes are live. |
+
+The reply is `{found, entity, excerpts, facts, neighbors, counts, truncated, next, limits, as_of}`:
+
+- **`entity`**: the entity with its capped mentions, `mention_count` and `mentions_truncated`. As on
+  every other entity read, `mention_count` counts *every* mentioning episode, superseded ones
+  included, so it can exceed `counts.excerpts.total`, which counts only the live ones.
+- **`excerpts`**: the newest *live* episodes that `MENTIONS` the entity, newest first (`created_at`,
+  then `uuid`): `{episode_uuid, source_file, source_description, created_at, valid_at, text, anchor}`.
+  Which episodes appear comes only from the stored mention; text is never matched for attribution,
+  so a same-named or substring-named entity cannot add or remove an excerpt. `text` is at most
+  `excerpt_chars` characters. MENTIONS stores no offset, so when `anchor` is `mention` the window is
+  placed on the first case-insensitive occurrence of the entity's name or an alias in the episode
+  (starting `excerpt_chars / 4` characters before it); when none is found `anchor` is `start` and
+  `text` is the episode's leading text. An episode shorter than `excerpt_chars` is returned whole.
+  Live means not superseded at `as_of`, not part of an uncommitted document revision, and ingested
+  by `as_of`.
+- **`facts`**: the entity's edges in either direction, ranked **believed first, then `corroboration`
+  descending, then `created_at` descending, then `uuid` descending**. Each carries `belief`,
+  `support`, `corroboration` and its own `episodes` / `episode_source_descriptions`, and **no**
+  endpoint mentions (`episode_uuids`, `source_descriptions`). Ranking runs over the entity's newest
+  **500** incident edges; beyond that the reply sets `facts_window_exceeded: true` and
+  `counts.facts.total` is a lower bound.
+- **`neighbors`**: the distinct, resolvable entities at the other end of the returned facts, in
+  the order the facts first reach them, each with capped mentions and **`relation_types`** (every
+  relation type that links it to the entity among the returned facts). A self-loop is a fact but not
+  a neighbour. Neighbours come only from the returned facts, so cutting the facts shortens them.
+- **`counts`**: `{total, returned, truncated}` for each list; `truncated` is true exactly when the
+  list holds fewer items than exist. `truncated` at the top is true when any list is cut.
+- **`next`**: for each cut list, the paged read that continues it. `excerpts`:
+  `knowledge_get_episodes` with `entity_uuid` and a `cursor` that resumes after the last excerpt;
+  that read does **not** filter superseded episodes and ignores `as_of`, so read `superseded_at` on
+  what it returns. `facts`: `knowledge_list_relationships` with `endpoint_uuid`, which walks
+  `created_at` ascending, not the ranking, so de-duplicate by `uuid`. `neighbors`:
+  `knowledge_get_entity_neighbors`.
+
+**Reply size.** The reply fits the ceiling (`limits.response_max_bytes`). Lists are cut at item
+boundaries, never failed: excerpts first, then neighbours, then facts, then (last resort) the entity's own
+mention lists and the `limits` echo. Counts always report the true totals.
+
+**Cost.** A bounded number of read queries (about 15, plus one per neighbour that has more mentions than
+`mentions_limit`), independent of the entity's mention count.
+
 ### Hybrid passage search (`knowledge_search_passages`, issue #789)
 
 `knowledge_search_passages` ranks episode passages in one of two modes, chosen per request with
@@ -1173,6 +1233,7 @@ each method already did. The classes:
 | `knowledge_list_entities` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
 | `knowledge_list_relationships` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
 | `knowledge_get_entity_neighbors` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
+| `knowledge_entity_context` | every group (`name`: the default group) | `group_ids` omitted/`null` means all groups; an explicit `[]` matches nothing (`found: false`). `name` is resolved in each of `group_ids` in order, or, with none, in the default group, as `knowledge_resolve_entity` does; see [one entity in one call](#one-entity-in-one-call-knowledge_entity_context-issue-1041-feature-entity_context) |
 | `knowledge_get_ontology` | default group | `group_id` (blank also means default); read, no warning |
 | `knowledge_walk` | default group | `group_ids` omitted means `["liminis"]`; read-style traversal, no warning |
 | `knowledge_get_entities_by_source` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
