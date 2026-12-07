@@ -82,8 +82,9 @@ The critical path of a CI run on `main` was ~25 minutes (run 47268926737): `buil
 
 - The tests and e2e jobs run the binary that ships, and the artifact no longer holds two feature
   variants of the dependency graph.
-- Plain `cargo test` skips the paused-time tests (35). The 25 unit tests in `src/` compile out, with one
-  `ignored` stub per module (4) marking where; `extractor_retry` (10) is not built at all
+- Plain `cargo test` skips 37 tests: 35 use paused time and 2 more sit in the same binary. The 25
+  paused-time unit tests in `src/` compile out, with one `ignored` stub per module (4) marking where;
+  the `extractor_retry` binary (12 tests, 10 of them paused-time) is not built at all
   (`required-features`) and shows nothing. The documented gate is `scripts/cargo-test-all.sh`.
 - Adding a dev-dependency that changes a shared dependency's features fails `build-release`'s guard,
   naming the crate; the fix is to pin the same features in a normal dependency or isolate the
