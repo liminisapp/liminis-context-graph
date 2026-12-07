@@ -88,6 +88,23 @@ pub enum Error {
     #[error("invalid param: {0}")]
     InvalidArgument(String),
 
+    /// A detached ingest job is already running (issue #1039, ADR-1039): at most one runs per
+    /// service. Reported as `-32000` with `reason: "ingest_job_running"` and the running `job_id`.
+    #[error("a detached ingest job is already running: {job_id}")]
+    IngestJobRunning { job_id: String },
+
+    /// A well-formed `job_id` issued by an earlier service process (issue #1039): the job was lost
+    /// to a restart. The host resubmits the same batch. Reported as `-32000` with
+    /// `reason: "job_not_found"` and the current service's start time.
+    #[error(
+        "job_not_found: {job_id} was issued before this service started at {service_started_at}; \
+         resubmit the batch"
+    )]
+    JobNotFound {
+        job_id: String,
+        service_started_at: String,
+    },
+
     /// An error produced once and shared by several requests (issue #914): a joined
     /// `knowledge_process_chunk` receives the failure of the request it joined. Forwards `Display`;
     /// the IPC layer looks through it so structured codes are preserved.

@@ -128,6 +128,9 @@ pub struct AppState {
     pub wal_writers: Arc<Mutex<HashMap<String, WalWriter>>>,
     pub active_writes: Arc<AtomicUsize>,
     pub rebuild_jobs: Arc<Mutex<HashMap<String, RebuildJob>>>,
+    /// Detached `knowledge_process_batch` jobs (issue #1039, ADR-1039): in memory only, at most one
+    /// running, finished records bounded by time and count.
+    pub ingest_jobs: Arc<crate::ingest_job::IngestJobs>,
     /// Tracks whether HNSW vector indices have been built in this session.
     /// Set to `true` after the first successful `build_indices_and_constraints` call
     /// (whether explicit via `knowledge_build_indices` or auto-triggered on first search).
@@ -381,6 +384,7 @@ impl AppState {
             wal_writers: Arc::new(Mutex::new(HashMap::new())),
             active_writes: Arc::new(AtomicUsize::new(0)),
             rebuild_jobs: Arc::new(Mutex::new(HashMap::new())),
+            ingest_jobs: Default::default(),
             workspace_root,
             indices_built: Arc::new(AtomicBool::new(false)),
             cancel_token: CancellationToken::new(),
@@ -1130,6 +1134,7 @@ mod tests {
             wal_writers: Arc::new(Mutex::new(HashMap::new())),
             active_writes: Arc::new(AtomicUsize::new(0)),
             rebuild_jobs: Arc::new(Mutex::new(HashMap::new())),
+            ingest_jobs: Default::default(),
             workspace_root: Some(workspace_root.to_path_buf()),
             indices_built: Arc::new(AtomicBool::new(false)),
             cancel_token: CancellationToken::new(),

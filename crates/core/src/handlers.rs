@@ -183,6 +183,24 @@ pub(crate) fn ipc_error_for(
         Error::InvalidStrict { .. } => {
             mk(-32602, e.to_string(), json!({"reason": "invalid_strict"}))
         }
+        // Detached ingest jobs (issue #1039, ADR-1039).
+        Error::IngestJobRunning { job_id } => mk(
+            -32000,
+            e.to_string(),
+            json!({"reason": "ingest_job_running", "job_id": job_id}),
+        ),
+        Error::JobNotFound {
+            job_id,
+            service_started_at,
+        } => mk(
+            -32000,
+            e.to_string(),
+            json!({
+                "reason": "job_not_found",
+                "job_id": job_id,
+                "service_started_at": service_started_at,
+            }),
+        ),
         // A bad paging cursor or paged-read param (issue #1034).
         Error::InvalidCursor(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_cursor"})),
         Error::InvalidArgument(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_params"})),

@@ -8,6 +8,7 @@ use futures::future::BoxFuture;
 
 use super::chunk_ingest::ChunkIngest;
 use super::*;
+use crate::ingest_job::BatchCounts;
 use crate::ordered::{
     self, Extracted, ItemOutcome, JobKeys, JobPlan, OrderedJob, MAX_EXTRACTION_CONCURRENCY,
 };
@@ -391,39 +392,6 @@ fn entry_json(
             )},
         }),
         ItemOutcome::NotRun => json!({"index": i, "kind": kind, "status": "not_run"}),
-    }
-}
-
-/// Tallies of entries by status.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct BatchCounts {
-    pub total: usize,
-    pub ok: usize,
-    pub error: usize,
-    pub blocked: usize,
-    pub not_run: usize,
-}
-
-impl BatchCounts {
-    pub(crate) fn add(&mut self, entry: &Value) {
-        match entry["status"].as_str() {
-            Some("ok") => self.ok += 1,
-            Some("error") => self.error += 1,
-            Some("blocked") => self.blocked += 1,
-            Some("not_run") => self.not_run += 1,
-            _ => {}
-        }
-    }
-
-    pub(crate) fn success(&self) -> bool {
-        self.error == 0 && self.blocked == 0 && self.not_run == 0
-    }
-
-    pub(crate) fn to_json(self) -> Value {
-        json!({
-            "total": self.total, "ok": self.ok, "error": self.error,
-            "blocked": self.blocked, "not_run": self.not_run,
-        })
     }
 }
 
