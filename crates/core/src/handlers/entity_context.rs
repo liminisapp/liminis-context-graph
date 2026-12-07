@@ -312,6 +312,8 @@ pub(super) struct Outcome {
     pub groups: Option<Vec<String>>,
     pub limits: Limits,
     pub as_of_us: i64,
+    /// The caller's effective `believed_only`, carried into the `facts` / `neighbors` hints.
+    pub believed_only: bool,
     pub entity: Value,
     pub excerpts: Vec<Excerpt>,
     pub excerpts_total: usize,
@@ -331,6 +333,7 @@ impl Outcome {
             groups: p.groups.clone(),
             limits: p.limits.clone(),
             as_of_us: p.belief.as_of_us,
+            believed_only: p.belief.filter,
             entity: Value::Null,
             excerpts: vec![],
             excerpts_total: 0,
@@ -539,6 +542,7 @@ pub(super) fn build(conn: &crate::db::Conn<'_>, p: &Params) -> Result<Outcome, E
         groups: p.groups.clone(),
         limits: lim.clone(),
         as_of_us,
+        believed_only: p.belief.filter,
         entity,
         excerpts,
         excerpts_total,
@@ -589,6 +593,20 @@ fn excerpts_next(o: &Outcome, returned: usize) -> Value {
         params["cursor"] = json!(rp::encode_cursor(rp::EPISODES_TAG, &shape, pos));
     }
     json!({ "method": "knowledge_get_episodes", "params": params })
+}
+
+/// `params` plus the caller's `group_ids`, and the belief settings this read ran under
+/// (`as_of`, `believed_only`) so the continuation reads the same fact set.
+fn belief_params(o: &Outcome, mut params: Value) -> Value {
+    params["as_of"] = json!(as_of_string(o.as_of_us));
+    params["believed_only"] = json!(o.believed_only);
+    group_params(o, params)
+}
+
+fn as_of_string(us: i64) -> String {
+    chrono::DateTime::from_timestamp_micros(us)
+        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+        .unwrap_or_default()
 }
 
 fn group_params(o: &Outcome, mut params: Value) -> Value {
@@ -646,7 +664,7 @@ fn render(o: &Outcome, k_ex: usize, k_fa: usize, k_ne: usize, keep_mentions: boo
             "facts".to_string(),
             json!({
                 "method": "knowledge_list_relationships",
-                "params": group_params(o, json!({ "endpoint_uuid": o.focus_uuid })),
+                "params": belief_params(o, json!({ "endpoint_uuid": o.focus_uuid })),
             }),
         );
     }
@@ -655,13 +673,11 @@ fn render(o: &Outcome, k_ex: usize, k_fa: usize, k_ne: usize, keep_mentions: boo
             "neighbors".to_string(),
             json!({
                 "method": "knowledge_get_entity_neighbors",
-                "params": group_params(o, json!({ "entity_uuid": o.focus_uuid })),
+                "params": belief_params(o, json!({ "entity_uuid": o.focus_uuid })),
             }),
         );
     }
-    let as_of = chrono::DateTime::from_timestamp_micros(o.as_of_us)
-        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
-        .unwrap_or_default();
+    let as_of = as_of_string(o.as_of_us);
     let mut out = json!({
         "found": o.found,
         "entity": entity,
@@ -951,6 +967,7 @@ mod tests {
                 mentions_limit: 20,
             },
             as_of_us: 1_700_000_000_000_000,
+            believed_only: true,
             entity: json!({"uuid": "focus", "name": "F", "episode_uuids": ["a"], "mention_count": 1}),
             excerpts_total: n_ex + 3,
             excerpts,

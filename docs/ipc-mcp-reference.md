@@ -1053,7 +1053,9 @@ The reply is `{found, entity, excerpts, facts, neighbors, counts, truncated, nex
   that read does **not** filter superseded episodes and ignores `as_of`, so read `superseded_at` on
   what it returns. `facts`: `knowledge_list_relationships` with `endpoint_uuid`, which walks
   `created_at` ascending, not the ranking, so de-duplicate by `uuid`. `neighbors`:
-  `knowledge_get_entity_neighbors`.
+  `knowledge_get_entity_neighbors`. The `facts` and `neighbors` hints carry the call's effective
+  `as_of` and `believed_only` (and `group_ids`), so following one reads the same belief view; the
+  `excerpts` hint cannot (see above).
 
 **Reply size.** The reply fits the ceiling (`LCG_RESPONSE_MAX_BYTES`, reported as `limits.response_max_bytes` by `knowledge_capabilities`; this reply's own `limits` echoes only the effective `max_*`, `excerpt_chars` and `mentions_limit`). Lists are cut at item
 boundaries, never failed: excerpts first, then neighbours, then facts, then (last resort) the entity's own

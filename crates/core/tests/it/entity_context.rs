@@ -304,6 +304,9 @@ async fn defaults_return_exactly_the_newest_live_excerpts_and_ranked_facts() {
         r["next"]["facts"]["params"]["endpoint_uuid"],
         json!("focus")
     );
+    // The facts hint carries the belief view this read ran under (as_of is echoed at the top).
+    assert_eq!(r["next"]["facts"]["params"]["believed_only"], json!(true));
+    assert_eq!(r["next"]["facts"]["params"]["as_of"], r["as_of"]);
     assert!(r["next"].get("neighbors").is_none());
 
     // The entity block carries capped mentions; ep-sup still counts (#1033 semantics).
