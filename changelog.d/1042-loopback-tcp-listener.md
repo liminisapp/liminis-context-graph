@@ -43,5 +43,8 @@
   request to the port (including through DNS rebinding) is refused before anything runs, because
   the first line must be a JSON `auth` request carrying the token. The token is compared in
   constant time and never logged, returned or written to the endpoint file. To rotate it, stop
-  the service, delete or replace the token file, and restart. See the threat model in
-  `docs/operations.md`.
+  the service, delete or replace the token file, and restart. Two known limits: a client sends
+  the token to whatever process owns the port, so while the service is down another local
+  process can bind it and capture the token; and any local process can occupy the 64
+  pre-authentication slots and lock TCP clients out (the socket is unaffected). See the threat
+  model in `docs/operations.md`.

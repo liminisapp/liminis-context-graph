@@ -360,9 +360,31 @@ hand-made `socat` bridge such apps needed. Turning it on changes who can reach t
   connection must be a JSON `auth` request carrying the token, which a page cannot read, so a
   browser's `POST / HTTP/1.1` or `GET /` is refused (`-32008`) and the connection closed before
   anything runs.
-- **Unauthenticated connections are bounded.** Before authenticating, a connection may send one
-  line of at most 4096 bytes, within 10 seconds, and at most 64 connections may be waiting at once
-  (more are closed at accept). A wrong token closes the connection. Retries are not rate-limited; a generated token carries 256 random bits, so guessing it is not a practical attack (a hand-written token should be as long and random).
+- **A client sends the token to whatever owns the port.** The `auth` line carries the token
+  itself, and the client has no way to tell that the process answering on the port is the
+  service. While the service is not running (stopped, crashed, or not yet started), any local
+  process, under any user and with no privilege, can bind the same loopback port, wait for a
+  client to connect, and keep the token it sends. Once the service is back, that process can use
+  the token with the full method surface until the token is rotated. A fixed port makes this
+  easier, because the port is known in advance; so does a stale endpoint file left by a crash
+  (it is readable by other users). To narrow it:
+  - run the service under a supervisor that restarts it at once (a LaunchAgent or systemd unit),
+    so the port is rarely free;
+  - have clients connect only while the service is known to be up (for example after its endpoint
+    file appears), rather than retrying a fixed port in a loop;
+  - on a machine with other users or untrusted local software, rotate the token after any period
+    in which a client may have connected while the service was down.
+- **Unauthenticated connections are bounded, which lets a local process block the listener.**
+  Before authenticating, a connection may send one line of at most 4096 bytes, within 10 seconds,
+  and at most 64 connections may be waiting at once (more are closed at accept and logged as
+  `auth_backlog`). The cap is one pool for the whole listener, so any local process, under any
+  user and without the token, can hold all 64 slots by opening idle connections and reopening
+  them every 10 seconds. While it does, every other TCP client, including the intended app and
+  its MCP helper, is refused at accept. It cannot read or change anything, and the listener
+  recovers when it stops; the Unix socket is unaffected. A run of `auth_backlog` lines in the log
+  is the sign. A wrong token closes the connection. Retries are not rate-limited; a generated
+  token carries 256 random bits, so guessing it is not a practical attack (a hand-written token
+  should be as long and random).
 - **Refusals are logged, never the token.** Each refused connection is logged as
   `tcp connection from <peer> refused: <reason>` (`auth_required`, `auth_failed`, `auth_timeout`,
   `closed_before_auth`, `auth_backlog`). Neither the expected nor a presented token is ever logged,

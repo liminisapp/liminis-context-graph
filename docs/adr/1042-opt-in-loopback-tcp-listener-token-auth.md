@@ -211,7 +211,22 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
 - **Browsers:** a page can send `POST / HTTP/1.1` to `127.0.0.1:<port>` (directly or by DNS
   rebinding) but cannot read the token file, and the first line must be a JSON `auth` request
   carrying it, so the request is refused before anything runs.
+- **Port squatting (accepted, documented):** the `auth` line carries the token itself (FR-011),
+  and a client cannot authenticate the server. While the daemon is down, any local process can
+  bind the same loopback port (no privilege needed), receive the token from a connecting client,
+  and use it once the daemon is back, until the token is rotated. A fixed port, as recommended for
+  sandboxed apps, makes the port predictable. Mitigations are operational (supervised restarts, no
+  tight reconnect loops while the daemon is down, rotation after an exposed outage) and are in the
+  operations and integrator guides. A challenge-response handshake (the server sends a nonce, the
+  client answers with an HMAC of it under the token, so the token never crosses the wire) would
+  close this, but it changes the wire protocol FR-011 specifies and every client example; it is
+  recorded as a follow-up, not done here.
 - **Exhaustion:** unauthenticated connections are bounded in time, line size and number (above).
+  The 64-slot cap is one pool, so any local process can hold every slot with idle connections and
+  lock all other TCP clients out (`auth_backlog`) for as long as it keeps reopening them. This is
+  availability only — nothing is read or changed, the Unix socket is unaffected, and service
+  resumes when it stops — and is documented rather than designed out: on loopback every client
+  shares one source address, so a per-peer cap would not separate an attacker from the app.
   Wrong-token retries are not rate-limited; a 256-bit generated token makes guessing impractical.
 - **Leakage:** the token is never logged, put in an error or response, emitted in telemetry, or
   written to the endpoint file; only its digest is held in memory. Tests grep stderr, every
@@ -226,4 +241,5 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
 - The real-sandbox path (entitlement, App Group or bookmark access, the macOS 15 prompt) is
   documented but verified only by tests outside a sandbox.
 - Deferred: `--connect <endpoint-file>`, a configurable endpoint-file path, Windows TCP,
-  `--extra-socket`.
+  `--extra-socket`, and a challenge-response handshake so the token never crosses the wire (see
+  "Port squatting" above).

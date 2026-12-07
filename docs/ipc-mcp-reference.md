@@ -77,9 +77,11 @@ off nothing is bound and no file is created.
   ```
 
   `token_file` is absolute. The file is removed on a graceful shutdown (and kept if a newer
-  instance has rewritten it); a crash can leave it stale, so treat it as a hint and retry: a stale
-  port gives connection-refused, or an authentication failure if another process now owns it. It
-  is unrelated to Windows' `.lcg/service.endpoint`, which holds a pipe name.
+  instance has rewritten it); a crash can leave it stale, so treat it as a hint: a stale port gives
+  connection-refused, or, if another process now owns it, an answer from that process — which by
+  then has received the token from the `auth` line (see
+  [the threat model](operations.md#loopback-tcp-listener-threat-model)). It is unrelated to
+  Windows' `.lcg/service.endpoint`, which holds a pipe name.
 
 **Authenticating.** The **first line** on every TCP connection must be an `auth` request carrying
 the token from the token file:

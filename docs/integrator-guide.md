@@ -140,7 +140,13 @@ liminis-context-graph --listen-tcp 127.0.0.1:44100 \
 
 - A **fixed port** means the app needs no discovery. (With port `0` the bound port is written to
   `.lcg/service.tcp.json` beside the socket, which a sandboxed app usually cannot read; that form
-  suits non-sandboxed clients.)
+  suits non-sandboxed clients.) The trade-off: the `auth` line carries the token, and a client
+  cannot tell whether the process on the port is the service. While the daemon is down, another
+  local process can bind the known port and capture the token from a client that connects. Run
+  the daemon under a supervisor that restarts it at once, avoid retrying the port in a tight loop
+  while it is down, and rotate the token if a client may have connected during an outage on a
+  machine with other users or untrusted software. See
+  [the threat model](operations.md#loopback-tcp-listener-threat-model).
 - The **token file** must be somewhere the app may read. Two ways:
   - Put it inside a location the app already has access to, such as an **App Group container**
     the app belongs to, with `--tcp-token-file` (or `LCG_TCP_TOKEN_FILE`). The daemon creates it
