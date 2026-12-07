@@ -9,9 +9,8 @@
 # the target, so the pattern gets registered in patterns.sh instead.
 #
 # Only literal paths can be resolved. A non-literal argument (`concat!`,
-# `env!`, a macro) is reported as a failure too, with the same remedy: use a
-# literal path, or register the file in patterns.sh and annotate the call site
-# with `// classify: <repo-relative path>`.
+# `env!`, a macro) is reported as a failure too: use a literal path so the
+# target can be checked against CODE_PATTERN.
 #
 # Run: .github/actions/classify-changes/check-include-sites.sh [repo-root]
 
