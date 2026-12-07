@@ -94,7 +94,9 @@ if ! jq -r '
   exit 2
 fi
 
-offenders=$(awk -F'\t' '
+# One pass classifies every non-fresh, non-test artifact that is in the release set:
+# `BAD` rows are offenders, `ALLOWED` rows were recompiled but are covered by an --allow file.
+classified=$(awk -F'\t' '
   BEGIN { rel["_"]; relany["_"]; allow["_"]; allowany["_"] }
   function add(set, any) { if ($2 == "") any[$1] = 1; else set[$1 SUBSEP $2] = 1 }
   FILENAME == ARGV[1] { add(rel, relany); next }
@@ -102,9 +104,12 @@ offenders=$(awk -F'\t' '
   {
     inrel = ($1 in relany) || (($1 SUBSEP $4) in rel)
     inallow = ($1 in allowany) || (($1 SUBSEP $4) in allow)
-    if (inrel && !inallow) print
+    if (inrel && !inallow) print "BAD\t" $0
+    else if (inrel) print "ALLOWED\t" $0
   }
 ' "$tmp/release" "$tmp/allow" "$tmp/rebuilt" | sort -u)
+offenders=$(printf '%s\n' "$classified" | sed -n 's/^BAD\t//p')
+allowed=$(printf '%s\n' "$classified" | sed -n 's/^ALLOWED\t//p')
 
 if [ -n "$offenders" ]; then
   echo "ERROR: the test build recompiled crate(s) the release build already built (#1021)."
@@ -115,5 +120,10 @@ if [ -n "$offenders" ]; then
   echo "          feature or dependency change: cargo tree -e features -i <package>   (compare with and without dev-dependencies)."
   echo "          If it is a changed file (mtime), the build tree's mtimes need normalising before the test compile."
   exit 1
+fi
+if [ -n "$allowed" ]; then
+  # Visible on purpose: an --allow list hides growth in what a second invocation recompiles.
+  echo "NOTE: recompiled, but allowed by --allow ($(printf '%s\n' "$allowed" | cut -f1 | sort -u | wc -l | tr -d ' ') package(s)):"
+  printf '%s\n' "$allowed" | cut -f1,4 | sort -u | awk -F'\t' '{ printf "  %s %s\n", $1, $2 }'
 fi
 echo "OK: the test build recompiled no crate the release build already built ($json)"

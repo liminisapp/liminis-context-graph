@@ -80,6 +80,18 @@ expect pass 'allow-listed package compiled' "$(art 'registry+https://github.com/
 expect fail 'same package without --allow fails' \
   "$(art "$TOKIO_NEW" lib tokio false false)" --allow "$tmp/allow"
 
+# The allowed recompiles (release-set crates covered by --allow) are reported, not hidden.
+printf 'tokio v1.40.0\n' >"$tmp/allow-tokio"
+printf '%s\n' "$(art "$TOKIO_NEW" lib tokio false false)" >"$tmp/json"
+"$guard" "$tmp/json" "$tmp/release" --allow "$tmp/allow-tokio" >"$tmp/out" 2>&1
+if grep -q '^  tokio 1.40.0$' "$tmp/out"; then
+  echo '  ok    allowed recompiles are listed in the output'
+else
+  echo '  FAIL  allowed recompiles are not listed'
+  sed 's/^/        /' "$tmp/out"
+  failures=$((failures + 1))
+fi
+
 echo "the guard must not pass silently:"
 chk_fail() {
   if "$@" >/dev/null 2>&1; then
