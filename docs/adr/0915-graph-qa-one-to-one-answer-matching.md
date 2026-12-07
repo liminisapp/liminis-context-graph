@@ -30,11 +30,11 @@ equality) and must not be disturbed.
    leaves "Cedar Core" unmatched (1 credit instead of 2). The size of a maximum matching does not
    depend on the order of predictions or gold, so scores are deterministic (FR-003). Gold sets are
    a handful of answers, so cost is irrelevant. Greedy is rejected.
-3. **Repeated predictions re-claim only exact equals.** A prediction whose normalised form already
-   appeared earlier in the list can be credited only against a gold answer it equals outright
+3. **Repeated predictions re-claim only exact equals.** A prediction whose tokens (normalised, leading
+   article dropped) already appeared earlier in the list can be credited only against a gold answer it equals outright
    (token-for-token, article aside), not one it merely appears inside. Without this,
    `["Core"; 5]` would take all five names, since each copy individually satisfies the per-pair
-   rule. Copies are identical after normalisation, so which copy is "first" never changes the score.
+   rule. Copies are identical as tokens ("Core", "the Core", "Core."), so which copy is "first" never changes the score.
    Surplus copies count against precision.
 4. **The per-pair rule is whole-token.** Both sides go through the unchanged `norm`, are split on
    spaces, and one leading article (a, an, the) is dropped from each side when other tokens remain.
