@@ -9,11 +9,21 @@
 //! resolving to the same cassette content, would invalidate the whole measurement — those
 //! are violations. A cassette covering fewer chunks than the requested scope only shrinks
 //! the sample and is already accounted for in the report's `error_rate`-adjacent accounting,
-//! so it is reported as a coverage shortfall note, never a violation.
+//! so by default it is reported as a coverage shortfall note, never a violation.
+//!
+//! #1031: coverage is measured by cassette *key* — the requested chunks whose `extract` key is
+//! present — not by record count, so a same-size cassette recorded under a different ontology
+//! or chunking counts as uncovered. A shortfall becomes a violation only when the caller opts in
+//! with `--min-coverage <PERCENT>` and a cassette backend covers less than that share.
+//! See ADR-1031.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use lcg_core::cassette::load_records;
+use lcg_core::cassette::{extract_request_key, load_records};
+use lcg_core::ontology::Ontology;
+
+use crate::corpus::CorpusChunk;
+use crate::runner::extract_options_for;
 
 use crate::backend::{parse_backend_spec, BackendKind};
 use crate::cli::Args;
@@ -37,10 +47,12 @@ pub struct BackendPlan {
     pub decision: Decision,
     /// `Some` only for a `cassette:` backend that loaded successfully.
     pub cassette_record_count: Option<usize>,
-    /// `Some(n)` when a cassette backend's record count is `n` short of the requested
-    /// scope (FR-005). `None` when the count meets or exceeds the scope: neither an exact
-    /// match nor a superset is a shortfall.
+    /// `Some(n)` when `n` requested chunks have no matching `extract` key in the cassette
+    /// (FR-005, key-based since #1031). `None` when every requested chunk is covered: a
+    /// superset is not a shortfall.
     pub coverage_shortfall: Option<usize>,
+    /// Requested chunks whose key the cassette holds; `Some` only for a loaded cassette.
+    pub covered: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,11 +80,13 @@ pub fn hash_file(path: &str) -> Result<String, std::io::Error> {
     Ok(lcg_core::sha256_hex::sha256_hex(&bytes))
 }
 
-/// Resolves `cli`'s backends against `chunks_len` (the already-selected corpus subset —
-/// the requested scope). Never fails: guard violations are entries in `guard_violations`,
-/// not an early return, so `--dry-run` and the real run can share this one function and
-/// differ only in what they do with the result.
-pub fn resolve(cli: &Args, chunks_len: usize) -> ResolvedPlan {
+/// Resolves `cli`'s backends against `chunks` (the already-selected corpus subset — the
+/// requested scope) and the ontology the run will use (cassette keys depend on it). Never
+/// fails: guard violations are entries in `guard_violations`, not an early return, so
+/// `--dry-run` and the real run can share this one function and differ only in what they do
+/// with the result.
+pub fn resolve(cli: &Args, chunks: &[CorpusChunk], ontology: Option<&Ontology>) -> ResolvedPlan {
+    let chunks_len = chunks.len();
     let scope_label = if cli.all {
         format!("full corpus ({chunks_len} chunks)")
     } else {
@@ -97,6 +111,7 @@ pub fn resolve(cli: &Args, chunks_len: usize) -> ResolvedPlan {
                     decision: Decision::Invalid,
                     cassette_record_count: None,
                     coverage_shortfall: None,
+                    covered: None,
                 });
                 continue;
             }
@@ -111,6 +126,7 @@ pub fn resolve(cli: &Args, chunks_len: usize) -> ResolvedPlan {
                     decision: Decision::Live,
                     cassette_record_count: None,
                     coverage_shortfall: None,
+                    covered: None,
                 });
                 continue;
             }
@@ -166,13 +182,37 @@ pub fn resolve(cli: &Args, chunks_len: usize) -> ResolvedPlan {
                 }
 
                 let count = records.len();
-                let shortfall = chunks_len.saturating_sub(count);
+                let held: HashSet<&str> = records
+                    .iter()
+                    .filter(|r| r.call_type == "extract")
+                    .map(|r| r.key.as_str())
+                    .collect();
+                let covered = chunks
+                    .iter()
+                    .filter(|c| {
+                        held.contains(
+                            extract_request_key(&extract_options_for(c, ontology)).as_str(),
+                        )
+                    })
+                    .count();
+                let shortfall = chunks_len - covered;
+                if let Some(min) = cli.min_coverage {
+                    if covered * 100 < usize::from(min) * chunks_len {
+                        guard_violations.push(format!(
+                            "backend '{}': cassette '{path}' covers {covered} of {chunks_len} \
+                             requested chunks ({}%), below --min-coverage {min}%",
+                            b.name,
+                            covered * 100 / chunks_len.max(1)
+                        ));
+                    }
+                }
                 backends.push(BackendPlan {
                     name: b.name.clone(),
                     spec: b.spec.clone(),
                     decision: Decision::Replay,
                     cassette_record_count: Some(count),
                     coverage_shortfall: (shortfall > 0).then_some(shortfall),
+                    covered: Some(covered),
                 });
             }
             Err(e) => {
@@ -183,6 +223,7 @@ pub fn resolve(cli: &Args, chunks_len: usize) -> ResolvedPlan {
                     decision: Decision::Replay,
                     cassette_record_count: None,
                     coverage_shortfall: None,
+                    covered: None,
                 });
             }
         }
@@ -219,8 +260,10 @@ pub fn render(plan: &ResolvedPlan) -> String {
         out.push('\n');
         if let Some(shortfall) = b.coverage_shortfall {
             out.push_str(&format!(
-                "      NOTE: cassette covers {shortfall} fewer chunk(s) than the requested \
-                 scope\n"
+                "      NOTE: cassette has no entry for {shortfall} of the {} requested \
+                 chunk(s) (covers {})\n",
+                plan.requested_scope,
+                b.covered.unwrap_or(0)
             ));
         }
     }
@@ -241,15 +284,33 @@ mod tests {
     use super::*;
     use crate::cli::{parse_args, CliMode};
 
-    fn resolve_args(argv: &[&str], chunks_len: usize) -> ResolvedPlan {
+    fn chunks(n: usize) -> Vec<CorpusChunk> {
+        (0..n)
+            .map(|i| CorpusChunk {
+                title: format!("chunk-{i}"),
+                revision_id: i as u64,
+                prose: format!("Prose body number {i}."),
+            })
+            .collect()
+    }
+
+    fn resolve_with(
+        argv: &[&str],
+        chunks: &[CorpusChunk],
+        ontology: Option<&Ontology>,
+    ) -> ResolvedPlan {
         let owned: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         match parse_args(&owned).unwrap() {
-            CliMode::Run(a) => resolve(&a, chunks_len),
+            CliMode::Run(a) => resolve(&a, chunks, ontology),
             other => panic!("expected Run mode, got {other:?}"),
         }
     }
 
-    fn write_cassette(dir: &tempfile::TempDir, name: &str, keys: &[&str]) -> String {
+    fn resolve_args(argv: &[&str], chunks_len: usize) -> ResolvedPlan {
+        resolve_with(argv, &chunks(chunks_len), None)
+    }
+
+    fn write_keys(dir: &tempfile::TempDir, name: &str, keys: &[String]) -> String {
         let path = dir.path().join(name);
         let mut content = String::new();
         for k in keys {
@@ -261,6 +322,26 @@ mod tests {
         }
         std::fs::write(&path, content).unwrap();
         path.to_string_lossy().to_string()
+    }
+
+    /// Opaque keys: loadable and distinct, but matching no real chunk.
+    fn write_cassette(dir: &tempfile::TempDir, name: &str, keys: &[&str]) -> String {
+        let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        write_keys(dir, name, &keys)
+    }
+
+    /// A cassette holding the real extract key of each of `cs`, as a recording run would.
+    fn write_real_cassette(
+        dir: &tempfile::TempDir,
+        name: &str,
+        cs: &[CorpusChunk],
+        ontology: Option<&Ontology>,
+    ) -> String {
+        let keys: Vec<String> = cs
+            .iter()
+            .map(|c| extract_request_key(&extract_options_for(c, ontology)))
+            .collect();
+        write_keys(dir, name, &keys)
     }
 
     #[test]
@@ -357,27 +438,38 @@ mod tests {
     }
 
     #[test]
-    fn coverage_shortfall_reported_when_records_below_scope() {
+    fn coverage_shortfall_reported_when_keys_missing() {
         let dir = tempfile::TempDir::new().unwrap();
-        let p = write_cassette(&dir, "c.jsonl", &["a", "b"]);
-        let plan = resolve_args(&["--backend", &format!("x=cassette:path={p}")], 5);
+        let cs = chunks(5);
+        let p = write_real_cassette(&dir, "c.jsonl", &cs[..2], None);
+        let plan = resolve_with(&["--backend", &format!("x=cassette:path={p}")], &cs, None);
         assert_eq!(plan.backends[0].coverage_shortfall, Some(3));
+        assert_eq!(plan.backends[0].covered, Some(2));
+        // Default: a shortfall is a note, never a violation.
+        assert!(plan.guard_violations.is_empty());
     }
 
     #[test]
     fn exact_match_is_not_a_shortfall() {
         let dir = tempfile::TempDir::new().unwrap();
-        let p = write_cassette(&dir, "c.jsonl", &["a", "b"]);
-        let plan = resolve_args(&["--backend", &format!("x=cassette:path={p}")], 2);
+        let cs = chunks(2);
+        let p = write_real_cassette(&dir, "c.jsonl", &cs, None);
+        let plan = resolve_with(&["--backend", &format!("x=cassette:path={p}")], &cs, None);
         assert_eq!(plan.backends[0].coverage_shortfall, None);
         assert_eq!(plan.backends[0].cassette_record_count, Some(2));
+        assert_eq!(plan.backends[0].covered, Some(2));
     }
 
     #[test]
     fn superset_is_not_a_shortfall() {
         let dir = tempfile::TempDir::new().unwrap();
-        let p = write_cassette(&dir, "c.jsonl", &["a", "b", "c"]);
-        let plan = resolve_args(&["--backend", &format!("x=cassette:path={p}")], 2);
+        let cs = chunks(3);
+        let p = write_real_cassette(&dir, "c.jsonl", &cs, None);
+        let plan = resolve_with(
+            &["--backend", &format!("x=cassette:path={p}")],
+            &cs[..2],
+            None,
+        );
         assert_eq!(plan.backends[0].coverage_shortfall, None);
     }
 
@@ -406,6 +498,124 @@ mod tests {
             plan.guard_violations
         );
         assert_eq!(plan.backends[0].cassette_record_count, Some(1));
+    }
+
+    #[test]
+    fn same_record_count_but_different_keys_is_a_shortfall() {
+        // FR-003: raw line count must not stand in for coverage.
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = write_cassette(&dir, "c.jsonl", &["a", "b", "c"]);
+        let plan = resolve_args(&["--backend", &format!("x=cassette:path={p}")], 3);
+        assert_eq!(plan.backends[0].cassette_record_count, Some(3));
+        assert_eq!(plan.backends[0].coverage_shortfall, Some(3));
+    }
+
+    #[test]
+    fn cassette_recorded_without_ontology_is_uncovered_under_an_ontology() {
+        use lcg_core::ontology::{EntityTypeDef, OntologyMode};
+        let ontology = Ontology {
+            mode: OntologyMode::Open,
+            entity_types: vec![EntityTypeDef {
+                name: "Person".to_string(),
+                description: Some("A human".to_string()),
+                parent: None,
+                identity: false,
+                extract: true,
+                short_name_resolution: false,
+            }],
+            relation_types: vec![],
+            ancestor_map: HashMap::new(),
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let cs = chunks(4);
+        let p = write_real_cassette(&dir, "c.jsonl", &cs, None);
+        let argv = ["--backend", &format!("x=cassette:path={p}")];
+        assert_eq!(
+            resolve_with(&argv, &cs, None).backends[0].coverage_shortfall,
+            None
+        );
+        assert_eq!(
+            resolve_with(&argv, &cs, Some(&ontology)).backends[0].coverage_shortfall,
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn min_coverage_refuses_a_partial_cassette_and_names_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cs = chunks(100);
+        let p = write_real_cassette(&dir, "partial.jsonl", &cs[..25], None);
+        let plan = resolve_with(
+            &[
+                "--backend",
+                &format!("qwen=cassette:path={p}"),
+                "--min-coverage",
+                "90",
+            ],
+            &cs,
+            None,
+        );
+        assert_eq!(
+            plan.guard_violations.len(),
+            1,
+            "{:?}",
+            plan.guard_violations
+        );
+        let v = &plan.guard_violations[0];
+        assert!(v.contains("qwen") && v.contains("partial.jsonl"), "{v}");
+        assert!(v.contains("25 of 100"), "{v}");
+        assert!(v.contains("--min-coverage 90%"), "{v}");
+        assert!(render(&plan).contains("WOULD ABORT"));
+    }
+
+    #[test]
+    fn min_coverage_accepts_at_threshold_and_full_and_exempts_live() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cs = chunks(100);
+        let p90 = write_real_cassette(&dir, "p90.jsonl", &cs[..90], None);
+        let p89 = write_real_cassette(&dir, "p89.jsonl", &cs[..89], None);
+        let ok = resolve_with(
+            &[
+                "--backend",
+                &format!("a=cassette:path={p90}"),
+                "--backend",
+                "live=anthropic:model=claude-haiku-4-5-20251001",
+                "--min-coverage",
+                "90",
+            ],
+            &cs,
+            None,
+        );
+        assert!(ok.guard_violations.is_empty(), "{:?}", ok.guard_violations);
+        let bad = resolve_with(
+            &[
+                "--backend",
+                &format!("a=cassette:path={p89}"),
+                "--min-coverage",
+                "90",
+            ],
+            &cs,
+            None,
+        );
+        assert_eq!(bad.guard_violations.len(), 1);
+    }
+
+    #[test]
+    fn min_coverage_does_not_mask_a_duplicate_key_refusal() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = write_cassette(&dir, "dup.jsonl", &["a", "a"]);
+        let plan = resolve_with(
+            &[
+                "--backend",
+                &format!("x=cassette:path={p}"),
+                "--min-coverage",
+                "90",
+            ],
+            &chunks(2),
+            None,
+        );
+        assert_eq!(plan.guard_violations.len(), 1);
+        assert!(plan.guard_violations[0].contains("duplicate"));
     }
 
     #[test]

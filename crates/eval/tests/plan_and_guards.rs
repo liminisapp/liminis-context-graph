@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use lcg_core::cassette::load_records;
 use lcg_core::Error;
 use lcg_eval::cli::{parse_args, CliMode};
+use lcg_eval::corpus::CorpusChunk;
 use lcg_eval::plan::resolve;
 use lcg_eval::report::{
     validate_recorded_cassette, CandidateReport, LatencyPercentiles, StructuredOutputReliability,
@@ -29,10 +30,20 @@ fn write_cassette(dir: &TempDir, name: &str, keys: &[&str]) -> String {
     path.to_string_lossy().to_string()
 }
 
+fn fake_chunks(n: usize) -> Vec<CorpusChunk> {
+    (0..n)
+        .map(|i| CorpusChunk {
+            title: format!("chunk-{i}"),
+            revision_id: i as u64,
+            prose: format!("Prose body number {i}."),
+        })
+        .collect()
+}
+
 fn resolved_plan(argv: &[&str], chunks_len: usize) -> lcg_eval::plan::ResolvedPlan {
     let owned: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     match parse_args(&owned).unwrap() {
-        CliMode::Run(a) => resolve(&a, chunks_len),
+        CliMode::Run(a) => resolve(&a, &fake_chunks(chunks_len), None),
         other => panic!("expected Run mode, got {other:?}"),
     }
 }

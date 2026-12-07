@@ -284,6 +284,25 @@ pub struct BackendRunResult {
 /// measurement simple and avoids surprising a locally-hosted single-worker backend with
 /// concurrent load).
 ///
+/// The exact `ExtractOptions` `run_backend` hands the extractor for `chunk` (#1031). `pub` so
+/// `plan::resolve`'s cassette-coverage guard derives the same cassette key a replay will look
+/// up — one construction site, so the guard cannot drift from the run.
+pub fn extract_options_for<'a>(
+    chunk: &'a CorpusChunk,
+    ontology: Option<&'a Ontology>,
+) -> ExtractOptions<'a> {
+    ExtractOptions {
+        episode_body: &chunk.prose,
+        group_id: "eval",
+        source_type: SourceType::Text,
+        custom_instructions: None,
+        reference_time: REFERENCE_TIME,
+        ontology,
+        chunk_key: Some(&chunk.title),
+        document_context: None,
+    }
+}
+
 /// `ontology` is threaded into `ExtractOptions.ontology` on every call (FR-001); pass `None`
 /// for freeform extraction, exactly as before this parameter existed.
 pub async fn run_backend(
@@ -299,16 +318,7 @@ pub async fn run_backend(
         .unwrap_or(false);
     let mut vocabulary_compliance = track_vocab.then(VocabularyComplianceCounts::default);
     for chunk in chunks {
-        let opts = ExtractOptions {
-            episode_body: &chunk.prose,
-            group_id: "eval",
-            source_type: SourceType::Text,
-            custom_instructions: None,
-            reference_time: REFERENCE_TIME,
-            ontology,
-            chunk_key: Some(&chunk.title),
-            document_context: None,
-        };
+        let opts = extract_options_for(chunk, ontology);
         let start = Instant::now();
         // Per-chunk drop-count visibility (#342) comes from the StructuredOutputCounts.salvaged
         // telemetry tally below, not from ChunkResult — unwrap to `.result` here so the rest of
