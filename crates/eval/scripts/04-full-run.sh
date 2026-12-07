@@ -27,8 +27,11 @@
 #
 # A cassette miss is a per-chunk error (Error::CassetteMiss), not a crash, and shows up
 # in the report's error_rate. The two cassettes do not cover identical chunk sets, so a
-# handful of unscored chunks is expected -- lcg-eval itself reports the coverage shortfall
-# (#279 FR-005), and refuses to run at all if the baseline and qwen cassettes turn out to
+# handful of unscored chunks is expected -- so each cassette must cover at least 90% of the
+# requested chunks (--min-coverage 90, #1031), checked BY KEY (a cassette recorded under a
+# different ontology or chunking counts as uncovered), before any paid call. A 25-chunk
+# smoke capture is therefore refused. Set LCG_EVAL_ALLOW_PARTIAL=1 to run anyway; lcg-eval
+# then prints the shortfall as a NOTE instead of refusing. lcg-eval also refuses to run at all if the baseline and qwen cassettes turn out to
 # be identical or either is corrupt/duplicate-keyed (#279 FR-002..FR-004), before spending
 # a cent on the live candidate leg.
 #
@@ -45,6 +48,7 @@ BASELINE_CASSETTE="anthropic-$HAIKU.jsonl"
 QWEN_CASSETTE="qwen3.6-27b.jsonl"
 CANDIDATE_CASSETTE="anthropic-$HAIKU.candidate.jsonl"
 JUDGE_MODE="${LCG_EVAL_JUDGE_MODE:-reference}"
+MIN_COVERAGE=90
 
 cd "$REPO"
 require_release_binary
@@ -56,7 +60,7 @@ require_release_binary
 # must not, or it would destroy the thing it is about to read.
 for f in "$BASELINE_CASSETTE" "$QWEN_CASSETTE"; do
   [ -s "$f" ] || die "missing or empty cassette: $f
-       Run 03-capture-qwen.sh for qwen, or a live recording pass for baseline."
+       Run 03-capture-qwen.sh for qwen, or 03b-record-baseline.sh for baseline."
 done
 
 # The candidate's cassette is an OUTPUT, so the append-never-truncate rule applies.
@@ -66,17 +70,32 @@ echo
 echo "==> starting run $(date +%H:%M:%S) -- one live Haiku leg + judge (mode: $JUDGE_MODE)"
 echo
 
-"$BIN" \
+COVERAGE_FLAGS=(--min-coverage "$MIN_COVERAGE")
+if [ "${LCG_EVAL_ALLOW_PARTIAL:-}" = "1" ]; then
+  COVERAGE_FLAGS=()
+  echo "==> LCG_EVAL_ALLOW_PARTIAL=1: not enforcing cassette coverage; any shortfall is" \
+       "printed below as a NOTE and shows up as cassette-miss errors in the report"
+fi
+
+if ! "$BIN" \
   --backend "baseline=cassette:path=$BASELINE_CASSETTE" \
   --backend "candidate=anthropic:model=$HAIKU" \
   --backend "qwen=cassette:path=$QWEN_CASSETTE" \
   --reference baseline \
   --all \
+  "${COVERAGE_FLAGS[@]+"${COVERAGE_FLAGS[@]}"}" \
   --judge-mode "$JUDGE_MODE" \
   --record-cassette "candidate=$CANDIDATE_CASSETTE" \
   --judge-cache eval_judge_cache_248.jsonl \
   --judge-model claude-sonnet-4-6 \
-  --output eval_report_248.json
+  --output eval_report_248.json; then
+  echo >&2
+  echo "ERROR: lcg-eval refused or failed. If it reported a cassette covering too few" >&2
+  echo "       chunks: re-record baseline with 03b-record-baseline.sh, or qwen with" >&2
+  echo "       03-capture-qwen.sh (no argument = full corpus). To run on a partial cassette" >&2
+  echo "       deliberately: LCG_EVAL_ALLOW_PARTIAL=1 $0" >&2
+  exit 1
+fi
 
 echo
 echo "==> done $(date +%H:%M:%S)"
