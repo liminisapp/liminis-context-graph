@@ -57,6 +57,150 @@ impl std::fmt::Debug for ExpectedToken {
     }
 }
 
+/// The method name of the authentication request every TCP connection must send first.
+pub const AUTH_METHOD: &str = "auth";
+
+/// Largest first line a TCP connection may send before it has authenticated (FR-014). A token is
+/// at most 256 bytes, so a well-formed `auth` request fits many times over.
+pub const PREAUTH_MAX_LINE_BYTES: usize = 4096;
+
+/// How long a TCP connection may take to send its complete first line (FR-014).
+pub const PREAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How many TCP connections may be awaiting authentication at once; further connections are
+/// closed at accept (`auth_backlog`) until one finishes authenticating or is refused.
+#[cfg_attr(windows, allow(dead_code))]
+pub const PREAUTH_MAX_CONNECTIONS: usize = 64;
+
+/// JSON-RPC error code: the first line on a TCP connection was not an `auth` request.
+pub const AUTH_REQUIRED_CODE: i32 = -32008;
+/// JSON-RPC error code: an `auth` request carried a wrong, empty or missing token.
+pub const AUTH_FAILED_CODE: i32 = -32009;
+
+/// Pre-authentication state for one TCP connection (issue #1042). `None` for the Unix socket and
+/// the Windows named pipe, which need no authentication.
+#[cfg_attr(windows, allow(dead_code))]
+pub struct AuthGate {
+    pub expected: std::sync::Arc<ExpectedToken>,
+    /// Held while the connection is unauthenticated; dropped as soon as pre-auth ends.
+    pub permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The peer address, for the refusal log line.
+    pub peer: String,
+    /// [`PREAUTH_TIMEOUT`] in production; tests use a short one.
+    pub timeout: std::time::Duration,
+}
+
+/// Why a TCP connection was refused before authenticating. Logged, never the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
+enum Refusal {
+    AuthRequired,
+    AuthFailed,
+    AuthTimeout,
+    /// The client closed before sending a first line.
+    ClosedBeforeAuth,
+}
+
+impl Refusal {
+    #[cfg_attr(windows, allow(dead_code))]
+    fn reason(self) -> &'static str {
+        match self {
+            Refusal::AuthRequired => "auth_required",
+            Refusal::AuthFailed => "auth_failed",
+            Refusal::AuthTimeout => "auth_timeout",
+            Refusal::ClosedBeforeAuth => "closed_before_auth",
+        }
+    }
+}
+
+/// Writes one response line and flushes it. Errors are ignored: the connection is about to close
+/// or the next read will notice.
+async fn write_value<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) {
+    let json = serde_json::to_string(value).unwrap_or_default();
+    let _ = writer.write_all(format!("{json}\n").as_bytes()).await;
+    let _ = writer.flush().await;
+}
+
+/// The success response to an `auth` request (also the no-op answer after authentication and on
+/// the socket or pipe).
+fn auth_ok(id: Value) -> Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {"authenticated": true}})
+}
+
+/// A pre-auth refusal. Fixed messages only: nothing from the client's line is echoed but its id.
+#[cfg_attr(windows, allow(dead_code))]
+fn auth_refusal(id: Value, refusal: Refusal) -> Value {
+    let (code, message) = match refusal {
+        Refusal::AuthFailed => (
+            AUTH_FAILED_CODE,
+            "authentication failed: the token is wrong, empty or missing; read it from the \
+             token file named in the endpoint file and send it as params.token",
+        ),
+        _ => (
+            AUTH_REQUIRED_CODE,
+            "authentication required: the first line on a TCP connection must be \
+             {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth\",\"params\":{\"token\":\"<token>\"}}",
+        ),
+    };
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message, "data": {"reason": refusal.reason()}}
+    })
+}
+
+/// Reads and checks the first line of a gated connection on the connection's own reader, so bytes
+/// pipelined after the `auth` line stay buffered for the request loop. On refusal the response (if
+/// any) has been written; the caller logs and closes.
+#[cfg_attr(windows, allow(dead_code))]
+async fn preauth<R, W>(
+    lines: &mut BoundedLines<R>,
+    writer: &mut W,
+    gate: &AuthGate,
+) -> Result<(), Refusal>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let item = match tokio::time::timeout(gate.timeout, lines.next_item()).await {
+        Err(_) => return Err(Refusal::AuthTimeout),
+        Ok(Ok(None)) => return Err(Refusal::ClosedBeforeAuth),
+        // Not UTF-8, or a read error: nothing sensible to answer.
+        Ok(Err(_)) => return Err(Refusal::AuthRequired),
+        Ok(Ok(Some(item))) => item,
+    };
+    let Item::Line(line) = item else {
+        // Over the pre-auth size bound.
+        write_value(writer, &auth_refusal(Value::Null, Refusal::AuthRequired)).await;
+        return Err(Refusal::AuthRequired);
+    };
+    // Parsed as a plain `Value`, never as `IpcRequest`, so no serde error text (which can quote
+    // the input) is ever produced or echoed.
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(line.trim()) else {
+        write_value(writer, &auth_refusal(Value::Null, Refusal::AuthRequired)).await;
+        return Err(Refusal::AuthRequired);
+    };
+    let id = match obj.get("id") {
+        Some(v @ (Value::String(_) | Value::Number(_))) => v.clone(),
+        _ => Value::Null,
+    };
+    if obj.get("method").and_then(Value::as_str) != Some(AUTH_METHOD) {
+        write_value(writer, &auth_refusal(id, Refusal::AuthRequired)).await;
+        return Err(Refusal::AuthRequired);
+    }
+    let presented = obj
+        .get("params")
+        .and_then(|p| p.get("token"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if presented.is_empty() || !gate.expected.matches(presented) {
+        write_value(writer, &auth_refusal(id, Refusal::AuthFailed)).await;
+        return Err(Refusal::AuthFailed);
+    }
+    write_value(writer, &auth_ok(id)).await;
+    Ok(())
+}
+
 /// Methods whose in-flight request is cancelled when the client disconnects. Everything else
 /// keeps the pre-#861 behaviour: run to completion with no socket watching.
 pub const COOPERATIVE_CANCEL_METHODS: &[&str] = &[
@@ -135,6 +279,18 @@ impl PeerProbe for tokio::net::UnixStream {
         use std::os::fd::AsRawFd;
         let fd = self.as_raw_fd();
         std::sync::Arc::new(move || fd_fully_closed(fd))
+    }
+}
+
+/// Loopback TCP (issue #1042): read EOF means the client is gone. A TCP peer that calls
+/// `close()` sends only a FIN, which looks exactly like a half-close (`shutdown(SHUT_WR)`) until
+/// something is written and the peer answers with a reset. Reusing the Unix probe would therefore
+/// let a TCP client that timed out and closed keep its `process_chunk` running to commit, breaking
+/// cancel-on-disconnect (FR-022). ADR-0861's half-close carve-out is Unix-socket-only; a TCP
+/// client must not half-close while it waits for a response (ADR-1042).
+impl PeerProbe for tokio::net::TcpStream {
+    fn peer_gone_probe(&self) -> PeerGone {
+        std::sync::Arc::new(|| true)
     }
 }
 
@@ -310,6 +466,7 @@ pub async fn handle_connection_with<S, F, Fut>(
     dispatch: F,
     shutdown_notify: std::sync::Arc<Notify>,
     max_line_bytes: usize,
+    gate: Option<AuthGate>,
 ) where
     S: AsyncRead + AsyncWrite + PeerProbe + Send + 'static,
     F: Fn(IpcRequest, CancellationToken, Option<UnboundedSender<Value>>) -> Fut,
@@ -325,6 +482,7 @@ pub async fn handle_connection_with<S, F, Fut>(
         FRAME_WRITE_TIMEOUT,
         peer_gone,
         max_line_bytes,
+        gate,
     )
     .await;
 }
@@ -340,6 +498,7 @@ async fn serve_connection<S, F, Fut>(
     write_timeout: std::time::Duration,
     peer_gone: PeerGone,
     max_line_bytes: usize,
+    gate: Option<AuthGate>,
 ) where
     S: AsyncRead + AsyncWrite + Send + 'static,
     F: Fn(IpcRequest, CancellationToken, Option<UnboundedSender<Value>>) -> Fut,
@@ -348,6 +507,26 @@ async fn serve_connection<S, F, Fut>(
     let (reader, mut writer) = tokio::io::split(stream);
     let mut lines = BoundedLines::new(reader, max_line_bytes);
     let mut pending: VecDeque<Item> = VecDeque::new();
+
+    // Loopback TCP (issue #1042): the first line must authenticate. It is read on this same
+    // reader under a much smaller limit, so a request pipelined behind the `auth` line is kept.
+    if let Some(gate) = gate {
+        lines.limit = PREAUTH_MAX_LINE_BYTES;
+        let outcome = preauth(&mut lines, &mut writer, &gate).await;
+        let peer = gate.peer.clone();
+        drop(gate); // releases the pre-auth permit
+        match outcome {
+            Ok(()) => lines.limit = max_line_bytes,
+            Err(refusal) => {
+                eprintln!(
+                    "liminis-context-graph: tcp connection from {peer} refused: {}",
+                    refusal.reason()
+                );
+                let _ = writer.shutdown().await;
+                return;
+            }
+        }
+    }
 
     loop {
         let item = match pending.pop_front() {
@@ -379,6 +558,15 @@ async fn serve_connection<S, F, Fut>(
                 continue;
             }
         };
+
+        // `auth` (issue #1042) is answered here and never dispatched: on a TCP connection that
+        // has already authenticated, and on the socket or pipe (which need no authentication),
+        // it is a no-op success. Its params are never examined, logged or recorded, so a client
+        // can use one code path for both transports and can never de-authenticate.
+        if req.method == AUTH_METHOD {
+            write_value(&mut writer, &auth_ok(req.id)).await;
+            continue;
+        }
 
         let is_close = req.method == "knowledge_close";
         let is_streaming = req
@@ -799,6 +987,7 @@ mod tests {
                 fake(probe, work_ms, commit_ms),
                 n,
                 TEST_LIMIT,
+                None,
             )
             .await;
         });
@@ -858,6 +1047,7 @@ mod tests {
             FRAME_WRITE_TIMEOUT,
             always_gone(),
             TEST_LIMIT,
+            None,
         ));
         client
             .write_all(line(1, "knowledge_process_chunk", true).as_bytes())
@@ -892,6 +1082,7 @@ mod tests {
                 fake(probe, work_ms, commit_ms),
                 notify,
                 TEST_LIMIT,
+                None,
             )
             .await;
         });
@@ -1005,6 +1196,7 @@ mod tests {
             Duration::from_millis(100),
             always_gone(),
             TEST_LIMIT,
+            None,
         ));
         client
             .write_all(line(1, "knowledge_process_chunk", true).as_bytes())
@@ -1045,6 +1237,7 @@ mod tests {
             Duration::from_millis(100),
             always_gone(),
             TEST_LIMIT,
+            None,
         ));
         client
             .write_all(line(1, "knowledge_process_chunk", true).as_bytes())
@@ -1101,6 +1294,7 @@ mod tests {
             FRAME_WRITE_TIMEOUT,
             always_gone(),
             TEST_LIMIT,
+            None,
         ));
         client
             .write_all(line(1, "knowledge_process_chunk", false).as_bytes())
@@ -1123,6 +1317,7 @@ mod tests {
             |_req, _cancel, _tx| async { panic!("boom") },
             notify,
             TEST_LIMIT,
+            None,
         ));
         client
             .write_all(line(7, "knowledge_process_document", true).as_bytes())
@@ -1335,6 +1530,7 @@ mod tests {
             FRAME_WRITE_TIMEOUT,
             always_gone(),
             limit,
+            None,
         ))
     }
 
@@ -1513,6 +1709,333 @@ mod tests {
         assert_eq!(probe.started.load(Ordering::SeqCst), 2);
         drop(client);
         let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+    }
+
+    // ---- Loopback TCP authentication (#1042, ADR-1042).
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef-secret-token";
+
+    fn gated(timeout: Duration) -> AuthGate {
+        AuthGate {
+            expected: Arc::new(ExpectedToken::from_token(TOKEN)),
+            permit: None,
+            peer: "127.0.0.1:5555".to_string(),
+            timeout,
+        }
+    }
+
+    /// A gated connection over a duplex stream; every byte the server writes is also returned
+    /// (via `read_all_after_close`) so tests can assert the token never appears.
+    fn spawn_gated(
+        server: DuplexStream,
+        probe: Arc<Probe>,
+        timeout: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(serve_connection(
+            server,
+            CancellationToken::new(),
+            fake(probe, 0, 0),
+            Arc::new(Notify::new()),
+            HEARTBEAT_INTERVAL,
+            FRAME_WRITE_TIMEOUT,
+            always_gone(),
+            TEST_LIMIT,
+            Some(gated(timeout)),
+        ))
+    }
+
+    fn auth_line(id: u64, token: &str) -> String {
+        format!(
+            "{}\n",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"auth","params":{"token":token}})
+        )
+    }
+
+    /// Reads everything until the server closes, then parses each line.
+    async fn read_until_closed(client: &mut DuplexStream) -> (Vec<Value>, String) {
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut raw))
+            .await
+            .expect("server must close the connection")
+            .unwrap();
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let values = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (values, text)
+    }
+
+    #[tokio::test]
+    async fn authenticated_connection_is_served_like_the_socket() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let probe = Arc::new(Probe::default());
+        let h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        client
+            .write_all(auth_line(1, TOKEN).as_bytes())
+            .await
+            .unwrap();
+        let out = read_lines(&mut client, 1).await;
+        assert_eq!(out[0]["id"], 1);
+        assert_eq!(out[0]["result"]["authenticated"], true);
+        client
+            .write_all(line(2, "health_check", false).as_bytes())
+            .await
+            .unwrap();
+        let out = read_lines(&mut client, 1).await;
+        assert_eq!(out[0]["result"]["method"], "health_check");
+        // After authentication the full request-line limit applies again, not the pre-auth one.
+        let big = format!(
+            "{}\n",
+            serde_json::json!({"jsonrpc":"2.0","id":3,"method":"knowledge_status",
+                               "params":{"pad":"x".repeat(PREAUTH_MAX_LINE_BYTES * 2)}})
+        );
+        client.write_all(big.as_bytes()).await.unwrap();
+        let out = read_lines(&mut client, 1).await;
+        assert_eq!(out[0]["id"], 3, "{out:?}");
+        assert_eq!(probe.started.load(Ordering::SeqCst), 2);
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+    }
+
+    #[tokio::test]
+    async fn auth_and_a_request_in_one_write_are_both_answered_in_order() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let probe = Arc::new(Probe::default());
+        let _h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        let mut both = auth_line(1, TOKEN);
+        both.push_str(&line(2, "knowledge_status", false));
+        client.write_all(both.as_bytes()).await.unwrap();
+        let out = read_lines(&mut client, 2).await;
+        assert_eq!(out[0]["result"]["authenticated"], true);
+        assert_eq!(out[1]["id"], 2, "no pipelined bytes lost");
+        assert_eq!(out[1]["result"]["method"], "knowledge_status");
+    }
+
+    #[tokio::test]
+    async fn wrong_empty_or_missing_token_is_refused_and_closed() {
+        let wrong = "ffffffffffffffffffffffffffffffff-wrong-token";
+        for first in [
+            auth_line(5, wrong),
+            auth_line(5, ""),
+            format!(
+                "{}\n",
+                serde_json::json!({"jsonrpc":"2.0","id":5,"method":"auth","params":{}})
+            ),
+            format!(
+                "{}\n",
+                serde_json::json!({"jsonrpc":"2.0","id":5,"method":"auth","params":{"token":7}})
+            ),
+            format!(
+                "{}\n",
+                serde_json::json!({"jsonrpc":"2.0","id":5,"method":"auth"})
+            ),
+        ] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let probe = Arc::new(Probe::default());
+            let h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+            client.write_all(first.as_bytes()).await.unwrap();
+            // A request pipelined behind a failed auth must never run.
+            client
+                .write_all(line(6, "health_check", false).as_bytes())
+                .await
+                .unwrap();
+            let (out, raw) = read_until_closed(&mut client).await;
+            assert_eq!(out.len(), 1, "{first}: {out:?}");
+            assert_eq!(out[0]["id"], 5, "{first}");
+            assert_eq!(out[0]["error"]["code"], AUTH_FAILED_CODE, "{first}");
+            assert_eq!(out[0]["error"]["data"]["reason"], "auth_failed", "{first}");
+            assert!(!raw.contains(TOKEN) && !raw.contains(wrong), "{raw}");
+            assert_eq!(probe.started.load(Ordering::SeqCst), 0, "{first}");
+            tokio::time::timeout(Duration::from_secs(5), h)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn anything_but_auth_first_is_refused_as_auth_required() {
+        for (first, want_id) in [
+            (line(9, "health_check", false), serde_json::json!(9)),
+            (
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_string(),
+                Value::Null,
+            ),
+            ("[1,2,3]\n".to_string(), Value::Null),
+            ("\n".to_string(), Value::Null),
+            (
+                format!(
+                    "{}\n",
+                    serde_json::json!({"jsonrpc":"2.0","id":{"x":1},"method":"knowledge_status"})
+                ),
+                Value::Null,
+            ),
+            (
+                format!(
+                    "{}\n",
+                    serde_json::json!({"jsonrpc":"2.0","id":"a","method":"AUTH",
+                                       "params":{"token":TOKEN}})
+                ),
+                serde_json::json!("a"),
+            ),
+        ] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let probe = Arc::new(Probe::default());
+            let h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+            client.write_all(first.as_bytes()).await.unwrap();
+            let (out, raw) = read_until_closed(&mut client).await;
+            assert_eq!(out.len(), 1, "{first:?}: {out:?}");
+            assert_eq!(out[0]["id"], want_id, "{first:?}");
+            assert_eq!(out[0]["error"]["code"], AUTH_REQUIRED_CODE, "{first:?}");
+            assert_eq!(out[0]["error"]["data"]["reason"], "auth_required");
+            assert!(!raw.contains(TOKEN), "{raw}");
+            assert_eq!(probe.started.load(Ordering::SeqCst), 0, "{first:?}");
+            tokio::time::timeout(Duration::from_secs(5), h)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_first_line_is_refused_without_waiting_for_its_end() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let probe = Arc::new(Probe::default());
+        let h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        // 5000 bytes and no newline: the refusal must not wait for one.
+        client.write_all(&[b'{'; 5000]).await.unwrap();
+        let (out, _) = read_until_closed(&mut client).await;
+        assert_eq!(out[0]["error"]["code"], AUTH_REQUIRED_CODE, "{out:?}");
+        assert_eq!(probe.started.load(Ordering::SeqCst), 0);
+        tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn silence_and_non_utf8_close_without_a_response() {
+        // Silent past the (test) pre-auth timeout.
+        let (mut client, server) = tokio::io::duplex(4096);
+        let probe = Arc::new(Probe::default());
+        let h = spawn_gated(server, Arc::clone(&probe), Duration::from_millis(50));
+        let (out, _) = read_until_closed(&mut client).await;
+        assert!(out.is_empty(), "{out:?}");
+        tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // A partial line that never completes also times out.
+        let (mut client, server) = tokio::io::duplex(4096);
+        let h = spawn_gated(server, Arc::clone(&probe), Duration::from_millis(50));
+        client.write_all(b"{\"jsonrpc\":").await.unwrap();
+        let (out, _) = read_until_closed(&mut client).await;
+        assert!(out.is_empty(), "{out:?}");
+        h.await.unwrap();
+
+        let (mut client, server) = tokio::io::duplex(4096);
+        let h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        client.write_all(&[0xff, 0xfe, b'\n']).await.unwrap();
+        let (out, _) = read_until_closed(&mut client).await;
+        assert!(out.is_empty(), "{out:?}");
+        h.await.unwrap();
+        assert_eq!(probe.started.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_second_auth_is_a_no_op_and_the_connection_keeps_serving() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let probe = Arc::new(Probe::default());
+        let _h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        client
+            .write_all(auth_line(1, TOKEN).as_bytes())
+            .await
+            .unwrap();
+        // Even a wrong token on a second auth is a no-op: it never de-authenticates.
+        client
+            .write_all(auth_line(2, "wrong-wrong-wrong-wrong-wrong-wrong-wrong").as_bytes())
+            .await
+            .unwrap();
+        client
+            .write_all(line(3, "knowledge_status", false).as_bytes())
+            .await
+            .unwrap();
+        let out = read_lines(&mut client, 3).await;
+        assert_eq!(out[1]["id"], 2);
+        assert_eq!(out[1]["result"]["authenticated"], true);
+        assert_eq!(out[2]["result"]["method"], "knowledge_status");
+        assert_eq!(
+            probe.started.load(Ordering::SeqCst),
+            1,
+            "auth is never dispatched"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_on_an_ungated_connection_is_a_no_op_success() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let probe = Arc::new(Probe::default());
+        let (_h, _n) = spawn_conn(server, CancellationToken::new(), Arc::clone(&probe), 0, 0);
+        client
+            .write_all(auth_line(4, "anything").as_bytes())
+            .await
+            .unwrap();
+        client
+            .write_all(line(5, "health_check", false).as_bytes())
+            .await
+            .unwrap();
+        let out = read_lines(&mut client, 2).await;
+        assert_eq!(out[0]["id"], 4);
+        assert_eq!(out[0]["result"]["authenticated"], true);
+        assert_eq!(out[1]["result"]["method"], "health_check");
+        assert_eq!(
+            probe.started.load(Ordering::SeqCst),
+            1,
+            "auth is never dispatched"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_pre_auth_permit_is_released_once_authenticated() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let (mut client, server) = tokio::io::duplex(4096);
+        let mut gate = gated(PREAUTH_TIMEOUT);
+        gate.permit = Some(Arc::clone(&sem).try_acquire_owned().unwrap());
+        let _h = tokio::spawn(serve_connection(
+            server,
+            CancellationToken::new(),
+            fake(Arc::new(Probe::default()), 0, 0),
+            Arc::new(Notify::new()),
+            HEARTBEAT_INTERVAL,
+            FRAME_WRITE_TIMEOUT,
+            always_gone(),
+            TEST_LIMIT,
+            Some(gate),
+        ));
+        assert_eq!(sem.available_permits(), 0);
+        client
+            .write_all(auth_line(1, TOKEN).as_bytes())
+            .await
+            .unwrap();
+        let _ = read_lines(&mut client, 1).await;
+        assert_eq!(
+            sem.available_permits(),
+            1,
+            "permit held only while unauthenticated"
+        );
+    }
+
+    #[test]
+    fn expected_token_matches_only_the_exact_token_and_debug_is_redacted() {
+        let t = ExpectedToken::from_token(TOKEN);
+        assert!(t.matches(TOKEN));
+        assert!(!t.matches(""));
+        assert!(!t.matches(&TOKEN[..TOKEN.len() - 1]));
+        assert!(!t.matches(&format!("{TOKEN}x")));
+        assert_eq!(format!("{t:?}"), "ExpectedToken(..)");
     }
 
     #[tokio::test]

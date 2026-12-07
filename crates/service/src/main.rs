@@ -50,8 +50,12 @@ use tokio_util::sync::CancellationToken;
 
 /// Serves one client connection. Generic over the stream so the same loop runs over a Unix socket
 /// or a Windows named pipe (`transport`, #581). The loop itself lives in [`connection`].
-async fn handle_connection<S>(stream: S, state: Arc<AppState>, shutdown_notify: Arc<Notify>)
-where
+async fn handle_connection<S>(
+    stream: S,
+    state: Arc<AppState>,
+    shutdown_notify: Arc<Notify>,
+    gate: Option<connection::AuthGate>,
+) where
     S: AsyncRead + AsyncWrite + connection::PeerProbe + Send + 'static,
 {
     let parent = state.cancel_token.clone();
@@ -61,6 +65,7 @@ where
         move |req, cancel, tx| handlers::dispatch_cancellable(req, Arc::clone(&state), tx, cancel),
         shutdown_notify,
         lcg_core::request_limits::request_line_max_bytes(),
+        gate,
     )
     .await;
 }
@@ -1195,7 +1200,7 @@ async fn run_socket_service(
                 let stream = result?;
                 let state_clone = Arc::clone(&state);
                 let notify_clone = Arc::clone(&shutdown_notify);
-                join_set.spawn(handle_connection(stream, state_clone, notify_clone));
+                join_set.spawn(handle_connection(stream, state_clone, notify_clone, None));
             }
             _ = shutdown_notify.notified() => {
                 break;
