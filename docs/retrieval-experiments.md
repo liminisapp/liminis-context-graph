@@ -81,7 +81,7 @@ These are the latest recorded results, each with its source. Every figure is cop
 
 ### Graph question answering
 
-**Source: E17.**
+**Source: E17.** **Scorer v1** (before [#915](https://github.com/liminisapp/liminis-context-graph/issues/915)): list and join figures may be inflated; see [Graph-QA scorer v2](#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching).
 - **Questions:** `lcg-eval graph-qa` on the E17 ontology graph, 144 questions: the 129 E13 questions plus 15 inverse.
 - **Models:** live Haiku planner and reader, with 0 reader parse errors.
 - **Cost:** not recorded.
@@ -127,6 +127,23 @@ Each run ingested all 408 v2 notes under a strict ontology and was scored agains
 
 Newest first. **Δ** is against the stated baseline, paired on v2 unless marked.
 
+### Graph-QA scorer v2 ([#915](https://github.com/liminisapp/liminis-context-graph/issues/915)): one-to-one, whole-token answer matching
+
+**Every graph-qa figure in this document recorded before #915 (E13, E17, Current standing) was produced by scorer v1. Do not compare it with a report that names `graph-qa-score-v2`.** Reports now name the scorer in the header and in `meta.scorer_version`; a report with no `scorer_version` is v1. The question set is unchanged. See [ADR-0915](adr/0915-graph-qa-one-to-one-answer-matching.md).
+
+- **What v1 did wrong:** a prediction of 3+ characters matched any gold answer containing it, and nothing tied one prediction to one gold answer. One generic answer could therefore count as a hit for every gold answer containing it.
+  - **Worked example, i013** (gold Cedar, Helix, Juniper, Nimbus and Sable Core), prediction `["Core"]`: v1 scored **1.000** (recall 5/5, precision 1/1); v2 scores **0.333** (recall 1/5, precision 1/1).
+  - **Exact answers are unchanged:** the five exact names score 1.000 under both.
+- **What v2 does:** a maximum one-to-one match of answers to gold (each answer credited once, each gold answer credited once), with a per-pair rule on whole tokens: equal after normalisation, or a contiguous run of whole tokens either way, a leading article ignored. A repeated answer can re-claim only gold it equals outright. Mid-word fragments, `99.0` for `99.0%` and `99.9 %` for `99.9%` no longer match. `single` keeps the whole-token leniency ("Core" for "Cedar Core" still scores 1).
+- **Recorded runs: not re-scored in this change.** The E13 v5 plans file in the repo holds planner outputs only, not reader answers; the E13 and E17 `report.json` files (and the kept workspaces) are held by the maintainer outside the repo, so their old/new/delta figures cannot be produced from the repository. Until they are, every E13 and E17 graph-qa figure stands as **scorer v1, not re-scored** and the true v2 values, especially for list and join, are expected to be lower.
+- **To re-score a recorded run** (no workspace, model or cache needed):
+
+  ```
+  lcg-eval graph-qa --rescore <path>/graph-qa.json
+  ```
+
+  It prints, per runner, the old and new mean with the delta and the number of changed questions, for all questions and for each scoring mode (`set` covers lists, joins and inverses). Record the output here under the run's entry, labelled scorer v2, when the reports are available.
+
 ### E17: ontology extraction re-measured with the ontology loaded (main @ `4555d308`: [#816](https://github.com/liminisapp/liminis-context-graph/issues/816), [#823](https://github.com/liminisapp/liminis-context-graph/issues/823), [#824](https://github.com/liminisapp/liminis-context-graph/issues/824), [#881](https://github.com/liminisapp/liminis-context-graph/issues/881); live Haiku 4.5 v2 extraction, ontology v3.1 strict, 2026-11-22). The graph fixes work; typed walk 0.89, route 0.96
 
 - **Setup:** `lcg-eval retrieval --ontology ontology-v3.1.yaml --ontology-mode strict --keep-workspace … --record-cassette …`, with configs `lcg-passages`, `lcg-entities-facts` and `lcg-passages-belief-rerank`. Extraction used Haiku 4.5: 2,779 cassette records, 0 failures. The #881 check confirmed the service loaded the staged ontology (hash `98aa5f8e…`, strict) before ingest, and the extract prompts carry the entity and relation type sections.
@@ -147,7 +164,7 @@ Newest first. **Δ** is against the stated baseline, paired on v2 unless marked.
 | `UNCLASSIFIED` edges | 74 | 184 |
 
   Of the 48 value facts still not stated: 34 are on another entity, 5 are only in the node summary, 9 are absent (E13: 48 / 77 / 22 of 147).
-- **Graph question answering** (`lcg-eval graph-qa`, 144 questions: the 129 E13 questions plus 15 inverse; live Haiku planner and reader; 0 reader parse errors):
+- **Graph question answering** (`lcg-eval graph-qa`, 144 questions: the 129 E13 questions plus 15 inverse; live Haiku planner and reader; 0 reader parse errors; **scored by scorer v1**, see [Graph-QA scorer v2](#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching)):
 
 | runner | e13 (129) | e13 test half | all (144) | E13 (e13) |
 |---|---|---|---|---|
@@ -296,7 +313,7 @@ The question: does the graph answer what chunk search can't (chains, joins, inve
 - **Step 2: answer accuracy with a planner and a reader**. Haiku 4.5 via the subscription is both the planner and the reader, and both are cached.
   - The planner sees only the question and the relation-type menu: no families, no gold. It returns a route (graph or passages), a start entity and typed hops.
   - Every runner's context goes to the same reader.
-  - Scoring: first answer matches for single answers, set F1 for lists and joins, exact in-order match for history.
+  - Scoring: first answer matches for single answers, set F1 for lists and joins, exact in-order match for history. **Scorer v1** (raw substring match, no one-to-one constraint): the figures below were not re-scored with scorer v2, see [Graph-QA scorer v2](#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching).
 
 | runner (mean score) | chain-2 | chain-3 | list | join | history | **all** | vs passages (95% CI) |
 |---|---|---|---|---|---|---|---|
