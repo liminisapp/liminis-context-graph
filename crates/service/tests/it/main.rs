@@ -29,5 +29,6 @@ mod replay_embed_retry_env;
 mod request_limits_env;
 mod request_line_limit;
 mod search_min_score_env;
+mod tcp_listener;
 mod test_providers;
 mod writable_groups;

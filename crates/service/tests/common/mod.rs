@@ -6,6 +6,8 @@
 #![allow(dead_code)]
 
 pub mod real_corpus;
+#[cfg(unix)]
+pub mod tcp;
 pub mod wal_inspect;
 pub mod wal_manipulate;
 
