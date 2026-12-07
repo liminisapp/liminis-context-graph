@@ -53,6 +53,13 @@ The critical path of a CI run on `main` was ~25 minutes (run 47268926737): `buil
      lcg-service/lcg-eval enable features such as `syn/visit-mut` and `serde/rc` that `-p lcg-core`
      does not), and selects neither lcg-service nor lcg-eval. The `--timings` report decides whether to
      resolve it as `--workspace` instead. `build-release`, `test` and the local pre-commit gate all call it.
+   - `build-release` normalises `target/release` mtimes between `cargo build --release` and the test
+     compile (the same stamp `test` and the e2e jobs apply after restoring the artifact). Found on the
+     first CI run: lbug's build script declares `rerun-if-changed` on the prebuilt-bundle directory it
+     unpacks during its own run, so that directory is newer than cargo's recorded build time and the next
+     cargo invocation rebuilds lbug and everything above it (`Dirty lbug: the file ... has changed`), with
+     identical features. The guard compares package name *and version*, since a dev-only copy of a crate at
+     another version (getrandom 0.3 next to the release set's 0.2 and 0.4) is not a recompile.
 3. **Guards.**
    - `scripts/assert-test-build-reused.sh` reads the `--message-format=json` stream of the test
      compile and fails, naming the packages, on any non-fresh `compiler-artifact` that is not a test,

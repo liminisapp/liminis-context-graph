@@ -13,7 +13,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 
-printf 'lcg-core v0.1.0 (/w/crates/core)\ntokio v1.40.0\nserde_json v1.0.1\n' >"$tmp/release"
+printf 'lcg-core v0.1.0 (/w/crates/core)\ntokio v1.40.0\nserde_json v1.0.1\ngetrandom v0.2.17\n' >"$tmp/release"
 printf 'hyper v1.0.0\n' >"$tmp/allow"
 
 # art <package_id> <kind> <name> <test:true|false> <fresh:true|false>
@@ -71,6 +71,10 @@ expect pass 'integration test target compiled' "$(art "$CORE_NEW" test it true f
 expect pass 'lib unit-test harness compiled (kind lib, profile.test)' "$(art "$CORE_NEW" lib lcg_core true false)"
 expect pass 'bench/example target compiled' "$(art "$CORE_NEW" bench b false false; art "$CORE_NEW" example e false false)"
 expect pass 'dev-only dependency compiled' "$(art 'registry+https://github.com/rust-lang/crates.io-index#tempfile@3.0.0' lib tempfile false false)"
+GR_DEV='registry+https://github.com/rust-lang/crates.io-index#getrandom@0.3.4'
+GR_REL='registry+https://github.com/rust-lang/crates.io-index#getrandom@0.2.17'
+expect pass 'dev-only copy of a release crate at another version compiled' "$(art "$GR_DEV" lib getrandom false false; art "$GR_DEV" custom-build build-script-build false false)"
+expect fail 'release crate at the release version recompiled' "$(art "$GR_REL" lib getrandom false false)"
 expect pass 'allow-listed package compiled' "$(art 'registry+https://github.com/rust-lang/crates.io-index#hyper@1.0.0' lib hyper false false)" \
   --allow "$tmp/allow"
 expect fail 'same package without --allow fails' \

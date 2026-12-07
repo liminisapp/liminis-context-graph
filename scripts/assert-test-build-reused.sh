@@ -19,7 +19,10 @@
 #
 # Usage: scripts/assert-test-build-reused.sh <cargo-json> <release-pkgs-file> [--allow <pkgs-file>]...
 #   <release-pkgs-file>: one package name per line, or `cargo tree --prefix none` output
-#   (first whitespace-separated token of each line is the name).
+#   (first token of each line is the name, an optional second token `vX.Y.Z` the version).
+#   When a line carries a version, only that name AND version counts: a dev-only copy of a
+#   crate at another version (e.g. getrandom 0.3 next to the release set's 0.2 and 0.4) is
+#   not a recompile of the release build's crate.
 # Exit:  0 reused; 1 recompiled crates found (named); 2 bad usage / unreadable input.
 
 set -uo pipefail
@@ -51,8 +54,9 @@ done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Package names: first token of each non-blank line, `cargo tree` suffixes dropped.
-names() { awk 'NF { print $1 }' "$@" | sort -u; }
+# Packages: `name<TAB>version` per non-blank line (version empty if the line has none; a
+# leading `v` is dropped), `cargo tree` suffixes dropped.
+names() { awk 'NF { v = $2; sub(/^v/, "", v); printf "%s\t%s\n", $1, v }' "$@" | sort -u; }
 
 names "$release" >"$tmp/release"
 if [ ! -s "$tmp/release" ]; then
@@ -71,7 +75,7 @@ if ! jq -e -s 'any(.[]; .reason == "compiler-artifact")' "$json" >/dev/null 2>&1
   exit 2
 fi
 
-# Package name from either package_id format:
+# Package name and version from either package_id format:
 #   new: path+file:///x/lcg-core#0.24.2   registry+https://...#tokio@1.40.0
 #   old: tokio 1.40.0 (registry+https://...)
 if ! jq -r '
@@ -81,27 +85,35 @@ if ! jq -r '
   | .package_id as $id
   | (if ($id | contains("#"))
        then ($id | split("#")) as $p
-            | (if ($p[1] | contains("@")) then ($p[1] | split("@")[0])
-               else ($p[0] | split("/") | last) end)
-       else ($id | split(" ")[0]) end) as $name
-  | "\($name)\t\(.target.kind | join(","))\t\(.target.name)"
+            | (if ($p[1] | contains("@")) then ($p[1] | split("@"))
+               else [($p[0] | split("/") | last), $p[1]] end)
+       else ($id | split(" ")) as $q | [$q[0], ($q[1] // "")] end) as $nv
+  | "\($nv[0])\t\(.target.kind | join(","))\t\(.target.name)\t\($nv[1])"
 ' "$json" >"$tmp/rebuilt" 2>"$tmp/jq.err"; then
   echo "ERROR: could not parse '$json': $(head -n 3 "$tmp/jq.err")" >&2
   exit 2
 fi
 
 offenders=$(awk -F'\t' '
-  FILENAME == ARGV[1] { rel[$1] = 1; next }
-  FILENAME == ARGV[2] { allow[$1] = 1; next }
-  ($1 in rel) && !($1 in allow) { print }
+  BEGIN { rel["_"]; relany["_"]; allow["_"]; allowany["_"] }
+  function add(set, any) { if ($2 == "") any[$1] = 1; else set[$1 SUBSEP $2] = 1 }
+  FILENAME == ARGV[1] { add(rel, relany); next }
+  FILENAME == ARGV[2] { add(allow, allowany); next }
+  {
+    inrel = ($1 in relany) || (($1 SUBSEP $4) in rel)
+    inallow = ($1 in allowany) || (($1 SUBSEP $4) in allow)
+    if (inrel && !inallow) print
+  }
 ' "$tmp/release" "$tmp/allow" "$tmp/rebuilt" | sort -u)
 
 if [ -n "$offenders" ]; then
   echo "ERROR: the test build recompiled crate(s) the release build already built (#1021)."
-  echo "A dev-dependency (or a test-only feature) changed their feature set. Offenders:"
-  printf '%s\n' "$offenders" | awk -F'\t' '{ printf "  %s  (target %s, kind %s)\n", $1, $3, $2 }'
+  echo "A dev-dependency (or a test-only feature) changed their feature set, or their inputs looked newer. Offenders:"
+  printf '%s\n' "$offenders" | awk -F'\t' '{ printf "  %s  (target %s, kind %s, version %s)\n", $1, $3, $2, $4 }'
   echo "$(printf '%s\n' "$offenders" | cut -f1 | sort -u | wc -l | tr -d ' ') package(s) in total."
-  echo "Diagnose: cargo tree -e features -i <package>   (compare with and without dev-dependencies)"
+  echo "Diagnose: re-run the test compile with -v and read the 'Dirty <crate>: <reason>' lines. If the reason is a"
+  echo "          feature or dependency change: cargo tree -e features -i <package>   (compare with and without dev-dependencies)."
+  echo "          If it is a changed file (mtime), the build tree's mtimes need normalising before the test compile."
   exit 1
 fi
 echo "OK: the test build recompiled no crate the release build already built ($json)"

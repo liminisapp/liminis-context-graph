@@ -417,6 +417,21 @@ jobs:
           echo "sha256(target/release/liminis-context-graph) after cargo build --release: $h"
           echo "sha256=$h" >> "$GITHUB_OUTPUT"
 
+      # #1021: give the freshly built tree the same one-mtime state every downstream job
+      # restores it in. Without this the test compile below rebuilds lbug, lcg-core, lcg-eval
+      # and lcg-service even though their features are identical: lbug's build script emits
+      # `cargo:rerun-if-changed=<OUT_DIR>/lbug-prebuilt/.../lib`, and it writes that directory
+      # (it downloads and unpacks the prebuilt bundle) a couple of seconds AFTER cargo records
+      # the unit's build time, so the next cargo invocation sees the directory as newer
+      # ("Dirty lbug: the file ... has changed ... after last build") and cascades up through
+      # every dependent. Stamping everything with one identical mtime, as the `test` and e2e
+      # jobs already do after restoring the artifact, makes nothing newer than anything else.
+      # Contents are untouched, so the sha256 recorded above still holds.
+      - name: Normalize target/release mtimes (lbug's rerun-if-changed dir is newer than its fingerprint)
+        run: |
+          ts="$(date +%s)"
+          find target/release -exec touch -h -d "@$ts" {} +
+
       # The permanent pre-tag regression guard. `release.yml`'s build-local-artifacts
       # is gated off on PRs and every ci.yml job runs on ubuntu-latest, so the release
       # binary is otherwise linked for the first time by the release itself — which is
