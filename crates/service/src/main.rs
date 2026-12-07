@@ -1454,19 +1454,20 @@ async fn run_mcp_standalone(
 /// socket is unreachable — kept as a byte-for-byte-identical call to the unmodified `connect()`
 /// (SC-004).
 async fn run_mcp_attached(
-    socket_path: String,
+    target: mcp::attached::AttachTarget,
     scopes: Vec<mcp::scope::Scope>,
     allow_remote_close: bool,
     eager: bool,
     shutdown_ct: CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     eprintln!(
-        "liminis-context-graph: MCP-over-stdio (attached to {socket_path}), scope={scopes:?}"
+        "liminis-context-graph: MCP-over-stdio (attached to {}), scope={scopes:?}",
+        target.describe()
     );
     let backend = if eager {
-        mcp::attached::AttachedBackend::connect(&socket_path).await?
+        mcp::attached::AttachedBackend::connect(target).await?
     } else {
-        mcp::attached::AttachedBackend::new_lazy(&socket_path)
+        mcp::attached::AttachedBackend::new_lazy(target)
     };
     let server = mcp::server::LcgMcpServer::new(backend, scopes, allow_remote_close, None);
 
@@ -1499,6 +1500,47 @@ fn resolve_writable_groups(
         }
     };
     lcg_core::write_policy::WritableGroups::resolve(flag, env.as_deref())
+}
+
+/// Turns `--connect` into an attach target (issue #1042). `tcp://<ip>:<port>` must name a loopback
+/// IP literal — so the token is never sent off the machine — and needs a token file, from
+/// `--tcp-token-file` or `LCG_TCP_TOKEN_FILE`. Anything else is a socket path, as before.
+fn resolve_attach_target(
+    connect: &str,
+    token_flag: Option<&str>,
+) -> Result<mcp::attached::AttachTarget, String> {
+    let Some(rest) = connect.strip_prefix(cli::TCP_CONNECT_PREFIX) else {
+        return Ok(mcp::attached::AttachTarget::Local(connect.to_string()));
+    };
+    #[cfg(unix)]
+    {
+        let addr = tcp::parse_listen_addr(rest, "--connect")?;
+        if addr.port() == 0 {
+            return Err(format!(
+                "--connect '{connect}' needs the daemon's actual port, not 0; start the daemon \
+                 with a fixed --listen-tcp port, or read it from the daemon's endpoint file"
+            ));
+        }
+        let env = strict_env(tcp::TOKEN_FILE_ENV_VAR)?;
+        if token_flag.is_none() && env.is_none() {
+            return Err(format!(
+                "--connect {connect} needs the daemon's token file: pass {} <path> or set {}",
+                tcp::TOKEN_FILE_FLAG,
+                tcp::TOKEN_FILE_ENV_VAR
+            ));
+        }
+        // The socket-path argument only feeds the default, which is unreachable here.
+        let token_file = tcp::resolve_token_file(token_flag, env.as_deref(), "")?;
+        Ok(mcp::attached::AttachTarget::Tcp { addr, token_file })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (rest, token_flag);
+        Err(format!(
+            "--connect '{connect}': the loopback TCP form is not supported on this platform \
+             (macOS and Linux only); pass the daemon's socket path or pipe name instead"
+        ))
+    }
 }
 
 /// Reads an environment variable for a strict setting: unset is `None`, non-unicode is an error.
@@ -1655,10 +1697,17 @@ async fn async_main(
         scopes,
         allow_remote_close,
         connect_eager,
+        tcp_token_file,
         ..
     } = &cli_mode
     {
-        let socket_path = socket_path.clone();
+        let target = match resolve_attach_target(socket_path, tcp_token_file.as_deref()) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("liminis-context-graph: FATAL {e}");
+                return Err(e.into());
+            }
+        };
         let scopes = scopes.clone();
         let allow_remote_close = *allow_remote_close;
         let connect_eager = *connect_eager;
@@ -1671,9 +1720,15 @@ async fn async_main(
                 lcg_core::write_policy::ENV_VAR
             );
         }
+        if std::env::var_os("LCG_LISTEN_TCP").is_some() {
+            eprintln!(
+                "liminis-context-graph: warning: LCG_LISTEN_TCP is set but ignored in attached MCP \
+                 mode (--connect); the TCP listener belongs to the socket daemon"
+            );
+        }
         drop(sink_drain_handle); // attached mode emits no telemetry events; nothing to drain
         return run_mcp_attached(
-            socket_path,
+            target,
             scopes,
             allow_remote_close,
             connect_eager,
