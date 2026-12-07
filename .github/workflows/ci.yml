@@ -562,8 +562,14 @@ jobs:
     name: test (ubuntu-latest)
     runs-on: ubuntu-latest
     needs: [changes, build-release]
-    # Same `if:` as `test`, clause for clause (see the comments there): the fail-safe for a failed
-    # `changes` job, the docs-only fast path (ADR-0322), and the `e2e_only` dispatch input.
+    # The `needs.build-release.result == 'success'` clause restates the implicit default
+    # ("only run if build-release succeeded") that a custom `if:` would otherwise drop —
+    # without it, `test` could attempt to run after a real `build-release` failure.
+    # `!cancelled()` + `needs.changes.result != 'success'` mirror build-release's
+    # fail-safe above, for the same reason: a failed `changes` job must not silently
+    # skip `test`. The final clause implements the `e2e_only` workflow_dispatch input
+    # (#341): a manual "e2e only" run still needs `build-release` (the e2e jobs depend
+    # on it) but skips this job's own release-verification/clippy/bench tail.
     if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.build-release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.e2e_only)"
     permissions:
       contents: read
@@ -720,14 +726,8 @@ jobs:
     name: bench + clippy (ubuntu-latest)
     runs-on: ubuntu-latest
     needs: [changes, build-release]
-    # The `needs.build-release.result == 'success'` clause restates the implicit default
-    # ("only run if build-release succeeded") that a custom `if:` would otherwise drop —
-    # without it, `test` could attempt to run after a real `build-release` failure.
-    # `!cancelled()` + `needs.changes.result != 'success'` mirror build-release's
-    # fail-safe above, for the same reason: a failed `changes` job must not silently
-    # skip `test`. The final clause implements the `e2e_only` workflow_dispatch input
-    # (#341): a manual "e2e only" run still needs `build-release` (the e2e jobs depend
-    # on it) but skips this job's own release-verification/clippy/bench tail.
+    # Same `if:` as `test`, clause for clause (see the comments there): the fail-safe for a failed
+    # `changes` job, the docs-only fast path (ADR-0322), and the `e2e_only` dispatch input.
     if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.build-release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.e2e_only)"
     permissions:
       contents: read
