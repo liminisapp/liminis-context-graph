@@ -4183,21 +4183,7 @@ impl<'db> Conn<'db> {
         let result = self.query_params(cypher, params)?;
         let mut rows = Vec::new();
         for row in result {
-            rows.push(RelatesToEdge {
-                uuid: value_as_string(&row[0]),
-                name: value_as_string(&row[1]),
-                source_node_uuid: value_as_string(&row[2]),
-                target_node_uuid: value_as_string(&row[3]),
-                group_id: value_as_string(&row[4]),
-                fact: value_as_string(&row[5]),
-                valid_at: value_as_optional_timestamp_str(&row[6]),
-                invalid_at: value_as_optional_timestamp_str(&row[7]),
-                attributes: value_as_string(&row[8]),
-                relation_type: value_as_optional_string(&row[9]),
-                ingested_at: value_as_timestamp_str(&row[10]),
-                created_at: value_as_timestamp_str(&row[11]),
-                ..Default::default()
-            });
+            rows.push(relates_to_edge_from_row(&row));
         }
         Ok(rows)
     }
@@ -4606,6 +4592,189 @@ impl<'db> Conn<'db> {
             ),
         };
         self.collect_relates_to_edges(cypher, params)
+    }
+
+    /// One page of RELATES_TO edges for the #1034 paged reads: filters, order and keyset position
+    /// are all pushed into the query, which fetches `limit` rows (callers ask for `page + 1` to
+    /// learn whether more remain). Each row carries its `created_at` in microseconds (`None` for
+    /// a NULL column) because the edge's own `created_at` string is second-precision.
+    ///
+    /// NULL `created_at` sorts last in [`EdgeOrder::CreatedAsc`], so a NULL-timestamp row is
+    /// visited exactly once, after every dated row.
+    pub fn list_relationships_page(
+        &self,
+        filter: &RelFilter<'_>,
+        order: EdgeOrder,
+        after: Option<&EdgeAfter>,
+        limit: usize,
+    ) -> Result<Vec<(RelatesToEdge, Option<i64>)>, Error> {
+        let mut preds: Vec<String> = Vec::new();
+        let mut params = serde_json::json!({ "limit": limit.min(i64::MAX as usize) as i64 });
+        if let Some(gids) = filter.group_ids.filter(|g| !g.is_empty()) {
+            preds.push("rn.group_id IN $gids".to_string());
+            params["gids"] = serde_json::json!(gids);
+        }
+        if let Some(t) = filter.relation_types {
+            preds.push("rn.relation_type IN $rtypes".to_string());
+            params["rtypes"] = serde_json::json!(t);
+        }
+        if let Some(u) = filter.source_uuid {
+            preds.push("src.uuid = $source_uuid".to_string());
+            params["source_uuid"] = serde_json::json!(u);
+        }
+        if let Some(u) = filter.target_uuid {
+            preds.push("dst.uuid = $target_uuid".to_string());
+            params["target_uuid"] = serde_json::json!(u);
+        }
+        if let Some(u) = filter.endpoint_uuid {
+            preds.push("(src.uuid = $endpoint_uuid OR dst.uuid = $endpoint_uuid)".to_string());
+            params["endpoint_uuid"] = serde_json::json!(u);
+        }
+        if let Some(k) = filter.source_kind {
+            preds.push(
+                "(src.kind = $source_kind OR (src.kind IS NULL AND $source_kind = 'Entity'))"
+                    .to_string(),
+            );
+            params["source_kind"] = serde_json::json!(k);
+        }
+        if let Some(k) = filter.target_kind {
+            preds.push(
+                "(dst.kind = $target_kind OR (dst.kind IS NULL AND $target_kind = 'Entity'))"
+                    .to_string(),
+            );
+            params["target_kind"] = serde_json::json!(k);
+        }
+        // `valid_at` / `invalid_at` are TIMESTAMP_PARAM_NAMES, so these bind as typed Timestamps.
+        if let Some(t) = filter.valid_at {
+            preds.push(
+                "((rn.valid_at IS NULL OR rn.valid_at <= $valid_at) \
+                  AND (rn.invalid_at IS NULL OR rn.invalid_at > $valid_at))"
+                    .to_string(),
+            );
+            params["valid_at"] = serde_json::json!(t);
+        }
+        if let Some(t) = filter.invalid_at {
+            preds.push("(rn.invalid_at IS NOT NULL AND rn.invalid_at <= $invalid_at)".to_string());
+            params["invalid_at"] = serde_json::json!(t);
+        }
+        match (order, after) {
+            (EdgeOrder::CreatedAsc, Some(EdgeAfter::Created(c, u))) => {
+                params["after_uuid"] = serde_json::json!(u);
+                match c {
+                    Some(us) => {
+                        preds.push(
+                            "(rn.created_at > $created_at \
+                              OR (rn.created_at = $created_at AND rn.uuid > $after_uuid) \
+                              OR rn.created_at IS NULL)"
+                                .to_string(),
+                        );
+                        // `created_at` is a TIMESTAMP_PARAM_NAMES name: typed, µs-exact compare.
+                        params["created_at"] = serde_json::json!(micros_to_rfc3339(*us)?);
+                    }
+                    None => {
+                        preds.push("(rn.created_at IS NULL AND rn.uuid > $after_uuid)".to_string())
+                    }
+                }
+            }
+            (EdgeOrder::UuidDesc, Some(EdgeAfter::UuidDesc(u))) => {
+                preds.push("rn.uuid < $after_uuid".to_string());
+                params["after_uuid"] = serde_json::json!(u);
+            }
+            (_, None) => {}
+            _ => {
+                return Err(Error::InvalidCursor(
+                    "cursor position does not match the read's order".to_string(),
+                ))
+            }
+        }
+        let where_clause = if preds.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", preds.join(" AND "))
+        };
+        let order_by = match order {
+            EdgeOrder::CreatedAsc => "ORDER BY rn.created_at IS NULL, rn.created_at, rn.uuid",
+            EdgeOrder::UuidDesc => "ORDER BY rn.uuid DESC",
+        };
+        let cypher = format!(
+            "MATCH (src:Entity)-[:RELATES_TO]->(rn:RelatesToNode_)-[:RELATES_TO]->(dst:Entity) \
+             {where_clause}\
+             RETURN rn.uuid, rn.name, src.uuid, dst.uuid, rn.group_id, rn.fact, \
+             rn.valid_at, rn.invalid_at, rn.attributes, rn.relation_type, rn.ingested_at, \
+             rn.created_at {order_by} LIMIT $limit"
+        );
+        let result = self.query_params(&cypher, params)?;
+        let mut out = Vec::new();
+        for row in result {
+            let us = value_as_optional_timestamp_micros(&row[11]);
+            out.push((relates_to_edge_from_row(&row), us));
+        }
+        Ok(out)
+    }
+
+    /// One page of Entity nodes ordered by `created_at` (NULL last) then `uuid`, for
+    /// `knowledge_get_nodes_by_group` (#1034). `limit` rows are fetched; see
+    /// [`Self::list_relationships_page`] for the NULL and µs conventions.
+    pub fn get_entities_by_group_page(
+        &self,
+        group_ids: Option<&[&str]>,
+        after: Option<&(Option<i64>, String)>,
+        limit: usize,
+    ) -> Result<Vec<(EntityRow, Option<i64>)>, Error> {
+        let mut preds: Vec<String> = Vec::new();
+        let mut params = serde_json::json!({ "limit": limit.min(i64::MAX as usize) as i64 });
+        if let Some(gids) = group_ids {
+            preds.push("e.group_id IN $gids".to_string());
+            params["gids"] = serde_json::json!(gids);
+        }
+        if let Some((c, u)) = after {
+            params["after_uuid"] = serde_json::json!(u);
+            match c {
+                Some(us) => {
+                    preds.push(
+                        "(e.created_at > $created_at \
+                          OR (e.created_at = $created_at AND e.uuid > $after_uuid) \
+                          OR e.created_at IS NULL)"
+                            .to_string(),
+                    );
+                    params["created_at"] = serde_json::json!(micros_to_rfc3339(*us)?);
+                }
+                None => preds.push("(e.created_at IS NULL AND e.uuid > $after_uuid)".to_string()),
+            }
+        }
+        let where_clause = if preds.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", preds.join(" AND "))
+        };
+        let cypher = format!(
+            "MATCH (e:Entity) {where_clause}\
+             RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases \
+             ORDER BY e.created_at IS NULL, e.created_at, e.uuid LIMIT $limit"
+        );
+        let result = self.query_params(&cypher, params)?;
+        let mut rows = Vec::new();
+        for row in result {
+            let us = value_as_optional_timestamp_micros(&row[4]);
+            rows.push((
+                EntityRow {
+                    uuid: value_as_string(&row[0]),
+                    name: value_as_string(&row[1]),
+                    group_id: value_as_string(&row[2]),
+                    labels: value_as_str_list(&row[3]),
+                    created_at: value_as_timestamp_str(&row[4]),
+                    summary: value_as_string(&row[5]),
+                    attributes: value_as_string(&row[6]),
+                    kind: value_as_kind(&row[7]),
+                    ingested_at: value_as_timestamp_str(&row[8]),
+                    aliases: value_as_str_list(&row[9]),
+                    ..Default::default()
+                },
+                us,
+            ));
+        }
+        Ok(rows)
     }
 
     /// Returns 1-hop neighbors via two directed queries (outgoing + incoming), merged in Rust.
@@ -7328,6 +7497,71 @@ fn json_value_for_param(key: &str, v: &serde_json::Value) -> Value {
         }
     }
     json_to_value(v)
+}
+
+/// Maps the 12-column `rn.uuid, rn.name, src.uuid, dst.uuid, rn.group_id, rn.fact, rn.valid_at,
+/// rn.invalid_at, rn.attributes, rn.relation_type, rn.ingested_at, rn.created_at` row.
+fn relates_to_edge_from_row(row: &[lbug::Value]) -> RelatesToEdge {
+    RelatesToEdge {
+        uuid: value_as_string(&row[0]),
+        name: value_as_string(&row[1]),
+        source_node_uuid: value_as_string(&row[2]),
+        target_node_uuid: value_as_string(&row[3]),
+        group_id: value_as_string(&row[4]),
+        fact: value_as_string(&row[5]),
+        valid_at: value_as_optional_timestamp_str(&row[6]),
+        invalid_at: value_as_optional_timestamp_str(&row[7]),
+        attributes: value_as_string(&row[8]),
+        relation_type: value_as_optional_string(&row[9]),
+        ingested_at: value_as_timestamp_str(&row[10]),
+        created_at: value_as_timestamp_str(&row[11]),
+        ..Default::default()
+    }
+}
+
+/// Filters of [`Conn::list_relationships_page`] (issue #1034). Every set filter must hold.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RelFilter<'a> {
+    /// `None` or an empty slice means every group.
+    pub group_ids: Option<&'a [&'a str]>,
+    /// Exact match on `relation_type`.
+    pub relation_types: Option<&'a [String]>,
+    pub source_uuid: Option<&'a str>,
+    pub target_uuid: Option<&'a str>,
+    /// Either endpoint.
+    pub endpoint_uuid: Option<&'a str>,
+    /// Normalised entity kinds of the endpoints.
+    pub source_kind: Option<&'a str>,
+    pub target_kind: Option<&'a str>,
+    /// Point in time: edges valid at it. RFC-3339 or space format.
+    pub valid_at: Option<&'a str>,
+    /// Edges invalidated at or before it. RFC-3339 or space format.
+    pub invalid_at: Option<&'a str>,
+}
+
+/// Row order of [`Conn::list_relationships_page`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeOrder {
+    /// `created_at` ascending (NULL last), then `uuid` ascending — the paged order.
+    CreatedAsc,
+    /// `uuid` descending — the legacy unpaged order of `knowledge_list_relationships`.
+    UuidDesc,
+}
+
+/// Keyset position (exclusive) of [`Conn::list_relationships_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EdgeAfter {
+    /// After `(created_at µs | NULL, uuid)` in [`EdgeOrder::CreatedAsc`].
+    Created(Option<i64>, String),
+    /// After `uuid` in [`EdgeOrder::UuidDesc`].
+    UuidDesc(String),
+}
+
+/// A keyset `created_at` bound as the RFC-3339 string a TIMESTAMP_PARAM_NAMES param is typed from.
+fn micros_to_rfc3339(us: i64) -> Result<String, Error> {
+    let dt = time::OffsetDateTime::from_unix_timestamp_nanos(us as i128 * 1_000)
+        .map_err(|e| Error::InvalidCursor(format!("bad position: {e}")))?;
+    Ok(format_datetime_rfc3339_subsecond(dt))
 }
 
 /// Parses a timestamp string in either format this codebase accepts on a `TIMESTAMP` column:

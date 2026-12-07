@@ -110,9 +110,45 @@ fn unknown_tool_error(name: &str) -> McpError {
 /// degraded-mode rejections) surface as well-formed *tool-level* MCP errors — i.e.
 /// `Ok(CallToolResult::error(...))`, not `Err(McpError)` — so the calling client actually sees
 /// the message, per rmcp's own guidance on the two MCP failure modes.
-fn ipc_response_to_call_tool_result(resp: IpcResponse) -> CallToolResult {
+///
+/// Issue #1034: the *wire* size of a successful result (structured content plus its text copy)
+/// is also held to `LCG_RESPONSE_MAX_BYTES`; one over it becomes a structured
+/// `response_too_large` error instead. The standalone backend lowers its own ceiling so a
+/// pageable read is cut well before this check; it is the backstop for attached mode and for
+/// reads that cannot be paged.
+fn ipc_response_to_call_tool_result(method: &str, resp: IpcResponse) -> CallToolResult {
     match resp {
-        IpcResponse::Ok { result, .. } => CallToolResult::structured(result),
+        IpcResponse::Ok { result, .. } => {
+            let ok = CallToolResult::structured(result);
+            let ceiling = lcg_core::response_limits::configured_response_max_bytes();
+            match lcg_core::read_guard::serialized_len(&ok, ceiling) {
+                Ok(_) => ok,
+                Err(n) => {
+                    if !lcg_core::read_guard::is_read_only(method) {
+                        return ok;
+                    }
+                    let actual = lcg_core::read_guard::serialized_len(&ok, usize::MAX).unwrap_or(n);
+                    let e = lcg_core::read_guard::too_large(
+                        method,
+                        ceiling,
+                        actual,
+                        "the MCP tool result (structured content plus its text copy) is over \
+                         the limit; page the read (cursor / num_results) or narrow it",
+                    );
+                    CallToolResult::structured_error(json!({
+                        "code": lcg_core::read_guard::RESPONSE_TOO_LARGE_CODE,
+                        "message": e.to_string(),
+                        "data": {
+                            "reason": "response_too_large",
+                            "limit_bytes": ceiling,
+                            "actual_bytes": actual,
+                            "setting": lcg_core::response_limits::RESPONSE_ENV_VAR,
+                            "method": method,
+                        },
+                    }))
+                }
+            }
+        }
         IpcResponse::Err { error, .. } => {
             let mut payload = json!({"code": error.code, "message": error.message});
             if let Some(data) = error.data {
@@ -225,7 +261,7 @@ impl<B: McpBackend> ServerHandler for LcgMcpServer<B> {
             }
         }
 
-        Ok(ipc_response_to_call_tool_result(response).into())
+        Ok(ipc_response_to_call_tool_result(spec.name, response).into())
     }
 
     async fn on_cancelled(
@@ -251,6 +287,46 @@ mod tests {
     use crate::mcp::backend::StandaloneBackend;
     use lcg_core::{app_state::AppState, telemetry::NoopSink};
     use std::sync::Arc as StdArc;
+
+    /// Issue #1034: the standalone backend divides the IPC ceiling by the wire factor because
+    /// `rmcp` repeats the structured result as escaped text. Pin the factor so a change in rmcp is noticed.
+    #[test]
+    fn structured_tool_result_wire_size_is_about_mcp_wire_factor_times_the_result() {
+        let result = json!({"items": (0..200).map(|i| json!({"uuid": format!("u-{i:06}"), "name": "x".repeat(40)})).collect::<Vec<_>>()});
+        let result_len = serde_json::to_string(&result).unwrap().len();
+        let ok = CallToolResult::structured(result);
+        let wire = serde_json::to_string(&ok).unwrap().len();
+        let factor = crate::mcp::backend::MCP_WIRE_FACTOR;
+        assert!(
+            wire > result_len * 2 && wire <= result_len * factor,
+            "wire {wire} vs result {result_len} x {factor}"
+        );
+    }
+
+    /// Issue #1034: a tool result whose wire size (structured content plus its text copy) is over
+    /// the ceiling becomes a structured `response_too_large` error for a read, never the result;
+    /// a write's reply is left alone (failing it would misreport a committed write).
+    #[test]
+    fn oversized_tool_result_becomes_response_too_large_for_reads_only() {
+        let ceiling = lcg_core::response_limits::configured_response_max_bytes();
+        // One string at the ceiling: the structured content and its text copy are each that big.
+        let big = json!({"blob": "x".repeat(ceiling)});
+        let resp = || IpcResponse::Ok {
+            jsonrpc: "2.0".to_string(),
+            id: json!(1),
+            result: big.clone(),
+        };
+        let read = ipc_response_to_call_tool_result("knowledge_list_relationships", resp());
+        assert_eq!(read.is_error, Some(true));
+        let payload = read.structured_content.expect("structured error");
+        assert_eq!(payload["code"], -32007);
+        assert_eq!(payload["data"]["reason"], "response_too_large");
+        assert_eq!(payload["data"]["method"], "knowledge_list_relationships");
+        assert_eq!(payload["data"]["limit_bytes"], ceiling);
+
+        let write = ipc_response_to_call_tool_result("knowledge_add_episode", resp());
+        assert_ne!(write.is_error, Some(true));
+    }
 
     fn test_state() -> StdArc<AppState> {
         StdArc::new(AppState::from_env(

@@ -536,6 +536,14 @@ pub struct EpisodesPage {
     pub episodes: Vec<Episode>,
     /// Number of episodes returned (`episodes.len()`).
     pub count: u64,
+    /// Present only when the reply was cut by the response-size ceiling (issue #1034): the cursor
+    /// that continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// Present (`true`) only when the reply was cut at an episode boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`, issue #1034).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 /// A paged read (any of `cursor`, `fields`, `name_prefix` given, even empty).
@@ -549,6 +557,10 @@ pub struct EpisodesPagedPage {
     pub count: u64,
     /// Opaque cursor for the next page; `null` on the last page.
     pub next_cursor: Nullable<String>,
+    /// Present (`true`) only when the reply was cut at an episode boundary by the response-size
+    /// ceiling (`LCG_RESPONSE_MAX_BYTES`, issue #1034); `next_cursor` then continues from the cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 /// Result of `knowledge_get_episodes`: a page of episodes. Un-paged requests get complete

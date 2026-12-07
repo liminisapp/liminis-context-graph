@@ -275,3 +275,35 @@ fn reference_example_response_shows_every_feature() {
         );
     }
 }
+
+/// Issue #1034: `limits` reports the byte ceiling in force, no row ceiling, and the page sizes.
+#[tokio::test]
+async fn reports_read_limits_and_read_paging_feature() {
+    let state = degraded_state();
+    let v = call(&state, None, "knowledge_capabilities", json!({})).await;
+    let r = &v["result"];
+    assert!(
+        strings(&r["features"]).contains(&"read_paging".to_string()),
+        "{v}"
+    );
+    let l = &r["limits"];
+    assert_eq!(
+        l["response_max_bytes"].as_u64(),
+        Some(lcg_core::response_limits::configured_response_max_bytes() as u64),
+        "{v}"
+    );
+    assert_eq!(
+        l["response_max_bytes_setting"], "LCG_RESPONSE_MAX_BYTES",
+        "{v}"
+    );
+    assert!(l["row_ceiling"].is_null(), "{v}");
+    assert_eq!(l["max_page_size"], 10_000, "{v}");
+    assert_eq!(
+        l["default_page_size"]["knowledge_list_relationships"], 1000,
+        "{v}"
+    );
+    assert_eq!(
+        l["default_page_size"]["knowledge_get_entity_neighbors"], 50,
+        "{v}"
+    );
+}

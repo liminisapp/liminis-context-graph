@@ -210,11 +210,27 @@
       "type": "integer"
     },
     "edges": {
-      "description": "The matching facts. With `believed_only` (or an `as_of`) the unbelieved ones are dropped.",
+      "description": "The matching facts of this page. With `believed_only` (or an `as_of`) the unbelieved ones\nare dropped, so a page may hold fewer than `num_results`.",
       "items": {
         "$ref": "#/definitions/GraphEdge"
       },
       "type": "array"
+    },
+    "next_cursor": {
+      "default": null,
+      "description": "Cursor for the next page (issue #1034); `null` on the last page.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "truncated": {
+      "description": "Present (`true`) only when the reply was cut at an edge boundary by the response-size\nceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.",
+      "type": "boolean"
     },
     "warnings": {
       "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",

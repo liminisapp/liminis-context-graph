@@ -1544,10 +1544,14 @@ async fn async_main(
                 line.max_bytes,
                 lcg_core::document_config::document_max_bytes(),
             )?;
-            Ok((line, chunk))
+            // Issue #1034 / ADR-1034: the reply-size ceiling, validated on the same terms.
+            let reply = lcg_core::response_limits::ResponseLimit::from_env()?;
+            Ok((line, chunk, reply))
         })();
         match resolved {
-            Ok((line, chunk)) => {
+            Ok((line, chunk, reply)) => {
+                lcg_core::response_limits::install_response_max_bytes(reply.max_bytes);
+                eprintln!("liminis-context-graph: {}", reply.describe());
                 lcg_core::request_limits::install_request_max_bytes(line.max_bytes);
                 lcg_core::request_limits::install_chunk_text_max_bytes(chunk.max_bytes);
                 eprintln!("liminis-context-graph: {}", line.describe());

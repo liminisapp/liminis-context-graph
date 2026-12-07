@@ -183,6 +183,27 @@ pub(crate) fn ipc_error_for(
         Error::InvalidStrict { .. } => {
             mk(-32602, e.to_string(), json!({"reason": "invalid_strict"}))
         }
+        // A bad paging cursor or paged-read param (issue #1034).
+        Error::InvalidCursor(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_cursor"})),
+        Error::InvalidArgument(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_params"})),
+        // A reply over `LCG_RESPONSE_MAX_BYTES` that cannot be cut at an item boundary (#1034).
+        Error::ResponseTooLarge {
+            method,
+            limit_bytes,
+            actual_bytes,
+            setting,
+            ..
+        } => mk(
+            crate::read_guard::RESPONSE_TOO_LARGE_CODE,
+            e.to_string(),
+            json!({
+                "reason": "response_too_large",
+                "limit_bytes": limit_bytes,
+                "actual_bytes": actual_bytes,
+                "setting": setting,
+                "method": method,
+            }),
+        ),
         _ => crate::ipc::IpcError {
             code: -32000,
             message: e.to_string(),
@@ -212,7 +233,20 @@ async fn dispatch_inner(
                 let result =
                     crate::write_policy::annotate_implicit_default(&method, &req.params, result);
                 let result = crate::methods::merge_warnings(&method, &unknown_params, result);
-                (IpcResponse::ok(req.id, result), true)
+                let resp = IpcResponse::ok(req.id.clone(), result);
+                // Reply-size backstop (issue #1034): a read that could not be cut at an item
+                // boundary is refused rather than emitted oversized.
+                match crate::read_guard::check_reply(&method, &resp) {
+                    Ok(()) => (resp, true),
+                    Err(e) => (
+                        IpcResponse::Err {
+                            jsonrpc: "2.0".to_string(),
+                            id: req.id,
+                            error: ipc_error_for(&e, policy),
+                        },
+                        false,
+                    ),
+                }
             }
             Err(e) => (
                 IpcResponse::Err {
@@ -1410,6 +1444,7 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
 
 mod batch;
 mod chunk_ingest;
+mod paged_reads;
 
 async fn handle_knowledge_process_chunk(
     req: &IpcRequest,
@@ -1815,112 +1850,7 @@ fn parse_include_episodes(v: &Value) -> Result<bool, Error> {
 }
 
 async fn handle_find_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let p = &req.params;
-    let query = p["query"].as_str().unwrap_or("").to_string();
-    let group_ids = extract_optional_group_ids_preserve_empty(&p["group_ids"]);
-    let limit = p["num_results"].as_u64().unwrap_or(10) as usize;
-    // Optional kind filter (issue #615): omitted ⇒ all kinds (D2's read rule). Multi-row, so
-    // there is nothing to be ambiguous about — every candidate is returned with its own `kind`.
-    let kind = optional_kind_param(&p["kind"])?;
-    // Optional similarity floor (issue #629), parsed once and reused by the retry below.
-    let min_similarity = optional_min_similarity_param(&p["min_similarity"])?;
-    // Optional origin filter (issue #752, FR-014). Applied after fusion — the BM25/vector pools
-    // know nothing about origin — so over-fetch like the belief filter and truncate afterwards.
-    let origins = crate::origin::parse_origins_param(p)?;
-    // Optional provenance (issue #857): fill each hit's mentioning live episodes.
-    let include_episodes = parse_include_episodes(&p["include_episodes"])?;
-    // Lean reads (issue #1033): `mentions_limit` replaces the fixed cap of 50 on the
-    // `include_episodes` list (clamped to the maximum); `fields` projects each hit. Without
-    // `include_episodes` the lists are `[]` and no count query runs, so no `mention_count`.
-    let mentions_limit_given = !p["mentions_limit"].is_null();
-    let mentions_limit = crate::lean_reads::parse_mentions_limit(&p["mentions_limit"])?;
-    let episode_cap = if mentions_limit_given {
-        mentions_limit
-    } else {
-        crate::origin_reads::ENTITY_EPISODE_CAP
-    };
-    let fields =
-        crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::FIND_ENTITY_FIELDS)?;
-    let requested = limit;
-    let limit = if origins.is_some() {
-        limit.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        limit
-    };
-
-    let result = search::hybrid_entity_search_scored(
-        load_db(&state)?,
-        Arc::clone(&state.embedder),
-        &query,
-        group_ids.clone(),
-        limit,
-        kind.clone(),
-        min_similarity,
-    )
-    .await;
-
-    let entities = match result {
-        Ok(e) => e,
-        Err(e) if is_missing_index_error(&e) => {
-            if !state.indices_built.load(Ordering::Acquire) {
-                build_indices_once(&state).await?;
-                search::hybrid_entity_search_scored(
-                    load_db(&state)?,
-                    Arc::clone(&state.embedder),
-                    &query,
-                    group_ids,
-                    limit,
-                    kind,
-                    min_similarity,
-                )
-                .await
-                .map_err(|e2| {
-                    if is_missing_index_error(&e2) {
-                        Error::Ipc(MISSING_INDEX_USER_MSG.to_string())
-                    } else {
-                        e2
-                    }
-                })?
-            } else {
-                return Err(Error::Ipc(MISSING_INDEX_USER_MSG.to_string()));
-            }
-        }
-        Err(e) => return Err(e),
-    };
-
-    // `support` (always) and the `origins` filter (opt-in), derived from mentioning episodes.
-    let db = load_db(&state)?;
-    let nodes = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Error> {
-        let conn = db.connect()?;
-        let uuids: Vec<String> = entities.iter().map(|e| e.entity.uuid.clone()).collect();
-        let sup = crate::origin_reads::entity_support_with_episodes(
-            &conn,
-            &uuids,
-            origins.as_deref(),
-            chrono::Utc::now().timestamp_micros(),
-            include_episodes,
-            episode_cap,
-        )?;
-        let mut out = Vec::with_capacity(entities.len());
-        for e in entities {
-            let s = &sup[&e.entity.uuid];
-            if origins.is_some() && !s.matches {
-                continue;
-            }
-            let mut v = serde_json::to_value(&e).unwrap_or(Value::Null);
-            s.annotate(&mut v);
-            s.annotate_provenance(&mut v);
-            out.push(match &fields {
-                Some(f) => crate::read_page::project(v, f),
-                None => v,
-            });
-        }
-        out.truncate(requested);
-        Ok(out)
-    })
-    .await??;
-    let count = nodes.len();
-    Ok(json!({"nodes": nodes, "count": count}))
+    paged_reads::find_entities(req, state).await
 }
 
 // ── Belief-time reads (issue #705, ADR-0705) ──────────────────────────────────
@@ -2061,118 +1991,7 @@ fn attach_edge_provenance(conn: &crate::db::Conn<'_>, edges: &mut [Value]) -> Re
 }
 
 async fn handle_find_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let p = &req.params;
-    let query = p["query"].as_str().unwrap_or("").to_string();
-    let group_ids = extract_optional_group_ids_preserve_empty(&p["group_ids"]);
-    let limit = p["num_results"].as_u64().unwrap_or(10) as usize;
-    let min_similarity = optional_min_similarity_param(&p["min_similarity"])?;
-    let belief = parse_belief_query(p)?;
-    let origins = crate::origin::parse_origins_param(p)?;
-    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
-    // `include` returns the keys as `[]` (ADR-0012, #410).
-    let include = crate::lean_reads::parse_include(&p["include"])?;
-    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::EDGE_FIELDS)?;
-    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
-    let requested = limit;
-    // Belief and origin filtering happen after fusion (the FTS/vector candidate pools know nothing
-    // about supersession or origin), so over-fetch when either is on and truncate afterwards.
-    let limit = if belief.as_ref().is_some_and(|b| b.filter) || origins.is_some() {
-        limit.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        limit
-    };
-
-    let result = search::hybrid_edge_search_scored(
-        load_db(&state)?,
-        Arc::clone(&state.embedder),
-        &query,
-        group_ids.clone(),
-        limit,
-        min_similarity,
-    )
-    .await;
-
-    let edges = match result {
-        Ok(e) => e,
-        Err(e) if is_missing_index_error(&e) => {
-            if !state.indices_built.load(Ordering::Acquire) {
-                build_indices_once(&state).await?;
-                search::hybrid_edge_search_scored(
-                    load_db(&state)?,
-                    Arc::clone(&state.embedder),
-                    &query,
-                    group_ids,
-                    limit,
-                    min_similarity,
-                )
-                .await
-                .map_err(|e2| {
-                    if is_missing_index_error(&e2) {
-                        Error::Ipc(MISSING_INDEX_USER_MSG.to_string())
-                    } else {
-                        e2
-                    }
-                })?
-            } else {
-                return Err(Error::Ipc(MISSING_INDEX_USER_MSG.to_string()));
-            }
-        }
-        Err(e) => return Err(e),
-    };
-
-    let db = load_db(&state)?;
-    let support_as_of_us = belief
-        .as_ref()
-        .map_or_else(|| chrono::Utc::now().timestamp_micros(), |b| b.as_of_us);
-    let mut edges = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Error> {
-        let conn = db.connect()?;
-        // `support` (always) and the `origins` filter (opt-in), from each edge's producing
-        // episodes and its same-fact siblings (issue #752).
-        let keys: Vec<crate::origin_reads::EdgeKey> = edges
-            .iter()
-            .map(|e| crate::origin_reads::EdgeKey {
-                uuid: e.edge.uuid.clone(),
-                group_id: e.edge.group_id.clone(),
-                source_uuid: e.edge.source_node_uuid.clone(),
-                target_uuid: e.edge.target_node_uuid.clone(),
-                name: e.edge.name.clone(),
-            })
-            .collect();
-        let sup = crate::origin_reads::edge_support(
-            &conn,
-            &keys,
-            origins.as_deref(),
-            // Evaluate liveness at the belief query's instant when one is present, so `as_of` +
-            // `origins` / `support` agree with the `belief` block; otherwise "now".
-            support_as_of_us,
-        )?;
-        let edges: Vec<_> = if origins.is_some() {
-            edges
-                .into_iter()
-                .filter(|e| sup[&e.edge.uuid].matches)
-                .collect()
-        } else {
-            edges
-        };
-        let mut vals: Vec<Value> = match &belief {
-            Some(q) => apply_belief(&conn, edges, |e| e.edge.uuid.as_str(), q)?,
-            None => edges
-                .iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect(),
-        };
-        for v in &mut vals {
-            if let Some(s) = v["uuid"].as_str().and_then(|u| sup.get(u)) {
-                s.clone().annotate(v);
-            }
-        }
-        Ok(vals)
-    })
-    .await??;
-    edges.truncate(requested);
-    let edges = crate::lean_reads::shape_edges(edges, include, fields.as_deref());
-    let count = edges.len();
-    Ok(json!({"edges": edges, "count": count}))
+    paged_reads::find_relationships(req, state).await
 }
 
 // ── Other read handlers — hold shared read guard across spawn_blocking ────────
@@ -2283,20 +2102,14 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
     .await??;
     drop(_guard);
 
-    let next_cursor = if rows.len() > last_n {
-        rows.truncate(last_n);
-        rows.last().map(|(row, us)| {
-            rp::encode_cursor(
-                rp::EPISODES_TAG,
-                &shape,
-                json!({ "created_at_us": us, "uuid": row.uuid }),
-            )
-        })
-    } else {
-        None
-    };
-
-    let count = rows.len();
+    let has_more = rows.len() > last_n;
+    rows.truncate(last_n);
+    // Resume position after each kept row; the size guard may cut the page short of `last_n`
+    // (issue #1034), in which case the cursor continues from the last row that survived.
+    let positions: Vec<Value> = rows
+        .iter()
+        .map(|(row, us)| json!({ "created_at_us": us, "uuid": row.uuid }))
+        .collect();
     let episodes: Vec<Value> = rows
         .into_iter()
         .map(|(row, _)| {
@@ -2307,11 +2120,25 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
             }
         })
         .collect();
-    if opts.paged {
-        Ok(json!({"episodes": episodes, "count": count, "next_cursor": next_cursor}))
-    } else {
-        Ok(json!({"episodes": episodes, "count": count}))
-    }
+    let total = episodes.len();
+    paged_reads::finish(
+        "knowledge_get_episodes",
+        "episodes",
+        episodes,
+        serde_json::Map::new(),
+        rp::EPISODES_TAG,
+        &shape,
+        opts.paged,
+        |k| {
+            if k < total {
+                positions.get(k.saturating_sub(1)).cloned()
+            } else if has_more {
+                positions.last().cloned()
+            } else {
+                None
+            }
+        },
+    )
 }
 
 /// `knowledge_lint` (issue #755, ADR-0755): a deterministic, LLM-free, read-only health report.
@@ -2417,67 +2244,11 @@ async fn handle_delete_episode(req: &IpcRequest, state: Arc<AppState>) -> Result
 }
 
 async fn handle_get_nodes_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
-    // Optional projection (issue #1033). Mention lists are never populated here, so no cap or
-    // `mention_count` applies.
-    let fields =
-        crate::lean_reads::parse_fields(&req.params["fields"], crate::read_page::ENTITY_FIELDS)?;
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let nodes = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Option<Vec<&str>> = group_ids
-            .as_ref()
-            .map(|v| v.iter().map(String::as_str).collect());
-        conn.get_entities_by_group_ids(gid_refs.as_deref())
-    })
-    .await??;
-    drop(_guard);
-
-    let count = nodes.len();
-    if let Some(f) = &fields {
-        let nodes: Vec<Value> = nodes
-            .into_iter()
-            .map(|n| crate::lean_reads::entity_value_unenriched(n, Some(f)))
-            .collect();
-        return Ok(json!({"nodes": nodes, "count": count}));
-    }
-    Ok(json!({"nodes": nodes, "count": count}))
+    paged_reads::get_nodes_by_group(req, state).await
 }
 
 async fn handle_get_edges_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
-    let belief = parse_belief_query(&req.params)?;
-    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
-    // `include` returns the keys as `[]` (ADR-0012, #410).
-    let include = crate::lean_reads::parse_include(&req.params["include"])?;
-    let fields =
-        crate::lean_reads::parse_fields(&req.params["fields"], crate::lean_reads::EDGE_FIELDS)?;
-    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let edges = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Option<Vec<&str>> = group_ids
-            .as_ref()
-            .map(|v| v.iter().map(String::as_str).collect());
-        let edges = conn.get_edges_by_group_ids(gid_refs.as_deref())?;
-        match &belief {
-            Some(q) => apply_belief(&conn, edges, |e| e.uuid.as_str(), q),
-            None => Ok(edges
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect()),
-        }
-    })
-    .await??;
-    drop(_guard);
-
-    let edges = crate::lean_reads::shape_edges(edges, include, fields.as_deref());
-    let count = edges.len();
-    Ok(json!({"edges": edges, "count": count}))
+    paged_reads::get_edges_by_group(req, state).await
 }
 
 async fn handle_get_edges_by_uuids(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
@@ -3072,14 +2843,7 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
     .await??;
     drop(_guard);
 
-    let next_cursor = if has_more {
-        nodes
-            .last()
-            .map(|n| rp::encode_cursor(rp::ENTITIES_TAG, &shape, json!({ "uuid": n.uuid })))
-    } else {
-        None
-    };
-    let count = nodes.len();
+    let positions: Vec<Value> = nodes.iter().map(|n| json!({ "uuid": n.uuid })).collect();
     let nodes: Vec<Value> = nodes
         .into_iter()
         .map(|n| {
@@ -3087,77 +2851,29 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
             crate::lean_reads::entity_value(n, page, opts.fields.as_deref())
         })
         .collect();
-    if opts.paged {
-        Ok(json!({ "nodes": nodes, "count": count, "next_cursor": next_cursor }))
-    } else {
-        Ok(json!({ "nodes": nodes, "count": count }))
-    }
+    let total = nodes.len();
+    paged_reads::finish(
+        "knowledge_list_entities",
+        "nodes",
+        nodes,
+        serde_json::Map::new(),
+        rp::ENTITIES_TAG,
+        &shape,
+        opts.paged,
+        |k| {
+            if k < total {
+                positions.get(k.saturating_sub(1)).cloned()
+            } else if has_more {
+                positions.last().cloned()
+            } else {
+                None
+            }
+        },
+    )
 }
 
 async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let p = &req.params;
-    let num_results_raw = p["num_results"].as_i64().unwrap_or(1000);
-    if num_results_raw <= 0 {
-        return Err(Error::Ipc("num_results must be > 0".to_string()));
-    }
-    let num_results = num_results_raw as usize;
-    let group_ids = extract_optional_group_ids(&p["group_ids"]);
-    let belief = parse_belief_query(p)?;
-    // Lean reads (issue #1033): endpoint mentions are opt-in.
-    let include = crate::lean_reads::parse_include(&p["include"])?;
-    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::EDGE_FIELDS)?;
-    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
-    let fetch = if belief.as_ref().is_some_and(|b| b.filter) {
-        num_results.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        num_results
-    };
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let facts = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Vec<&str> = group_ids
-            .as_deref()
-            .map(|v| v.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
-        let mut facts = conn.list_relationships(gid_slice, fetch)?;
-        // Uncapped, opt-in endpoint mentions (ADR-0012, #1023); the default skips the query.
-        if include {
-            let entity_uuids_owned = edge_endpoint_uuids(&facts);
-            let entity_uuid_refs: Vec<&str> =
-                entity_uuids_owned.iter().map(String::as_str).collect();
-            let ep_info = conn
-                .get_episode_info_for_entities(&entity_uuid_refs, gid_slice)
-                .unwrap_or_default();
-            for edge in &mut facts {
-                enrich_edge_from_entity_ep_info(edge, &ep_info);
-            }
-        }
-        let mut facts: Vec<Value> = match &belief {
-            Some(q) => {
-                let mut v = apply_belief(&conn, facts, |e| e.uuid.as_str(), q)?;
-                v.truncate(num_results);
-                v
-            }
-            None => facts
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect(),
-        };
-        attach_edge_provenance(&conn, &mut facts)?;
-        Ok::<_, crate::error::Error>(crate::lean_reads::shape_edges(
-            facts,
-            include,
-            fields.as_deref(),
-        ))
-    })
-    .await??;
-    drop(_guard);
-
-    let count = facts.len();
-    Ok(json!({ "edges": facts, "count": count }))
+    paged_reads::list_relationships(req, state).await
 }
 
 // ── knowledge_get_ontology / knowledge_walk (issue #820, ADR-0820) ────────────
@@ -3374,233 +3090,14 @@ fn resolve_walk_start(
 /// `knowledge_walk`: executes a caller-planned typed walk (see [`crate::walk`]). Read-only; makes
 /// no LLM call (it only embeds the hop phrases and `query`).
 async fn handle_walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    use crate::walk;
-    let p = &req.params;
-    let group_ids = extract_optional_group_ids(&p["group_ids"])
-        .unwrap_or_else(|| vec![DEFAULT_GROUP_ID.to_string()]);
-    // Pure param parsing and shape validation live in `walk::parse_request`, so a caller that
-    // builds walk requests (lcg-eval graph-qa, #821) can check them with the same code.
-    let walk::ParsedWalkRequest { start, mut plan } = walk::parse_request(p)?;
-    let (mode, direction_mode) = (plan.mode, plan.direction_mode);
-    // Lean reads (issue #1033): walk edges never carry endpoint mentions, so `include` is
-    // validated and otherwise ignored (a walk reply never changes); `fields` projects each edge.
-    crate::lean_reads::parse_include(&p["include"])?;
-    let edge_fields =
-        crate::lean_reads::parse_fields(&p["fields"], crate::lean_reads::WALK_EDGE_FIELDS)?;
-
-    // Embed the hop phrases and the query (query-side instruction). An embedder failure is an
-    // explicit error, never a walk over zero vectors.
-    let mut hop_embs = Vec::with_capacity(plan.hops.len());
-    for h in &plan.hops {
-        hop_embs.push(state.embedder.embed(&h.phrase, EmbedRole::Query).await?);
-    }
-    let query_emb = match plan.query.as_deref() {
-        Some(q) if plan.answer_type.is_some() => {
-            Some(state.embedder.embed(q, EmbedRole::Query).await?)
-        }
-        _ => None,
-    };
-    let embeddings = walk::WalkEmbeddings {
-        hops: hop_embs,
-        query: query_emb,
-    };
-
-    // One effective ontology per walked group: `signature_mismatch` is checked against the
-    // ontology of each edge's own group.
-    let ontologies: std::collections::HashMap<String, Option<Arc<crate::ontology::Ontology>>> =
-        group_ids
-            .iter()
-            .map(|g| (g.clone(), state.peek_or_load_ontology(g)))
-            .collect();
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let gids = group_ids.clone();
-    let start_name = start.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let starts = resolve_walk_start(&conn, &gids, &start_name)?;
-        if starts.is_empty() {
-            return Ok::<_, Error>(None);
-        }
-        plan.start = starts.iter().map(|e| e.uuid.clone()).collect();
-        let graph = DbWalkGraph {
-            conn: &conn,
-            group_ids: gids,
-        };
-        let resolve = |gid: &str| ontologies.get(gid).and_then(|o| o.as_deref());
-        let outcome = walk::run_with_ontologies(&graph, &resolve, &plan, &embeddings)?;
-        Ok(Some((starts, outcome)))
-    })
-    .await??;
-    drop(_guard);
-
-    let (starts, outcome) = match result {
-        Some(r) => r,
-        None => {
-            return Ok(json!({
-                "found": false,
-                "start": start,
-                "message": format!(
-                    "start {start:?} did not resolve to any entity in group(s) {group_ids:?}"
-                ),
-                "start_entities": [],
-                "start_entity_count": 0,
-                "hops": [],
-                "fallbacks": walk::WalkFallbacks::default(),
-                "completion_hop_ran": false,
-                "dead_end_at": null,
-                "facts_text": "",
-            }));
-        }
-    };
-    let start_entities: Vec<Value> = starts
-        .iter()
-        .map(|e| {
-            json!({
-                "uuid": e.uuid,
-                "name": e.name,
-                "type": walk::primary_type(&e.labels),
-                "group_id": e.group_id,
-            })
-        })
-        .collect();
-    // `facts_text` was built from the full edges; projection applies to the serialized hops only.
-    let hops: Vec<Value> = outcome
-        .hops
-        .iter()
-        .map(|h| {
-            let edges: Vec<Value> = h
-                .edges
-                .iter()
-                .map(|e| {
-                    let v = serde_json::to_value(e).unwrap_or(Value::Null);
-                    match &edge_fields {
-                        Some(f) => crate::read_page::project(v, f),
-                        None => v,
-                    }
-                })
-                .collect();
-            json!({
-                "hop": h.hop,
-                "completion": h.completion,
-                "candidate_count": h.candidate_count,
-                "count": h.edges.len(),
-                "edges": edges,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "found": true,
-        "start": start,
-        "group_ids": group_ids,
-        "mode": mode,
-        "direction_mode": direction_mode,
-        "start_entity_count": start_entities.len(),
-        "start_entities": start_entities,
-        "hops": hops,
-        "fallbacks": outcome.fallbacks,
-        "completion_hop_ran": outcome.completion_hop_ran,
-        "dead_end_at": outcome.dead_end_at,
-        "facts_text": outcome.facts_text,
-    }))
+    paged_reads::walk(req, state).await
 }
 
 async fn handle_get_entity_neighbors(
     req: &IpcRequest,
     state: Arc<AppState>,
 ) -> Result<Value, Error> {
-    use crate::lean_reads as lean;
-
-    let p = &req.params;
-    let entity_uuid = p["entity_uuid"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("entity_uuid is required".to_string()))?
-        .to_string();
-    let num_results = p["num_results"].as_u64().unwrap_or(50) as usize;
-    let group_ids = extract_optional_group_ids(&p["group_ids"]);
-    let belief = parse_belief_query(p)?;
-    // Lean reads (issue #1033): endpoint mentions on edges are opt-in; node mentions are capped.
-    let include = lean::parse_include(&p["include"])?;
-    let mentions_limit = lean::parse_mentions_limit(&p["mentions_limit"])?;
-    let edge_fields = lean::parse_fields(&p["fields"], lean::EDGE_FIELDS)?;
-    let node_fields = lean::parse_fields(&p["node_fields"], crate::read_page::ENTITY_FIELDS)?;
-    lean::check_fields_vs_include(edge_fields.as_deref(), include)?;
-    let node_needs_mentions = lean::entity_needs_mentions(node_fields.as_deref());
-    let fetch = if belief.as_ref().is_some_and(|b| b.filter) {
-        num_results.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        num_results
-    };
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let (edges, nodes) = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Vec<&str> = group_ids
-            .as_deref()
-            .map(|v| v.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
-        let (mut edges, neighbor_uuids) =
-            conn.get_entity_neighbors(&entity_uuid, gid_slice, fetch)?;
-        let nodes = conn.get_entities_by_uuids(&neighbor_uuids)?;
-        // Edge endpoint mentions (either-endpoint, ADR-0012) are fetched only on opt-in, and
-        // uncapped by design (bounding them is #1023); the default skips the query entirely.
-        if include {
-            let all_entity_uuids_owned = edge_endpoint_uuids(&edges);
-            let all_entity_uuid_refs: Vec<&str> =
-                all_entity_uuids_owned.iter().map(String::as_str).collect();
-            let ep_info = conn
-                .get_episode_info_for_entities(&all_entity_uuid_refs, gid_slice)
-                .unwrap_or_default();
-            for edge in &mut edges {
-                enrich_edge_from_entity_ep_info(edge, &ep_info);
-            }
-        }
-        // Node mentions: capped, newest first, in the query (limit + count).
-        let pages = if node_needs_mentions {
-            let node_uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
-            conn.entity_mentions_capped(&node_uuid_refs, gid_slice, mentions_limit)?
-        } else {
-            HashMap::new()
-        };
-        let nodes: Vec<Value> = nodes
-            .into_iter()
-            .map(|n| {
-                let page = pages.get(&n.uuid);
-                lean::entity_value(n, page, node_fields.as_deref())
-            })
-            .collect();
-        let mut edges: Vec<Value> = match &belief {
-            Some(q) => {
-                let mut v = apply_belief(&conn, edges, |e| e.uuid.as_str(), q)?;
-                v.truncate(num_results);
-                v
-            }
-            None => edges
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect(),
-        };
-        attach_edge_provenance(&conn, &mut edges)?;
-        let edges = lean::shape_edges(edges, include, edge_fields.as_deref());
-        Ok::<_, crate::error::Error>((edges, nodes))
-    })
-    .await??;
-    drop(_guard);
-
-    let center_uuid = p["entity_uuid"].as_str().unwrap_or("").to_string();
-    let node_count = nodes.len();
-    let edge_count = edges.len();
-    Ok(json!({
-        "center_uuid": center_uuid,
-        "nodes": nodes,
-        "edges": edges,
-        "count": node_count,
-        "node_count": node_count,
-        "edge_count": edge_count,
-    }))
+    paged_reads::get_entity_neighbors(req, state).await
 }
 
 async fn handle_get_entities_by_source(

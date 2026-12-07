@@ -7,6 +7,10 @@
       "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
       "type": "boolean"
     },
+    "cursor": {
+      "description": "Opaque paging cursor (issue #1034). Pass an empty string to start a walk, then pass back each response's `next_cursor` until it is null; every item is returned exactly once. Sending `cursor` makes the response carry `next_cursor` (`fields` alone does not). A reply cut by the response-size ceiling (`truncated: true`) always carries one. A cursor is valid only for the method and the scope / filter / query params it was issued for (changing `fields`, `num_results` or `include` is fine); anything else is rejected as invalid params.",
+      "type": "string"
+    },
     "fields": {
       "description": "Optional projection (issue #667): return only these keys per item. Allowed: uuid, name, group_id, labels, kind, created_at, ingested_at, summary, attributes, episode_uuids, source_descriptions, aliases, mention_count, mentions_truncated, source_files, episodes_truncated, search, support, corroboration. Unknown names are rejected. Embeddings are never returned. Omitted: the full shape.",
       "items": {
@@ -45,7 +49,7 @@
     },
     "num_results": {
       "default": 10,
-      "description": "Maximum number of entities to return.",
+      "description": "Page size: the maximum number of entities to return. In a paged call (`cursor` present) a value above 10000 is clamped to 10000; zero or negative is invalid params.",
       "minimum": 1,
       "type": "integer"
     },

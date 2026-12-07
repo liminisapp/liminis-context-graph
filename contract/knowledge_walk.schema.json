@@ -185,7 +185,7 @@
           "type": "string"
         },
         "facts_text": {
-          "description": "The walked facts as a human-readable bullet list.",
+          "description": "The walked facts as a human-readable bullet list. On a page of a paged walk (issue #1034)\nit covers that page's edges only.",
           "type": "string"
         },
         "fallbacks": {
@@ -219,6 +219,18 @@
           "description": "`single`, `list` or `history`.",
           "type": "string"
         },
+        "next_cursor": {
+          "default": null,
+          "description": "Cursor for the next page of edges (issue #1034); `null` on the last page. Present only\nwhen the request passed `cursor`, or the reply was cut by the response-size ceiling.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "start": {
           "description": "The request's `start`, echoed back.",
           "type": "string"
@@ -234,6 +246,10 @@
           "description": "Number of entries in `start_entities`.",
           "minimum": 0,
           "type": "integer"
+        },
+        "truncated": {
+          "description": "Present (`true`) only when the reply was cut at an edge boundary by the response-size\nceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.",
+          "type": "boolean"
         },
         "warnings": {
           "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",

@@ -116,6 +116,7 @@ pub const METHODS: &[MethodSpec] = &[
     MethodSpec {
         name: "knowledge_find_entities",
         params: &[
+            "cursor",
             "fields",
             "group_ids",
             "include_episodes",
@@ -138,6 +139,7 @@ pub const METHODS: &[MethodSpec] = &[
         params: &[
             "as_of",
             "believed_only",
+            "cursor",
             "fields",
             "group_ids",
             "include",
@@ -183,12 +185,20 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "knowledge_get_nodes_by_group",
-        params: &["fields", "group_ids"],
+        params: &["cursor", "fields", "group_ids", "num_results"],
         streams: false,
     },
     MethodSpec {
         name: "knowledge_get_edges_by_group",
-        params: &["as_of", "believed_only", "fields", "group_ids", "include"],
+        params: &[
+            "as_of",
+            "believed_only",
+            "cursor",
+            "fields",
+            "group_ids",
+            "include",
+            "num_results",
+        ],
         streams: false,
     },
     MethodSpec {
@@ -361,10 +371,19 @@ pub const METHODS: &[MethodSpec] = &[
         params: &[
             "as_of",
             "believed_only",
+            "cursor",
+            "endpoint_uuid",
             "fields",
             "group_ids",
             "include",
+            "invalid_at",
             "num_results",
+            "relation_types",
+            "source_kind",
+            "source_uuid",
+            "target_kind",
+            "target_uuid",
+            "valid_at",
         ],
         streams: false,
     },
@@ -373,6 +392,7 @@ pub const METHODS: &[MethodSpec] = &[
         params: &[
             "as_of",
             "believed_only",
+            "cursor",
             "entity_uuid",
             "fields",
             "group_ids",
@@ -392,6 +412,7 @@ pub const METHODS: &[MethodSpec] = &[
         name: "knowledge_walk",
         params: &[
             "answer_type",
+            "cursor",
             "direction_mode",
             "fields",
             "group_ids",
@@ -399,6 +420,7 @@ pub const METHODS: &[MethodSpec] = &[
             "include",
             "include_provenance",
             "mode",
+            "num_results",
             "query",
             "start",
         ],

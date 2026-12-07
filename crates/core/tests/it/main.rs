@@ -93,6 +93,7 @@ mod passage_rerank;
 mod per_group_ontology;
 mod process_deadline_and_join;
 mod prune_orphans;
+mod read_paging;
 mod reembed_missing;
 mod reload_ontology;
 mod replay_embed_retry;

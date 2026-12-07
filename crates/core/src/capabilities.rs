@@ -75,6 +75,7 @@ pub const FEATURES: &[&str] = &[
     "passage_rerank",
     "process_deadline",
     "process_document",
+    "read_paging",
     "ready_for_reads",
     "reprocess_partial_failure",
     "request_size_limits",
@@ -120,6 +121,37 @@ pub fn payload() -> Value {
         "protocol_version": PROTOCOL_VERSION,
         "features": features(),
         "methods": methods(),
+        "limits": limits(),
+    })
+}
+
+/// Default page size (`num_results`) of each read that takes `num_results` as its page size and
+/// clamps it to `max_page_size`, as reported under `limits`. `knowledge_get_episodes` (`last_n`)
+/// and `knowledge_list_entities` (ADR-0667) page on their own parameters, unclamped, so they are
+/// not listed.
+const DEFAULT_PAGE_SIZES: &[(&str, u64)] = &[
+    ("knowledge_find_entities", 10),
+    ("knowledge_find_relationships", 10),
+    ("knowledge_get_edges_by_group", 1000),
+    ("knowledge_get_entity_neighbors", 50),
+    ("knowledge_get_nodes_by_group", 1000),
+    ("knowledge_list_relationships", 1000),
+    ("knowledge_walk", 100),
+];
+
+/// The read limits in force (issue #1034): the reply byte ceiling as configured, the row ceiling
+/// (none: the page size is the row bound), and the default and maximum page sizes.
+pub fn limits() -> Value {
+    let defaults: serde_json::Map<String, Value> = DEFAULT_PAGE_SIZES
+        .iter()
+        .map(|(m, n)| ((*m).to_string(), json!(n)))
+        .collect();
+    json!({
+        "response_max_bytes": crate::response_limits::configured_response_max_bytes(),
+        "response_max_bytes_setting": crate::response_limits::RESPONSE_ENV_VAR,
+        "row_ceiling": null,
+        "max_page_size": crate::read_page::MAX_PAGE_SIZE,
+        "default_page_size": defaults,
     })
 }
 

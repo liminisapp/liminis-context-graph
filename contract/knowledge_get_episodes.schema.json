@@ -154,6 +154,14 @@
           },
           "type": "array"
         },
+        "next_cursor": {
+          "description": "Present only when the reply was cut by the response-size ceiling (issue #1034): the cursor\nthat continues from the cut.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "Present (`true`) only when the reply was cut at an episode boundary by the response-size\nceiling (`LCG_RESPONSE_MAX_BYTES`, issue #1034).",
+          "type": "boolean"
+        },
         "warnings": {
           "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
           "items": {
@@ -189,6 +197,10 @@
             "string",
             "null"
           ]
+        },
+        "truncated": {
+          "description": "Present (`true`) only when the reply was cut at an episode boundary by the response-size\nceiling (`LCG_RESPONSE_MAX_BYTES`, issue #1034); `next_cursor` then continues from the cut.",
+          "type": "boolean"
         },
         "warnings": {
           "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",

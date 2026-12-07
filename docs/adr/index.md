@@ -218,6 +218,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [1012](1012-concurrent-consolidation-of-distinct-entities.md) | Concurrent Summary Consolidation of Distinct Entities Within a Unit | 2026-12-03 |
 | [1015](1015-shared-transient-retry-for-extractor-backends.md) | One Transient-Failure Retry Policy for Every Extractor Backend | 2026-12-03 |
 | [1033](1033-lean-edge-and-entity-reads.md) | Lean Edge and Entity Reads: Opt-In Endpoint Mentions, Capped Entity Mentions, `fields` | 2026-12-04 |
+| [1034](1034-read-paging-and-response-size-guard.md) | Read Paging and a Reply-Size Guard | 2026-12-05 |
 
 ## Historical numbering
 

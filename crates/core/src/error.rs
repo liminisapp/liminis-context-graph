@@ -62,6 +62,32 @@ pub enum Error {
     #[error("invalid `_strict`: expected a JSON boolean (true/false), got {got}")]
     InvalidStrict { got: String },
 
+    /// A read's reply would exceed `LCG_RESPONSE_MAX_BYTES` and the read cannot be cut at an item
+    /// boundary (issue #1034, ADR-1034), or one item alone exceeds it. Nothing oversized is ever
+    /// written. Reported as `-32007` with `reason: "response_too_large"`.
+    #[error(
+        "response too large: the reply to {method} would be {actual_bytes} bytes, over the \
+         {limit_bytes}-byte limit set by {setting}{hint}"
+    )]
+    ResponseTooLarge {
+        method: String,
+        limit_bytes: usize,
+        actual_bytes: usize,
+        setting: &'static str,
+        hint: String,
+    },
+
+    /// A paging `cursor` is malformed, was minted by another method, or was minted for a different
+    /// set of membership- or order-affecting params (issue #1034). Reported as `-32602` with
+    /// `reason: "invalid_cursor"`.
+    #[error("invalid cursor: {0}")]
+    InvalidCursor(String),
+
+    /// A param of a paged read has an invalid value (issue #1034): a non-positive `num_results`, a
+    /// bad filter value or timestamp. Reported as `-32602` with `reason: "invalid_params"`.
+    #[error("invalid param: {0}")]
+    InvalidArgument(String),
+
     /// An error produced once and shared by several requests (issue #914): a joined
     /// `knowledge_process_chunk` receives the failure of the request it joined. Forwards `Display`;
     /// the IPC layer looks through it so structured codes are preserved.
