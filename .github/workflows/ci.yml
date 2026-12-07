@@ -170,6 +170,23 @@ jobs:
       - name: recompile-guard self-test
         run: scripts/test-assert-no-compiling.sh
 
+      # #1021: the guard that proves the test compile reuses the release build (ADR-1021).
+      - name: test-build-reuse guard self-test
+        run: scripts/test-assert-test-build-reused.sh
+
+      # #1021 / ADR-1021: the shipped binary must never carry tokio's `test-util` (paused-time
+      # clock control). `-e normal,build,features` leaves dev-dependency edges out of the tree,
+      # so this is the release feature set, not the test one.
+      - name: shipped binary has no tokio test-util
+        run: |
+          set -euo pipefail
+          cargo tree --workspace -e normal,build,features > /tmp/release-features.txt
+          if grep -n 'test-util' /tmp/release-features.txt; then
+            echo "ERROR: the shipped binaries' feature tree contains test-util (ADR-1021)"
+            exit 1
+          fi
+          echo "OK: no test-util in the release feature tree"
+
       # #690: the release workflow's prebuilt-liblbug prefetch (retry, key shape, fail-fast).
       - name: fetch-lbug-prebuilt self-test
         run: scripts/test-fetch-lbug-prebuilt.sh
@@ -250,6 +267,9 @@ jobs:
     if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.lint.result == 'success'"
     outputs:
       cache-hit: ${{ steps.lbug-cache.outputs.cache-hit }}
+      # #1021: sha256 of target/release/liminis-context-graph after `cargo build --release`;
+      # each e2e job recomputes it after download and fails on a mismatch.
+      ship-sha256: ${{ steps.ship-hash.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -386,6 +406,17 @@ jobs:
       - name: cargo build --release
         run: cargo build --release
 
+      # #1021 / FR-009: fingerprint the shipped binary now, before the test compile. It is
+      # compared again after `cargo test --no-run` (which, with a different feature set, used
+      # to overwrite this file with a test-featured build) and in every e2e job after download.
+      - name: Record the shipped binary's sha256 (after cargo build --release)
+        id: ship-hash
+        run: |
+          set -euo pipefail
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) after cargo build --release: $h"
+          echo "sha256=$h" >> "$GITHUB_OUTPUT"
+
       # The permanent pre-tag regression guard. `release.yml`'s build-local-artifacts
       # is gated off on PRs and every ci.yml job runs on ubuntu-latest, so the release
       # binary is otherwise linked for the first time by the release itself — which is
@@ -411,6 +442,29 @@ jobs:
       # e.g. `real_corpus_e2e-<hash>`, so the path isn't guessable ahead of time).
       - name: cargo test --release --no-run (compile e2e + all other test binaries)
         run: cargo test --release --no-run --message-format=json > /tmp/cargo-test-no-run.json
+
+      # #1021 / FR-005, FR-006, FR-009: the test compile must build ONLY test targets. Any
+      # dependency, workspace lib or bin that `cargo build --release` already built and that
+      # was compiled again means a dev-dependency changed its feature set, so the shipped
+      # binary would not be the one the tests ran against. Uses cargo's JSON (`fresh`,
+      # `profile.test`), not a log grep: `Compiling lcg-core` is printed legitimately for test
+      # units. See scripts/assert-test-build-reused.sh and ADR-1021.
+      - name: Assert the test compile reused the release build (#1021)
+        run: |
+          set -euo pipefail
+          cargo tree --workspace -e normal,build --prefix none --format '{p}' > /tmp/release-pkgs.txt
+          scripts/assert-test-build-reused.sh /tmp/cargo-test-no-run.json /tmp/release-pkgs.txt
+
+      - name: Assert the shipped binary is byte-identical after the test compile (#1021)
+        run: |
+          set -euo pipefail
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) after cargo test --no-run:  $h"
+          echo "sha256(target/release/liminis-context-graph) after cargo build --release: ${{ steps.ship-hash.outputs.sha256 }}"
+          if [ "$h" != "${{ steps.ship-hash.outputs.sha256 }}" ]; then
+            echo "::error::the test compile changed the shipped binary; the e2e jobs would not run the binary we ship"
+            exit 1
+          fi
 
       # Stages exactly the six binaries the five e2e jobs need (FR-002/FR-004) under
       # fixed names, so the artifact transferred below is tens/hundreds of MB, not the
