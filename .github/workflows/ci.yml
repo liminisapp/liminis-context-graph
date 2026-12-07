@@ -713,6 +713,13 @@ jobs:
       # `ESC[1mESC[92m   CompilingESC[0m crate` — a colour reset sits between `Compiling`
       # and the space — so it never matched, and it reported "full cache hit" on a run that
       # rebuilt all ~233 crates. The script strips ANSI and anchors on the line start.
+      #
+      # #1021: this still covers BOTH cargo-test-all.sh invocations, with no allow-list. The
+      # paused-time pass (invocation 2) does recompile tokio's closure and lcg-core's lib, but
+      # build-release already ran it (`scripts/cargo-test-all.sh --release --no-run`) and its
+      # outputs sit in the restored artifact under their own metadata hashes, next to
+      # invocation 1's. Here it is fresh like everything else; a `Compiling` line from either
+      # pass means the restore failed.
       - name: Assert no workspace code recompiled after restoring build-release's output (FR-006)
         run: scripts/assert-no-compiling.sh /tmp/build.log
 
