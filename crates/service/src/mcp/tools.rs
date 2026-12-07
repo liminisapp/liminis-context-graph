@@ -283,7 +283,7 @@ fn prune_orphans_prop() -> Value {
     })
 }
 
-/// The full, ordered registry — one entry per `knowledge_*` dispatch method (62 total),
+/// The full, ordered registry — one entry per `knowledge_*` dispatch method (64 total),
 /// matching FR-004's scope table exactly.
 pub fn registry() -> Vec<ToolSpec> {
     vec![
@@ -1494,7 +1494,16 @@ pub fn registry() -> Vec<ToolSpec> {
                            batch roughly (items x per-extraction time) / N plus slack. \
                            `deadline_ms` and `extraction_concurrency` are batch-level only. \
                            Over the raw socket (not MCP), `_progress_token` streams one `item` \
-                           progress frame per item, in list order. At most 1000 items per call.",
+                           progress frame per item, in list order. At most 1000 items per call. \
+                           With `detach: true` (issue #1039, feature `detached_batch`) the call \
+                           validates the whole request, returns `{job_id, total}` at once and \
+                           runs the batch in the background, so it survives a disconnect: poll \
+                           `knowledge_job_status`, stop it with `knowledge_job_cancel`. One \
+                           detached job runs per service; a second is refused naming the \
+                           running `job_id`. A job does not survive a service restart: resubmit \
+                           the same batch (committed units are adopted, unchanged documents are \
+                           no-ops). Needs a running socket service (`--connect` forwards it; a \
+                           standalone MCP process refuses it).",
             scope: Scope::Write,
             input_schema: || {
                 json!({
@@ -1515,9 +1524,58 @@ pub fn registry() -> Vec<ToolSpec> {
                             }
                         },
                         "extraction_concurrency": {"type": "integer", "description": "Extractions in flight at once across the whole batch (default LCG_EXTRACTION_CONCURRENCY, else 4; values below 1 mean 1, the maximum is 32)."},
-                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget for the whole batch in milliseconds. Unfinished items come back as error (started) or not_run; extractions not yet committed are discarded."}
+                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget for the whole batch in milliseconds. Unfinished items come back as error (started) or not_run; extractions not yet committed are discarded."},
+                        "detach": {"type": "boolean", "description": "Issue #1039: run the batch as a background job that a disconnect does not cancel. Returns {job_id, total}; poll knowledge_job_status. Default false."}
                     },
                     "required": ["items"]
+                })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_job_status",
+            description: "Read the state of a detached ingest job (issue #1039, feature \
+                           `detached_batch`) started by `knowledge_process_batch` with \
+                           `detach: true`: `state` (`running`, `completed`, `cancelled` or \
+                           `failed`), the batch's `counts` and `extraction_concurrency`, and the \
+                           per-item entries completed so far, in list order and in the batch \
+                           result's shape. `cursor` / `num_results` page the entries; \
+                           `next_cursor` is present while more entries exist or the job still \
+                           runs, so pass it back to keep your place. A finished job also carries \
+                           `success`, `duration_seconds` and (when set) `deadline_exceeded`. An \
+                           unknown or expired `job_id` is invalid-params; one issued before a \
+                           service restart is a `job_not_found` error with the service start \
+                           time: resubmit the batch. Finished jobs are kept for 1 hour, the last \
+                           16.",
+            scope: Scope::Read,
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string", "description": "The job_id returned by knowledge_process_batch with detach: true."},
+                        "cursor": {"type": "string", "description": "next_cursor of the previous page."},
+                        "num_results": {"type": "integer", "minimum": 1, "description": "Entries per page (default: every entry released so far, cut at the reply-size limit)."}
+                    },
+                    "required": ["job_id"]
+                })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_job_cancel",
+            description: "Cancel a running detached ingest job (issue #1039, feature \
+                           `detached_batch`), with a disconnect's semantics for a connected \
+                           batch: a commit in flight finishes, unstarted items are reported \
+                           `not_run`, nothing half-committed is left, and committed items stay. \
+                           Idempotent: on a finished job it returns the final `state` with \
+                           `cancel_requested: false`. Resubmit the same batch to finish the \
+                           rest. An unknown job is an error, as for `knowledge_job_status`.",
+            scope: Scope::Write,
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string", "description": "The job_id returned by knowledge_process_batch with detach: true."}
+                    },
+                    "required": ["job_id"]
                 })
             },
         },
@@ -2751,17 +2809,17 @@ mod tests {
     #[test]
     fn registry_has_62_unique_tools() {
         let r = registry();
-        assert_eq!(r.len(), 62);
+        assert_eq!(r.len(), 64);
         let names: HashSet<&str> = r.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 62, "tool names must be unique");
+        assert_eq!(names.len(), 64, "tool names must be unique");
     }
 
     #[test]
     fn scope_bucket_sizes_match_fr_004_table() {
         let r = registry();
         let count = |s: Scope| r.iter().filter(|t| t.scope == s).count();
-        assert_eq!(count(Scope::Read), 23);
-        assert_eq!(count(Scope::Write), 21);
+        assert_eq!(count(Scope::Read), 24);
+        assert_eq!(count(Scope::Write), 22);
         assert_eq!(count(Scope::Cypher), 1);
         assert_eq!(count(Scope::Admin), 17);
     }

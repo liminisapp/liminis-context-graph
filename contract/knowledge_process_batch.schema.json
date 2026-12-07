@@ -1,5 +1,23 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BatchRan"
+        }
+      ],
+      "description": "A connected call: the batch ran to its end."
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/definitions/DetachedBatchStarted"
+        }
+      ],
+      "description": "A detached call: the job was registered."
+    }
+  ],
   "definitions": {
     "BatchCounts": {
       "description": "Item counts by outcome.",
@@ -113,51 +131,80 @@
           "type": "string"
         }
       ]
+    },
+    "BatchRan": {
+      "description": "The result of a connected `knowledge_process_batch`. A failing item is reported in `items`, not\nas a JSON-RPC error; only a malformed request (no `items`, too many, a bad `deadline_ms`) is.",
+      "properties": {
+        "counts": {
+          "$ref": "#/definitions/BatchCounts"
+        },
+        "deadline_exceeded": {
+          "description": "Present (`true`) when the batch's `deadline_ms` passed; unfinished items are `error`\n(started) or `not_run`.",
+          "type": "boolean"
+        },
+        "duration_seconds": {
+          "type": "number"
+        },
+        "extraction_concurrency": {
+          "description": "The extraction concurrency the batch ran with.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "One entry per request item, in request order.",
+          "items": {
+            "$ref": "#/definitions/BatchItemResult"
+          },
+          "type": "array"
+        },
+        "success": {
+          "description": "`true` when every item is `ok`.",
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "success",
+        "extraction_concurrency",
+        "items",
+        "counts",
+        "duration_seconds"
+      ],
+      "type": "object"
+    },
+    "DetachedBatchStarted": {
+      "description": "The reply to `knowledge_process_batch` with `detach: true` (issue #1039, ADR-1039): the batch\nwas validated and is running in the background. Poll `knowledge_job_status` with `job_id`.",
+      "properties": {
+        "job_id": {
+          "description": "Identifier to pass to `knowledge_job_status` and `knowledge_job_cancel`.",
+          "type": "string"
+        },
+        "total": {
+          "description": "Number of items in the batch.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "job_id",
+        "total"
+      ],
+      "type": "object"
     }
   },
-  "description": "Result of knowledge_process_batch: one outcome per ordered ingest item, plus counts.",
-  "properties": {
-    "counts": {
-      "$ref": "#/definitions/BatchCounts"
-    },
-    "deadline_exceeded": {
-      "description": "Present (`true`) when the batch's `deadline_ms` passed; unfinished items are `error`\n(started) or `not_run`.",
-      "type": "boolean"
-    },
-    "duration_seconds": {
-      "type": "number"
-    },
-    "extraction_concurrency": {
-      "description": "The extraction concurrency the batch ran with.",
-      "minimum": 0,
-      "type": "integer"
-    },
-    "items": {
-      "description": "One entry per request item, in request order.",
-      "items": {
-        "$ref": "#/definitions/BatchItemResult"
-      },
-      "type": "array"
-    },
-    "success": {
-      "description": "`true` when every item is `ok`.",
-      "type": "boolean"
-    },
-    "warnings": {
-      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    }
-  },
-  "required": [
-    "success",
-    "extraction_concurrency",
-    "items",
-    "counts",
-    "duration_seconds"
-  ],
-  "title": "knowledge_process_batch result",
-  "type": "object"
+  "description": "Result of knowledge_process_batch: one outcome per ordered ingest item, plus counts; or, with detach: true, the job that was started.",
+  "title": "knowledge_process_batch result"
 }

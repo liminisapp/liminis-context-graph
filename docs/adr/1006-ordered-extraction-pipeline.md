@@ -2,6 +2,8 @@
 
 > **Amended by [ADR-1012](1012-concurrent-consolidation-of-distinct-entities.md) (issue #1012):** within one unit's Phase B, summary consolidations of *distinct* entities may run concurrently (`LCG_CONSOLIDATION_CONCURRENCY`, default 4), because none reads another's result. Each entity's chain stays serial in decision order, units still resolve one at a time in order, and the graph is unchanged. "Out of scope: parallel Phase B" below now means across units.
 
+> **Extended by [ADR-1039](1039-detached-ingest-jobs.md) (issue #1039):** `knowledge_process_batch` accepts `detach: true`, running this same batch body as an in-memory background job read through `knowledge_job_status`. Ingest, ordering and commit are unchanged.
+
 **Status**: Accepted
 **Date**: 2026-12-02
 **Issue**: #1006 (implements #956, part 2)

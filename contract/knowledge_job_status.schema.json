@@ -1,0 +1,227 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "BatchCounts": {
+      "description": "Item counts by outcome.",
+      "properties": {
+        "blocked": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "not_run": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "ok",
+        "error",
+        "blocked",
+        "not_run"
+      ],
+      "type": "object"
+    },
+    "BatchItemError": {
+      "description": "A per-item error.",
+      "properties": {
+        "code": {
+          "description": "The JSON-RPC code the item's own method would have used: `-32006` deadline, `-32003`\nidentity-set change refused, `-32002` ambiguous entity, `-32001` DB unavailable, `-32000`\neverything else (including cancellation).",
+          "type": "integer"
+        },
+        "data": {
+          "description": "The structured `error.data` the item's own method would have returned, when it has one\n(for example `reason: \"deadline_exceeded\"`)."
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "BatchItemResult": {
+      "description": "One entry of the batch result, at the index of its request item.",
+      "properties": {
+        "blocked_by_item": {
+          "description": "The earliest failed item that blocked this one; present when `status` is `blocked`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "$ref": "#/definitions/BatchItemError",
+          "description": "Present when `status` is `error` or `blocked`."
+        },
+        "index": {
+          "description": "Position in the request's `items`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "`document` or `chunk` (as submitted; anything else is an `error` item).",
+          "type": "string"
+        },
+        "result": {
+          "description": "The item's result, exactly as `knowledge_process_chunk` / `knowledge_process_document`\nreturns it (an object); present when `status` is `ok`."
+        },
+        "status": {
+          "$ref": "#/definitions/BatchItemStatus"
+        }
+      },
+      "required": [
+        "index",
+        "kind",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BatchItemStatus": {
+      "description": "How one batch item ended.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Committed; `result` is the item's own method result.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed (validation, extraction or commit); `error` says why. Nothing of the item was\ncommitted beyond what its own method would leave behind.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Not committed because an earlier item for the same document or `chunk_id` failed\n(`blocked_by_item`).",
+          "type": "string"
+        },
+        {
+          "const": "not_run",
+          "description": "Never started: the batch was cancelled or hit its `deadline_ms` first.",
+          "type": "string"
+        }
+      ]
+    },
+    "IngestJobState": {
+      "description": "State of a detached ingest job.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "Still running.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "The run finished (items may still have failed: see `counts`, or hit the deadline).",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "`knowledge_job_cancel` or service shutdown stopped it before every item finished.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The job task itself failed (a panic or abort); `error` says so. Entries completed so far\nstay readable.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "description": "Result of knowledge_job_status: the state of a detached ingest job and a page of its list-ordered entries.",
+  "properties": {
+    "cancel_requested": {
+      "description": "Present (`true`) once `knowledge_job_cancel` asked the job to stop.",
+      "type": "boolean"
+    },
+    "counts": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BatchCounts"
+        }
+      ],
+      "description": "Tallies over the entries released so far (all of them, not just this page)."
+    },
+    "deadline_exceeded": {
+      "description": "Present (`true`) when the batch's `deadline_ms` passed.",
+      "type": "boolean"
+    },
+    "duration_seconds": {
+      "description": "Finished jobs only: the run's wall-clock duration.",
+      "type": "number"
+    },
+    "elapsed_seconds": {
+      "description": "Seconds since the job started, or its duration once finished.",
+      "type": "number"
+    },
+    "error": {
+      "description": "`failed` jobs: what happened.",
+      "type": "string"
+    },
+    "extraction_concurrency": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "items": {
+      "description": "This page's entries, in list order. An entry is released once items `0..=index` all have\nan outcome, appended once and never changed.",
+      "items": {
+        "$ref": "#/definitions/BatchItemResult"
+      },
+      "type": "array"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "next_cursor": {
+      "description": "Pass as `cursor` for the next page. Present while more entries are released than this page\nholds, or while the job still runs (so a poller keeps its place); absent once a finished\njob's last entry has been returned.",
+      "type": "string"
+    },
+    "started_at": {
+      "description": "When the job started (RFC 3339, UTC).",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/definitions/IngestJobState"
+    },
+    "success": {
+      "description": "Finished jobs only: `true` when every item is `ok`.",
+      "type": "boolean"
+    },
+    "total": {
+      "description": "Number of items in the batch.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "job_id",
+    "state",
+    "total",
+    "counts",
+    "extraction_concurrency",
+    "started_at",
+    "elapsed_seconds",
+    "items"
+  ],
+  "title": "knowledge_job_status result",
+  "type": "object"
+}

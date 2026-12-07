@@ -1244,6 +1244,15 @@ async fn run_socket_service(
         }
     };
 
+    // Detached ingest jobs (issue #1039, ADR-1039): their tokens descend from `cancel_token`, so
+    // they are already stopping. Await them (an in-flight commit must finish, never be dropped
+    // half-done) and abort only after the timeout; they hold Arc<Db> clones, which must be
+    // released before AppState drops (ADR-0003/0017).
+    state
+        .ingest_jobs
+        .drain(Duration::from_millis(shutdown_timeout_ms))
+        .await;
+
     // Abort any background rebuild tasks (they hold Arc<Db> clones).
     {
         let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
@@ -1327,6 +1336,10 @@ async fn run_mcp_standalone(
         reason: None,
         detail: None,
     });
+
+    // Standalone MCP refuses `detach`, so no ingest job exists here; drain anyway so the
+    // invariant ("no task holds the Db past this point") does not depend on that refusal.
+    state.ingest_jobs.drain(Duration::from_secs(5)).await;
 
     {
         let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();

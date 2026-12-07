@@ -397,4 +397,37 @@ mod tests {
             "{v}"
         );
     }
+
+    /// Issue #1039: `--connect` forwards `detach` to the daemon unchanged (the daemon owns the
+    /// job); a stub that echoes the request's params shows it arrives.
+    #[tokio::test]
+    async fn detach_is_forwarded_to_the_daemon_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("echo.sock").to_string_lossy().to_string();
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(sock);
+            let mut line = String::new();
+            r.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({"jsonrpc": "2.0", "id": req["id"], "result": {
+                "method": req["method"], "params": req["params"]}});
+            let mut out = serde_json::to_string(&reply).unwrap();
+            out.push('\n');
+            r.get_mut().write_all(out.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let backend = AttachedBackend::new_lazy(&path);
+        let resp = backend
+            .call(
+                "knowledge_process_batch",
+                json!({"detach": true, "items": [{"kind": "chunk", "params": {}}]}),
+                None,
+            )
+            .await;
+        let v = serde_json::to_value(&resp).unwrap();
+        assert_eq!(v["result"]["method"], "knowledge_process_batch", "{v}");
+        assert_eq!(v["result"]["params"]["detach"], true, "{v}");
+    }
 }

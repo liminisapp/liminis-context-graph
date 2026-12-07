@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "IngestJobState": {
+      "description": "State of a detached ingest job.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "Still running.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "The run finished (items may still have failed: see `counts`, or hit the deadline).",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "`knowledge_job_cancel` or service shutdown stopped it before every item finished.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The job task itself failed (a panic or abort); `error` says so. Entries completed so far\nstay readable.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "description": "Result of knowledge_job_cancel: the job's state and whether cancellation is requested.",
+  "properties": {
+    "cancel_requested": {
+      "description": "`true` while the job is running and cancellation is requested; `false` for a job that had\nalready finished.",
+      "type": "boolean"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "state": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/IngestJobState"
+        }
+      ],
+      "description": "`running` when the cancellation was just requested (the job finishes its in-flight commit\nand reports the rest `not_run`); otherwise the job's final state."
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "job_id",
+    "state",
+    "cancel_requested"
+  ],
+  "title": "knowledge_job_cancel result",
+  "type": "object"
+}

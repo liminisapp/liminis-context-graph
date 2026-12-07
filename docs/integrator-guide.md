@@ -287,6 +287,44 @@ remembering that summary consolidation (`LCG_CONSOLIDATION_CONCURRENCY`) adds it
 top. See [Parallel extraction and ordered batches](ipc-mcp-reference.md#parallel-extraction-and-ordered-batches-issue-1006-feature-ordered_ingest)
 and [ADR-1006](adr/1006-ordered-extraction-pipeline.md).
 
+### Syncing a large corpus: detached batch, poll, resubmit
+
+A multi-hour sync should not need one socket held open. Submit the list with `detach: true`
+(feature `detached_batch`), keep the `job_id`, and disconnect if you like:
+
+```python
+job = call("knowledge_process_batch", {"detach": True, "items": items, "extraction_concurrency": 4})
+cursor = None
+while True:
+    try:
+        page = call("knowledge_job_status", {"job_id": job["job_id"], "cursor": cursor})
+    except JobNotFound:            # error.data.reason == "job_not_found": the service restarted
+        job = call("knowledge_process_batch", {"detach": True, "items": items})   # resubmit the same list
+        cursor = None
+        continue
+    handle(page["items"])          # list order, each entry once
+    cursor = page.get("next_cursor", cursor)
+    if page["state"] != "running" and "next_cursor" not in page:
+        break
+    time.sleep(5)
+```
+
+- **One job at a time.** A second detached call is refused with `ingest_job_running` and the running
+  `job_id`; poll that job, or `knowledge_job_cancel` it.
+- **Restarts.** A job lives in the service's memory. After a restart `knowledge_job_status` returns
+  `job_not_found` (with `service_started_at`). Resubmit the **same** list: units that committed are
+  adopted and unchanged documents are no-ops, so only unfinished work is redone. The same applies
+  after `knowledge_job_cancel`.
+- **Finished jobs expire** after 1 hour or when 16 newer ones finish; read the result before then.
+- **Health.** While the job runs `health_check` is `busy` with `activity: "ingesting"` (and `ok` and
+  `ready_for_reads` still `true`). Do not restart the service for it; `knowledge_status` shows the
+  same `job_id` and `progress`.
+- Use a socket service (or `--connect`). A standalone `--mcp-stdio` process exits with its client
+  and refuses `detach`.
+
+See [Detached batches](ipc-mcp-reference.md#detached-batches-issue-1039-feature-detached_batch) and
+[ADR-1039](adr/1039-detached-ingest-jobs.md).
+
 ## Search
 
 Two searches, for two questions.

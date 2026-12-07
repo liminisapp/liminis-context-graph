@@ -183,11 +183,11 @@ pub struct BatchCounts {
     pub not_run: u64,
 }
 
-/// Result of `knowledge_process_batch`. A failing item is reported in `items`, not as a
-/// JSON-RPC error; only a malformed request (no `items`, too many, a bad `deadline_ms`) is.
+/// The result of a connected `knowledge_process_batch`. A failing item is reported in `items`, not
+/// as a JSON-RPC error; only a malformed request (no `items`, too many, a bad `deadline_ms`) is.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
-pub struct ProcessBatchResult {
+pub struct BatchRan {
     /// `true` when every item is `ok`.
     pub success: bool,
     /// The extraction concurrency the batch ran with.
@@ -200,6 +200,99 @@ pub struct ProcessBatchResult {
     /// (started) or `not_run`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deadline_exceeded: Option<bool>,
+}
+
+/// The reply to `knowledge_process_batch` with `detach: true` (issue #1039, ADR-1039): the batch
+/// was validated and is running in the background. Poll `knowledge_job_status` with `job_id`.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct DetachedBatchStarted {
+    /// Identifier to pass to `knowledge_job_status` and `knowledge_job_cancel`.
+    pub job_id: String,
+    /// Number of items in the batch.
+    pub total: u64,
+}
+
+/// Result of `knowledge_process_batch`: the full batch result, or, with `detach: true`, the job
+/// that was started. The two are told apart by `job_id` (only the detached reply has it).
+#[derive(JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+pub enum ProcessBatchResult {
+    /// A connected call: the batch ran to its end.
+    Ran(BatchRan),
+    /// A detached call: the job was registered.
+    Started(DetachedBatchStarted),
+}
+
+/// State of a detached ingest job.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum IngestJobState {
+    /// Still running.
+    Running,
+    /// The run finished (items may still have failed: see `counts`, or hit the deadline).
+    Completed,
+    /// `knowledge_job_cancel` or service shutdown stopped it before every item finished.
+    Cancelled,
+    /// The job task itself failed (a panic or abort); `error` says so. Entries completed so far
+    /// stay readable.
+    Failed,
+}
+
+/// Result of `knowledge_job_status`: the state of a detached ingest job and a page of its
+/// list-ordered entries (each in the shape `knowledge_process_batch` reports it).
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct JobStatusResult {
+    pub job_id: String,
+    pub state: IngestJobState,
+    /// Number of items in the batch.
+    pub total: u64,
+    /// Tallies over the entries released so far (all of them, not just this page).
+    pub counts: BatchCounts,
+    pub extraction_concurrency: u64,
+    /// When the job started (RFC 3339, UTC).
+    pub started_at: String,
+    /// Seconds since the job started, or its duration once finished.
+    pub elapsed_seconds: f64,
+    /// This page's entries, in list order. An entry is released once items `0..=index` all have
+    /// an outcome, appended once and never changed.
+    pub items: Vec<BatchItemResult>,
+    /// Pass as `cursor` for the next page. Present while more entries are released than this page
+    /// holds, or while the job still runs (so a poller keeps its place); absent once a finished
+    /// job's last entry has been returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// Finished jobs only: `true` when every item is `ok`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<bool>,
+    /// Finished jobs only: the run's wall-clock duration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    /// Present (`true`) when the batch's `deadline_ms` passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline_exceeded: Option<bool>,
+    /// `failed` jobs: what happened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Present (`true`) once `knowledge_job_cancel` asked the job to stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel_requested: Option<bool>,
+}
+
+/// Result of `knowledge_job_cancel`.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct JobCancelResult {
+    pub job_id: String,
+    /// `running` when the cancellation was just requested (the job finishes its in-flight commit
+    /// and reports the rest `not_run`); otherwise the job's final state.
+    pub state: IngestJobState,
+    /// `true` while the job is running and cancellation is requested; `false` for a job that had
+    /// already finished.
+    pub cancel_requested: bool,
 }
 
 /// Result of `knowledge_process_document`: the report of one document ingest.
@@ -907,7 +1000,23 @@ pub(super) fn schemas() -> Vec<(&'static str, Value)> {
             schema_of::<ProcessBatchResult>(
                 "knowledge_process_batch",
                 "Result of knowledge_process_batch: one outcome per ordered ingest item, plus \
-                 counts.",
+                 counts; or, with detach: true, the job that was started.",
+            ),
+        ),
+        (
+            "knowledge_job_status",
+            schema_of::<JobStatusResult>(
+                "knowledge_job_status",
+                "Result of knowledge_job_status: the state of a detached ingest job and a page \
+                 of its list-ordered entries.",
+            ),
+        ),
+        (
+            "knowledge_job_cancel",
+            schema_of::<JobCancelResult>(
+                "knowledge_job_cancel",
+                "Result of knowledge_job_cancel: the job's state and whether cancellation is \
+                 requested.",
             ),
         ),
         (
