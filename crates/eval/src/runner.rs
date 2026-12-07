@@ -279,11 +279,6 @@ pub struct BackendRunResult {
     pub missing_summary: MissingSummaryCounts,
 }
 
-/// Runs `extractor` over every chunk in `chunks`, sequentially (a corpus run is already
-/// bounded by the default 50-chunk subset; sequential execution keeps rate-limit/latency
-/// measurement simple and avoids surprising a locally-hosted single-worker backend with
-/// concurrent load).
-///
 /// The exact `ExtractOptions` `run_backend` hands the extractor for `chunk` (#1031). `pub` so
 /// `plan::resolve`'s cassette-coverage guard derives the same cassette key a replay will look
 /// up — one construction site, so the guard cannot drift from the run.
@@ -303,6 +298,11 @@ pub fn extract_options_for<'a>(
     }
 }
 
+/// Runs `extractor` over every chunk in `chunks`, sequentially (a corpus run is already
+/// bounded by the default 50-chunk subset; sequential execution keeps rate-limit/latency
+/// measurement simple and avoids surprising a locally-hosted single-worker backend with
+/// concurrent load).
+///
 /// `ontology` is threaded into `ExtractOptions.ontology` on every call (FR-001); pass `None`
 /// for freeform extraction, exactly as before this parameter existed.
 pub async fn run_backend(
