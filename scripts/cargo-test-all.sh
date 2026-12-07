@@ -11,9 +11,10 @@
 #      `required-features`.
 #   2. `cargo test -p lcg-core --features paused-time-tests --lib --test extractor_retry`:
 #      the paused-time tests (`start_paused`, i.e. tokio `test-util`) in lcg-core's src/ unit
-#      tests and in `extractor_retry`. This recompiles tokio's reverse-dependency closure and
-#      lcg-core's lib once, deliberately; it selects neither lcg-service nor lcg-eval, so the
-#      shipped service binary is untouched.
+#      tests and in `extractor_retry`. This recompiles lcg-core's lib once, deliberately, and every crate whose features
+#      differ under `-p lcg-core` (tokio's reverse-dependency closure, plus crates such as syn
+#      and serde whose extra features come only from lcg-service/lcg-eval). It selects neither
+#      lcg-service nor lcg-eval, so the shipped service binary is untouched.
 #
 # Every argument is forwarded to both invocations, so `--release`, `-v`, `--no-run`,
 # `--message-format=json` and `-- <test args>` behave as they do for plain `cargo test`.

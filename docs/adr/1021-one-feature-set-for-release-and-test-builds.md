@@ -48,15 +48,18 @@ The critical path of a CI run on `main` was ~25 minutes (run 47268926737): `buil
    - `scripts/cargo-test-all.sh` is the one definition of the suite: invocation 1
      `cargo test --workspace` (release features, reuses `cargo build --release`) and invocation 2
      `cargo test -p lcg-core --features paused-time-tests --lib --test extractor_retry`, a bounded second
-     pass that recompiles tokio's reverse-dependency closure and lcg-core's lib once and selects
-     neither lcg-service nor lcg-eval. `build-release`, `test` and the local pre-commit gate all call it.
+     pass that recompiles lcg-core's lib and the crates whose features differ under that narrower package
+     selection (tokio's reverse-dependency closure, plus `syn`, `serde` and friends, because
+     lcg-service/lcg-eval enable features such as `syn/visit-mut` and `serde/rc` that `-p lcg-core`
+     does not), and selects neither lcg-service nor lcg-eval. The `--timings` report decides whether to
+     resolve it as `--workspace` instead. `build-release`, `test` and the local pre-commit gate all call it.
 3. **Guards.**
    - `scripts/assert-test-build-reused.sh` reads the `--message-format=json` stream of the test
      compile and fails, naming the packages, on any non-fresh `compiler-artifact` that is not a test,
      bench or example target and whose package is in the release set
      (`cargo tree -e normal,build`). A log grep for `Compiling` cannot do this: cargo prints
-     `Compiling lcg-core` for legitimate test units. Invocation 2 allow-lists tokio's reverse
-     dependencies. The R-003 bench compile in `post-test-checks` runs the same guard. Self-tested in `lint`.
+     `Compiling lcg-core` for legitimate test units. Invocation 2 allows every release-set crate except
+     lcg-service and lcg-eval, which it does not select. The R-003 bench compile in `post-test-checks` runs the same guard. Self-tested in `lint`.
    - `lint` asserts that `cargo tree -e normal,build,features` contains no `test-util`.
    - `build-release` logs `sha256sum target/release/liminis-context-graph` after `cargo build
      --release` and after the test compile and fails if they differ; the value is a job output and each

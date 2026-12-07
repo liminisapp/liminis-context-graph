@@ -464,11 +464,15 @@ jobs:
           # release-set crate. Only test targets and dev-only crates (criterion, jsonschema,
           # tempfile, ...) may compile.
           scripts/assert-test-build-reused.sh /tmp/cargo-test-json/invocation-1.json /tmp/release-pkgs.txt
-          # Invocation 2 (paused-time tests): turns on tokio/test-util on purpose, so tokio and
-          # its reverse dependencies compile again. Nothing else may.
-          cargo tree --workspace -e normal,build -i tokio --prefix none --format '{p}' > /tmp/tokio-closure.txt
+          # Invocation 2 (paused-time tests, `-p lcg-core --features paused-time-tests`): it
+          # turns on tokio/test-util on purpose, and selecting only lcg-core also narrows cargo's
+          # feature resolution (syn/visit-mut, tokio/full, serde/rc come only from lcg-service and
+          # lcg-eval), so third-party crates and lcg-core's lib may compile again. What must not:
+          # lcg-service and lcg-eval, which this invocation does not select, so the shipped service
+          # binary stays untouched (the sha256 check below also covers it).
+          grep -vE '^(lcg-service|lcg-eval) ' /tmp/release-pkgs.txt > /tmp/inv2-allow.txt
           scripts/assert-test-build-reused.sh /tmp/cargo-test-json/invocation-2.json /tmp/release-pkgs.txt \
-            --allow /tmp/tokio-closure.txt
+            --allow /tmp/inv2-allow.txt
 
       - name: Assert the shipped binary is byte-identical after the test compile (#1021)
         run: |
