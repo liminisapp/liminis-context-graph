@@ -102,8 +102,12 @@
           "type": "string"
         },
         "belief": {
-          "$ref": "#/definitions/GraphBelief",
-          "description": "Belief annotation; present only when `believed_only` or `as_of` was passed."
+          "allOf": [
+            {
+              "$ref": "#/definitions/GraphBelief"
+            }
+          ],
+          "description": "Belief annotation; always present on this read."
         },
         "corroboration": {
           "description": "Distinct corroborating documents (primary plus external).",
@@ -116,21 +120,14 @@
           "type": "string"
         },
         "episode_source_descriptions": {
-          "description": "`source_description` of each episode in `episodes`, index-aligned with it (an episode that\nno longer exists, or has no description, gives `\"\"`). Omitted whenever `episodes` is.\nReturned by `knowledge_list_relationships` and `knowledge_get_entity_neighbors`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "episode_uuids": {
-          "description": "Episodes mentioning either endpoint entity (deduplicated): endpoint mentions, NOT\nprovenance. Use `episodes` (with `episode_source_descriptions`) or\n`belief.producing_episode_uuids` for provenance. **Opt-in** (issue #1033): present only\nwith `include: [\"endpoint_mentions\"]`, and then populated only by\n`knowledge_list_relationships` and `knowledge_get_entity_neighbors` (empty otherwise).\nUncapped.",
+          "description": "`source_description` of each episode in `episodes`, index-aligned with it.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "episodes": {
-          "description": "The producing episode(s): provenance. Omitted when empty, and not read by every method;\n`knowledge_list_relationships` and `knowledge_get_entity_neighbors` return it, with\n`episode_source_descriptions` index-aligned beside it. Unlike `episode_uuids`, these are\nthe episodes that produced this edge, not the ones that mention its endpoints.",
+          "description": "The producing episode(s): the fact's own provenance. Omitted when the edge has none.\nEndpoint mentions (`episode_uuids`, `source_descriptions`) are never part of a fact here.",
           "items": {
             "type": "string"
           },
@@ -149,7 +146,7 @@
           "type": "string"
         },
         "invalid_at": {
-          "description": "When the fact stopped being true, or `null` while it still holds. Database `TIMESTAMP`.",
+          "description": "When the fact stopped being true, or `null` while it still holds.",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
@@ -157,7 +154,7 @@
           ]
         },
         "name": {
-          "description": "The edge's stored name (`RelatesToNode_.name`): `<source name> → <target name>` for an\nextracted edge, not the reclassifiable `relation_type`.",
+          "description": "The edge's stored name (`RelatesToNode_.name`).",
           "type": "string"
         },
         "relation_type": {
@@ -166,14 +163,6 @@
             "string",
             "null"
           ]
-        },
-        "source_descriptions": {
-          "description": "`source_description` of each episode in `episode_uuids`; present only with the include.",
-          "items": {
-            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
-            "type": "string"
-          },
-          "type": "array"
         },
         "source_node_uuid": {
           "description": "UUID of the source entity.",
@@ -196,7 +185,7 @@
           "type": "string"
         },
         "valid_at": {
-          "description": "When the fact became true in the world, or `null` when unknown. Database `TIMESTAMP`.",
+          "description": "When the fact became true in the world, or `null` when unknown.",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
@@ -225,6 +214,7 @@
         "invalid_at",
         "attributes",
         "relation_type",
+        "belief",
         "support",
         "corroboration"
       ],

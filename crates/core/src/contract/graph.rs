@@ -363,8 +363,46 @@ pub struct ContextExcerpt {
 #[derive(JsonSchema)]
 #[allow(dead_code)]
 pub struct ContextFact {
-    #[serde(flatten)]
-    pub edge: GraphEdge,
+    /// Edge UUID.
+    pub uuid: String,
+    /// The edge's stored name (`RelatesToNode_.name`).
+    pub name: String,
+    /// UUID of the source entity.
+    pub source_node_uuid: String,
+    /// UUID of the target entity.
+    pub target_node_uuid: String,
+    /// Group the edge belongs to.
+    pub group_id: String,
+    /// The fact text.
+    pub fact: String,
+    /// Database `TIMESTAMP` the edge was created at (caller-supplied event time).
+    pub created_at: ZonelessTimestamp,
+    /// Service-clock time the edge was first written (issue #673), zone-less like `created_at`;
+    /// the empty string for a row written before the column existed.
+    pub ingested_at: String,
+    /// When the fact became true in the world, or `null` when unknown.
+    pub valid_at: Nullable<ZonelessTimestamp>,
+    /// When the fact stopped being true, or `null` while it still holds.
+    pub invalid_at: Nullable<ZonelessTimestamp>,
+    /// JSON object serialized as a string.
+    pub attributes: String,
+    /// The canonical relation type, or `null` for an unclassified edge.
+    pub relation_type: Nullable<String>,
+    /// The producing episode(s): the fact's own provenance. Omitted when the edge has none.
+    /// Endpoint mentions (`episode_uuids`, `source_descriptions`) are never part of a fact here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episodes: Option<Vec<String>>,
+    /// `source_description` of each episode in `episodes`, index-aligned with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_source_descriptions: Option<Vec<String>>,
+    /// `assertion` or `cross_group` for a fact with no producing episode; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warrant: Option<String>,
+    /// `text` or `reference_time`; omitted when not applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_at_source: Option<String>,
+    /// Belief annotation; always present on this read.
+    pub belief: GraphBelief,
     /// Distinct supporting documents per origin, as `knowledge_find_relationships` reports them.
     pub support: super::find::Support,
     /// Distinct corroborating documents (primary plus external).
