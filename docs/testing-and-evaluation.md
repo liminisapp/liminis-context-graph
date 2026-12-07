@@ -38,8 +38,12 @@ Set `LCG_RECORD_LLM=<path>` and run a real ingest (`ANTHROPIC_API_KEY` or a loca
 still be configured normally — recording wraps whichever provider is resolved). Every extraction
 call — `knowledge_add_episode`'s entity/edge extraction, the type classification calls of
 `knowledge_reprocess_entity_types` and `knowledge_reprocess_relation_types`, entity-summary
-consolidation, and the LLM duplicate judge (with `LCG_DEDUP_LLM` on) — appends one line to `<path>`. Re-running recording against an existing
-path always **appends**, never truncates, matching the WAL's convention.
+consolidation, and the LLM duplicate judge (with `LCG_DEDUP_LLM` on) — appends one line to `<path>`. A request key the recording process has already written is
+written only once: replay looks keys up without consuming them, so one record serves every
+repeat, and the live caller still gets its response. Re-running recording against an existing
+path always **appends**, never truncates, matching the WAL's convention. The repeat check is per
+process, so an appended re-recording can still leave an exact duplicate line, which loads with a
+warning (see Guards below).
 
 ### Replaying
 
@@ -250,15 +254,16 @@ decision, a cassette backend's on-disk record count, and the requested scope (`-
 or the full corpus) — and prints the plan without making a single outbound call. It also
 names any guard that would abort a real run: two backends resolving to the same cassette
 (by path or by byte-identical content), or a cassette that's corrupt or has a duplicate
-key. `--dry-run` itself always exits 0 for a syntactically valid invocation, even when the
+key with a different response. `--dry-run` itself always exits 0 for a syntactically valid invocation, even when the
 plan shows a guard that would abort a real run — the point is to see the plan, not to run
 the guard as a separate pass-fail check. Combining `--dry-run` with `--record-cassette`
 writes nothing.
 
 These are the same guards a real run enforces unconditionally before touching the network:
-a duplicate-keyed or otherwise corrupt cassette is rejected at load time (distinguishable by
-error type — `Error::CassetteDuplicateKey` vs. `Error::CassetteCorrupt` — not just by exit
-code), and two cassette backends that would make the comparison degenerate (identical path
+a cassette that repeats a key with a *different* response, or is otherwise corrupt, is rejected
+at load time (distinguishable by error type — `Error::CassetteDuplicateKey` vs.
+`Error::CassetteCorrupt` — not just by exit code). A repeated key with an identical parsed
+response is harmless: it loads once and a warning names the file, the key and the line numbers, and two cassette backends that would make the comparison degenerate (identical path
 or identical content) are rejected before any extraction happens. A cassette covering fewer
 chunks than the requested scope is not an abort condition — it's reported as a coverage
 note, since the shortfall already shows up honestly in `error_rate`. `--dry-run` and a real
