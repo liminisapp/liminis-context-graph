@@ -43,8 +43,8 @@ fn standalone_lists_and_calls_read_and_write_tools() {
     let tools = client.list_tools();
     assert_eq!(
         tools.len(),
-        61,
-        "default --scope=all should advertise all 61 tools"
+        62,
+        "default --scope=all should advertise all 62 tools"
     );
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"knowledge_status"));
@@ -150,8 +150,8 @@ fn scope_read_advertises_only_read_tools_and_rejects_write() {
     let tools = client.list_tools();
     assert_eq!(
         tools.len(),
-        22,
-        "read scope should advertise exactly 22 tools"
+        23,
+        "read scope should advertise exactly 23 tools"
     );
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"knowledge_status"));
@@ -269,7 +269,7 @@ fn scope_union_advertises_both_sets() {
     client.initialize();
 
     let tools = client.list_tools();
-    assert_eq!(tools.len(), 39, "read(22) + admin(17) = 39");
+    assert_eq!(tools.len(), 40, "read(23) + admin(17) = 40");
 
     client.shutdown();
 }
