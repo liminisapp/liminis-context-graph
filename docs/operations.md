@@ -24,7 +24,9 @@ Everything the service manages lives under `.lcg/` in the workspace:
 ├── identity-set/             # per-group identity-bearing type stamps (issue #616)
 │   └── <group_id>.json      #   which entity types were `identity: true` when the group's
 │                            #   entities were extracted; only written once a group uses the flag
-└── service.sock            # JSON-RPC 2.0 endpoint while the service runs
+├── service.sock            # JSON-RPC 2.0 endpoint while the service runs
+├── service.token           # only with --listen-tcp: the TCP auth token, mode 0600 (issue #1042)
+└── service.tcp.json        # only with --listen-tcp: bound address, port, token-file path; never the token
 ```
 
 **The write-ahead log is the source of truth — and it's just JSON.** Every mutation is appended
@@ -327,6 +329,81 @@ served, not ready for writes; `healthy` = alive, ready; `degraded` = alive but u
 (`ready_for_reads: false`); no answer = dead or wedged. See
 [ADR-0855](adr/0855-health-check-ready-for-reads.md). Full contract:
 [IPC reference: Health check contract](ipc-mcp-reference.md#health-check-contract).
+
+**Loopback TCP shares these semantics.** With `--listen-tcp`, the TCP listener is bound just
+before the socket, also before the database opens, so an authenticated TCP client reaches
+`health_check` and the recovery methods while the service is degraded, and its requests also queue
+until startup work has finished. Poll `health_check` over TCP the same way.
+
+## Loopback TCP listener: threat model
+
+`--listen-tcp` (issue #1042, [ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md))
+exists for clients the Unix socket cannot serve, above all sandboxed macOS apps, and replaces the
+hand-made `socat` bridge such apps needed. Turning it on changes who can reach the service:
+
+- **Whoever can read the token file can connect, with the full method surface.** Any local
+  process, under any user, can open a loopback TCP port; the token is the only gate. An
+  authenticated connection can call every method a socket client can (reads, writes, admin,
+  `knowledge_query_cypher`, `knowledge_close`). There is one token per service and no per-client
+  identity. Restrict it the same ways as the socket: `--writable-groups` applies to TCP clients
+  identically, and a client that should only read should go through an MCP helper with
+  `--scope=read`.
+- **The socket's filesystem check does not apply to TCP clients.** The socket is protected by the
+  permissions of `.lcg/`; a TCP client is not. Keep the token file `0600` and in a directory only
+  the intended users can read. The service refuses to start with a token file that other users can
+  read, and never tightens it for you, because it may already have been read.
+- **No TLS.** The listener accepts only loopback addresses (`127.0.0.0/8`, `::1`) and never binds
+  a wildcard or a network interface, so traffic never leaves the machine. Remote access is not
+  supported.
+- **Browsers and DNS rebinding are refused.** A web page can make a browser send a request to
+  `127.0.0.1:<port>`, including through a DNS-rebinding hostname. The first line of every TCP
+  connection must be a JSON `auth` request carrying the token, which a page cannot read, so a
+  browser's `POST / HTTP/1.1` or `GET /` is refused (`-32008`) and the connection closed before
+  anything runs.
+- **Unauthenticated connections are bounded.** Before authenticating, a connection may send one
+  line of at most 4096 bytes, within 10 seconds, and at most 64 connections may be waiting at once
+  (more are closed at accept). A wrong token closes the connection. Retries are not rate-limited; a generated token carries 256 random bits, so guessing it is not a practical attack (a hand-written token should be as long and random).
+- **Refusals are logged, never the token.** Each refused connection is logged as
+  `tcp connection from <peer> refused: <reason>` (`auth_required`, `auth_failed`, `auth_timeout`,
+  `closed_before_auth`, `auth_backlog`). Neither the expected nor a presented token is ever logged,
+  put in an error, or written to the endpoint file.
+
+**Rotating the token.** The token is read once at startup and kept across restarts. To rotate:
+
+1. Stop the service.
+2. Delete the token file (a new one is generated at the next start), or write your own:
+   `umask 077; openssl rand -hex 32 > .lcg/service.token`.
+3. Start the service, and give clients the new token (they re-read the file; an attached
+   `--connect tcp://…` helper re-reads it on every dial).
+
+Connections authenticated before the restart are closed by it; after it, the old token is refused
+with `auth_failed`. The service does not watch the file: replacing it while the service runs has
+no effect until a restart.
+
+**Confirming it is off.** Without `--listen-tcp` and `LCG_LISTEN_TCP`, the service binds no TCP
+port and creates no token or endpoint file. The startup log has a `listening on tcp …` line only
+when the listener is on, and `.lcg/service.tcp.json` exists only while it runs. The
+`tcp_listener` feature in `knowledge_capabilities` reports that the build supports the listener,
+not that it is enabled.
+
+**A machine-wide service for several clients.** Run one daemon from a fixed location rather than a
+per-project working directory, so every client finds it:
+
+```sh
+export LCG_SOCKET_PATH="$HOME/.lcg/service.sock"     # socket
+#  → token file    $HOME/.lcg/service.token          (beside the socket by default)
+#  → endpoint file $HOME/.lcg/service.tcp.json       (always beside the socket)
+liminis-context-graph --listen-tcp 127.0.0.1:44100
+```
+
+The database and WAL still default to `.lcg/` under the working directory, so also set
+`LCG_DB_PATH` and `LCG_WAL_DIR` (or start the daemon from the directory that holds the workspace).
+Use a **fixed port** when a client cannot read the endpoint file (a sandboxed app) or is an
+attached MCP helper (`--connect tcp://127.0.0.1:44100`), since port `0` changes on each restart.
+To let a sandboxed app read the token, put the token file where the app may read it with
+`--tcp-token-file` (see the [integrator guide](integrator-guide.md#sandboxed-macos-apps-replacing-a-socat-bridge)).
+Supervising the daemon (a LaunchAgent, a systemd user unit) is up to you; a LaunchAgent's
+`ProgramArguments` would carry the same flags and its `EnvironmentVariables` the same variables.
 
 ## Memory sizing in containers
 
