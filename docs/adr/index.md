@@ -221,6 +221,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [1021](1021-one-feature-set-for-release-and-test-builds.md) | One Feature Set for the Release and Test Builds, and Post-Test Checks in Parallel | 2026-12-07 |
 | [1026](1026-docs-ci-offbase-links-and-doc-reading-tests.md) | Docs CI: Off-Base Links Fail, and Files Rust Reads at Compile Time Are Code-Relevant | 2026-12-07 |
 | [1033](1033-lean-edge-and-entity-reads.md) | Lean Edge and Entity Reads: Opt-In Endpoint Mentions, Capped Entity Mentions, `fields` | 2026-12-04 |
+| [1031](1031-key-based-cassette-coverage-guard.md) | Key-Based Cassette Coverage Guard and an Unjudged Reference | 2026-12-07 |
 | [1034](1034-read-paging-and-response-size-guard.md) | Read Paging and a Reply-Size Guard | 2026-12-05 |
 | [1041](1041-entity-context-read.md) | `knowledge_entity_context`: One LLM-Free Read of an Entity | 2026-12-07 |
 
