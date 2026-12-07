@@ -29,7 +29,7 @@ The critical path of a CI run on `main` was ~25 minutes (run 47268926737): `buil
 ## Decision
 
 1. **`post-test-checks` job** (`bench + clippy (ubuntu-latest)`): R-003, `cargo check --release
-   --benches -p lcg-core` and `cargo clippy --release -- -D warnings` moved out of `test` into a
+   --benches --workspace` and `cargo clippy --release -- -D warnings` moved out of `test` into a
    sibling job that `needs: [changes, build-release]`, restores the same `release-build` artifact,
    and has the same `if:` (ADR-0322) and fail-fast cancel step (ADR-0640). `test` ends with the
    leak check, the no-recompile guard and fail-fast. The new job is **not** a required check: branch

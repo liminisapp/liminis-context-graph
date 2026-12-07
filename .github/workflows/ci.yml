@@ -832,8 +832,12 @@ jobs:
       # See ADR-0316: the four sibling bench groups (dedup_search, dedup_50k, name_lookup,
       # hybrid_search) are separate [[bench]] targets that nothing else compiles. `check` (not
       # `bench --no-run`) type-checks without codegen and prints `Checking`, not `Compiling`.
+      # `--workspace`, not `-p lcg-core`: narrowing the package selection changes cargo's
+      # feature resolution (e.g. `syn/visit-mut`, `tokio/full`, `serde/rc` are only enabled by
+      # lcg-service/lcg-eval), so build scripts and proc-macros would rebuild and trip the
+      # FR-006 guard below. Only lcg-core has bench targets, so the checked set is the same.
       - name: compile-check remaining bench targets
-        run: cargo check --release --benches -p lcg-core 2>&1 | tee /tmp/check.log
+        run: cargo check --release --benches --workspace 2>&1 | tee /tmp/check.log
 
       - name: cargo clippy
         run: cargo clippy --release -- -D warnings 2>&1 | tee /tmp/clippy.log
