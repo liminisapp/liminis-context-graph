@@ -870,9 +870,20 @@ jobs:
 
       # FR-006 for this job: clippy and check restored the same tree, so no `Compiling` line may
       # appear in their logs (the bench compile above is covered by the JSON guard).
+      #
+      # One exception, found on the first CI run: `cargo clippy` drives rustc through
+      # RUSTC_WORKSPACE_WRAPPER (clippy-driver), which also wraps the build scripts of workspace
+      # members, so it rebuilds `build.rs` for lcg-core, lcg-eval and lcg-service on every run and
+      # prints `Compiling lcg-<crate>` for each (their libs print `Checking`). That is a few
+      # seconds of workspace-only work, not a dependency recompile, so those three lines are
+      # dropped from the clippy log before the check; any other `Compiling` line still fails.
+      # ANSI is stripped first because cargo's colour codes split the verb from the name.
       - name: Assert no workspace code recompiled (FR-006)
         run: |
-          cat /tmp/check.log /tmp/clippy.log > /tmp/post-test.log
+          esc=$(printf '\033')
+          sed -E "s/${esc}\[[0-9;]*[A-Za-z]//g" /tmp/clippy.log \
+            | { grep -vE '^[[:space:]]*Compiling lcg-(core|eval|service) ' || true; } > /tmp/clippy-filtered.log
+          cat /tmp/check.log /tmp/clippy-filtered.log > /tmp/post-test.log
           scripts/assert-no-compiling.sh /tmp/post-test.log
 
       # #640 fail-fast: the first real failure in a post-build job cancels the whole run so
