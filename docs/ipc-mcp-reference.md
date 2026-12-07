@@ -262,7 +262,7 @@ during a rebuild and under any `--writable-groups` policy.
               "passage_rerank", "passages_exclude_superseded", "process_deadline", "process_document", "read_paging", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
               "short_name_resolution", "short_name_resolution_document", "status_episode_breakdown", "strict_params",
-              "test_providers", "unchanged_noop",
+              "tcp_listener", "test_providers", "unchanged_noop",
               "unknown_method_degraded", "unknown_params_warnings", "walk", "walk_provenance",
               "writable_groups", "zero_vector_record"],
  "methods": ["health_check", "knowledge_add_episode", "…"],
@@ -337,6 +337,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `short_name_resolution_document` | #973 ([ADR-0973](adr/0973-document-scoped-short-name-resolution.md)) | The short-name rule also applies across the episodes of one document: with a `doc_id`, a first-name mention resolves to the one same-type entity, mentioned by a live episode of the same document, whose name it is a strict whole-token prefix of (forward references only; no alias is recorded). `knowledge_process_chunk` and `knowledge_process_document` report `dedup_paths.short_name_document`; two or more qualifying full names count in `dedup_paths.short_name_ambiguous` instead. No storage migration. |
 | `status_episode_breakdown` | #884 ([ADR-0884](adr/0884-status-episode-breakdown-opt-in.md)) | `knowledge_status` can report a per-group live/superseded episode breakdown. |
 | `strict_params` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A request carrying `"_strict": true` is rejected with `-32602` (`data.reason: "unknown_params"`) when it has a top-level param the method does not read, before any side effect. `_strict` must be a JSON boolean; any other value is `-32602` with `data.reason: "invalid_strict"`. |
+| `tcp_listener` | #1042 ([ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md)) | This build supports the opt-in loopback TCP listener (`--listen-tcp`) with token authentication; see [Loopback TCP](#loopback-tcp-issue-1042). Reported whether or not the listener is enabled. Absent on Windows builds, which have no TCP listener. |
 | `test_providers` | #851 ([ADR-0851](adr/0851-test-providers-mode.md)) | This build supports the built-in deterministic `--embedder test` / `--extractor test` mode. It does not mean the mode is active; the active providers are visible in `providers`. |
 | `unchanged_noop` | #858 ([ADR-0858](adr/0858-unchanged-chunk-resubmission-noop.md)) | Resubmitting an unchanged chunk is a no-op reported with status `unchanged`. |
 | `unknown_method_degraded` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A method lcg does not have answers `Method not found: <name>` (`-32000`) in degraded mode as well; the method-existence check runs before the degraded guard. Before, such a call answered `DbUnavailable` (`-32001`). Existing methods keep their degraded behaviour. |
