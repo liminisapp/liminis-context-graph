@@ -296,8 +296,10 @@ impl IngestJobs {
 
     /// Stores the task handle so shutdown can await it ([`IngestJobs::drain`]).
     pub fn set_handle(&self, job_id: &str, handle: JoinHandle<()>) {
-        if let Some(j) = self.lock().jobs.get_mut(job_id) {
-            j.handle = Some(handle);
+        match self.lock().jobs.get_mut(job_id) {
+            Some(j) if j.state == JobState::Running => j.handle = Some(handle),
+            // Already finished (a very short run): nothing left to await.
+            _ => {}
         }
     }
 

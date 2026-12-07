@@ -179,6 +179,8 @@ pub const CLASSIFICATION: &[(&str, WriteClass)] = &[
     ("knowledge_get_correction_changes", WriteClass::ReadOnly),
     ("knowledge_get_affected_work", WriteClass::ReadOnly),
     ("knowledge_rebuild_status", WriteClass::ReadOnly),
+    // Detached ingest job record (issue #1039): an in-memory read.
+    ("knowledge_job_status", WriteClass::ReadOnly),
     ("knowledge_search_passages", WriteClass::ReadOnly),
     ("knowledge_list_entities", WriteClass::ReadOnly),
     ("knowledge_list_relationships", WriteClass::ReadOnly),
@@ -241,6 +243,14 @@ pub const CLASSIFICATION: &[(&str, WriteClass)] = &[
     ("knowledge_recover", WriteClass::Recover),
     ("knowledge_recover_full", WriteClass::Exempt(RECOVERY)),
     ("knowledge_close", WriteClass::Exempt(FILE_LEVEL)),
+    // Issue #1039: cancels a job whose items' groups were checked when it was submitted; it
+    // writes nothing itself.
+    (
+        "knowledge_job_cancel",
+        WriteClass::Exempt(
+            "cancels a detached job whose items were authorised at submission; writes nothing itself",
+        ),
+    ),
     (
         "knowledge_strip_wal_embeddings",
         WriteClass::Exempt(FILE_LEVEL),

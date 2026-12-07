@@ -474,7 +474,15 @@ pub(super) async fn handle_knowledge_process_batch(
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Value, Error> {
     let batch = parse_batch_request(&req.params)?;
+    let detach = parse_detach(&req.params)?;
     let total = batch.total();
+    if detach {
+        // A detached call does not stream: it returns once the job is registered, so a
+        // `_progress_token` is ignored. Group policy and every validation above have already run
+        // (`handle`, `parse_batch_request`), so no `job_id` exists for a refused request.
+        let _ = progress_tx;
+        return start_detached(batch, state);
+    }
     Ok(run_batch(&batch, state, cancel, |entry| {
         if let Some(tx) = &progress_tx {
             let index = entry["index"].as_u64().unwrap_or(0) as usize;
@@ -490,4 +498,124 @@ pub(super) async fn handle_knowledge_process_batch(
         }
     })
     .await)
+}
+
+/// Registers a detached job and runs the batch on a spawned task (issue #1039, ADR-1039).
+///
+/// The job's token is a child of the service's shutdown token, never of the request's: a client
+/// disconnect (ADR-0861) cancels the request token and must not touch the job. The task writes
+/// each list-ordered entry into the registry and ends the job with the batch's own result body.
+fn start_detached(batch: BatchRequest, state: Arc<AppState>) -> Result<Value, Error> {
+    let total = batch.total();
+    let (job_id, token) =
+        state
+            .ingest_jobs
+            .start(total, batch.extraction_concurrency(), &state.cancel_token)?;
+    let task_state = Arc::clone(&state);
+    let id = job_id.clone();
+    let handle = tokio::spawn(async move {
+        let guard = crate::ingest_job::JobGuard::new(&task_state.ingest_jobs, id.clone());
+        let body = run_batch(&batch, Arc::clone(&task_state), token, |entry| {
+            task_state.ingest_jobs.push_entry(&id, entry)
+        })
+        .await;
+        task_state.ingest_jobs.finish(&id, &body);
+        guard.disarm();
+    });
+    state.ingest_jobs.set_handle(&job_id, handle);
+    Ok(json!({"job_id": job_id, "total": total}))
+}
+
+// ── knowledge_job_status / knowledge_job_cancel (issue #1039, ADR-1039) ─────────────────────────
+
+fn parse_job_id(p: &Value) -> Result<String, Error> {
+    match &p["job_id"] {
+        Value::String(s) if !s.is_empty() => Ok(s.clone()),
+        _ => Err(Error::InvalidArgument(
+            "job_id is required and must be a non-empty string".to_string(),
+        )),
+    }
+}
+
+/// `knowledge_job_status`: the state, counts and list-ordered entries of a detached job, paged
+/// with `cursor` (the position is the next entry index). `next_cursor` is present while more
+/// entries exist or the job still runs, so a poller keeps its place; it is absent once a finished
+/// job's last entry has been returned.
+pub(super) async fn handle_knowledge_job_status(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+) -> Result<Value, Error> {
+    use crate::read_page as rp;
+    let p = &req.params;
+    let job_id = parse_job_id(p)?;
+    let paged = rp::is_paged(p);
+    let cursor = rp::parse_cursor_strict(p)?;
+    let limit = rp::parse_page_size(p, usize::MAX, paged)?;
+    let shape = rp::shape_of(rp::JOB_STATUS_TAG, &json!({ "job_id": job_id }));
+    let start = match cursor {
+        Some(c) => {
+            let pos = rp::decode_cursor_strict(&c, rp::JOB_STATUS_TAG, &shape)?;
+            pos["i"]
+                .as_u64()
+                .ok_or_else(|| Error::InvalidCursor("malformed".to_string()))? as usize
+        }
+        None => 0,
+    };
+    let snap = state.ingest_jobs.snapshot(&job_id, start, Some(limit))?;
+    if start > snap.released {
+        return Err(Error::InvalidCursor(
+            "cursor is past the entries this job has released".to_string(),
+        ));
+    }
+    let mut body = json!({
+        "job_id": snap.job_id,
+        "state": snap.state.as_str(),
+        "total": snap.total,
+        "counts": snap.counts.to_json(),
+        "extraction_concurrency": snap.extraction_concurrency,
+        "started_at": snap.started_at.to_rfc3339(),
+        "elapsed_seconds": snap.elapsed_seconds,
+    });
+    if let Some(Value::Object(f)) = &snap.final_fields {
+        for (k, v) in f {
+            body[k] = v.clone();
+        }
+    }
+    if let Some(e) = &snap.error {
+        body["error"] = json!(e);
+    }
+    if snap.cancel_requested {
+        body["cancel_requested"] = json!(true);
+    }
+    // The page is cut at an entry boundary when it would pass the reply-size ceiling (#1034).
+    let overhead = crate::read_guard::serialized_len(&body, usize::MAX).unwrap_or(0) + 400;
+    let fit = crate::read_guard::fit_prefix("knowledge_job_status", &snap.entries, overhead)?;
+    let next = start + fit.count;
+    let mut entries = snap.entries;
+    entries.truncate(fit.count);
+    body["items"] = Value::Array(entries);
+    if next < snap.released || snap.state == crate::ingest_job::JobState::Running {
+        body["next_cursor"] = json!(rp::encode_cursor(
+            rp::JOB_STATUS_TAG,
+            &shape,
+            json!({ "i": next })
+        ));
+    }
+    Ok(body)
+}
+
+/// `knowledge_job_cancel`: asks a running detached job to stop, as a disconnect stops a connected
+/// batch (a commit in flight finishes, unstarted items are `not_run`). Idempotent: on a finished
+/// job it reports the final state with `cancel_requested: false`.
+pub(super) async fn handle_knowledge_job_cancel(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+) -> Result<Value, Error> {
+    let job_id = parse_job_id(&req.params)?;
+    let out = state.ingest_jobs.cancel(&job_id)?;
+    Ok(json!({
+        "job_id": job_id,
+        "state": out.state.as_str(),
+        "cancel_requested": out.cancel_requested,
+    }))
 }
