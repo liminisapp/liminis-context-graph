@@ -31,9 +31,10 @@
 # requested chunks (--min-coverage 90, #1031), checked BY KEY (a cassette recorded under a
 # different ontology or chunking counts as uncovered), before any paid call. A 25-chunk
 # smoke capture is therefore refused. Set LCG_EVAL_ALLOW_PARTIAL=1 to run anyway; lcg-eval
-# then prints the shortfall as a NOTE instead of refusing. lcg-eval also refuses to run at all if the baseline and qwen cassettes turn out to
-# be identical or either is corrupt/duplicate-keyed (#279 FR-002..FR-004), before spending
-# a cent on the live candidate leg.
+# then prints the shortfall as a NOTE instead of refusing. lcg-eval also refuses to run at
+# all if the baseline and qwen cassettes turn out to be identical or either is
+# corrupt/duplicate-keyed (#279 FR-002..FR-004), before spending a cent on the live
+# candidate leg.
 #
 # NOT VALID FOR ONTOLOGY RUNS. `opts.ontology` feeds both the entity and edge system
 # prompts, and those are hashed into the cassette key (cassette.rs:69-88). Adding
