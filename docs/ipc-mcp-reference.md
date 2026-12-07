@@ -5,12 +5,13 @@ title: IPC & MCP Reference
 
 # IPC & MCP Reference
 
-`liminis-context-graph` serves the same graph over **two transport surfaces**, both routed
+`liminis-context-graph` serves the same graph over **three transport surfaces**, all routed
 through the same core dispatch in
 [`crates/core/src/handlers.rs`](https://github.com/liminisapp/liminis-context-graph/blob/main/crates/core/src/handlers.rs) —
 no graph logic is duplicated between them:
 
 - **JSON-RPC 2.0 over a local socket** (default). Newline-delimited requests/responses over `.lcg/service.sock` — a Unix domain socket on macOS/Linux, a named pipe on Windows (see [Windows: named pipe](#windows-named-pipe)).
+- **The same JSON-RPC over an opt-in loopback TCP listener** (`--listen-tcp`, macOS and Linux), beside the socket, for clients that cannot open it — chiefly sandboxed macOS apps. Every TCP connection must first authenticate with a token (see [Loopback TCP](#loopback-tcp-issue-1042)).
 - **[Model Context Protocol](https://modelcontextprotocol.io) over stdin/stdout** (`--mcp-stdio`). Any MCP client — Claude Code, Claude Desktop, other agents — can query and mutate the graph directly.
 
 ### Windows: named pipe
@@ -41,6 +42,101 @@ with open(endpoint, "r+b", buffering=0) as pipe:
 ```
 
 In Node, `net.createConnection(endpoint)` accepts the pipe name directly.
+
+### Loopback TCP (issue #1042)
+
+The macOS App Sandbox refuses `connect()` to a Unix socket outside the app's container, and no
+entitlement lifts that, so a sandboxed app (and any helper it spawns) cannot reach the socket. For
+those clients the service can also serve the identical newline-delimited JSON-RPC on a **loopback
+TCP port**, beside the socket, with a token in place of the socket's filesystem permission check
+([ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md)). It is **off by default**; with it
+off nothing is bound and no file is created.
+
+- **Enable it** with `--listen-tcp <ip>:<port>` or `LCG_LISTEN_TCP` (the flag wins). Only a
+  loopback IP literal is accepted — any address in `127.0.0.0/8`, or `[::1]`; port `0` picks a free
+  port. A wildcard (`0.0.0.0`, `[::]`), any other address, an IPv4-mapped address
+  (`[::ffff:127.0.0.1]`), a hostname (`localhost` is not resolved), a missing port or an empty value
+  fails startup naming the setting, before anything is bound. So does a port already in use. Not
+  available on Windows (startup error) or with `--mcp-stdio` (CLI error). See
+  [Configuration](configuration.md#cli-flags).
+- **Readiness** is the socket's: the listener is bound before the database opens, so
+  `health_check` and the recovery methods are reachable over TCP while the service is degraded.
+- **Token file.** At start the service reads the token from `.lcg/service.token` (beside the
+  socket; set another path with `--tcp-token-file` / `LCG_TCP_TOKEN_FILE`), or creates the file
+  with mode `0600` and 32 random bytes as 64 hex characters if it is absent. A file that is a
+  symlink, not a regular file, owned by another user, readable or writable by group or others,
+  empty or malformed is **refused at startup** (never tightened); the error names the file and,
+  for a loose mode, the mode and `chmod 600`. A token is 32–256 characters from
+  `A–Z a–z 0–9 . _ ~ + / = -`; trailing whitespace (a newline) is ignored.
+- **Endpoint file.** Once bound, the service writes `.lcg/service.tcp.json` (the socket path with
+  its extension replaced by `tcp.json`) — never the token:
+
+  ```json
+  {"transport": "tcp", "address": "127.0.0.1", "port": 54321,
+   "token_file": "/Users/me/.lcg/service.token", "pid": 4242, "version": "0.24.2"}
+  ```
+
+  `token_file` is absolute. The file is removed on a graceful shutdown (and kept if a newer
+  instance has rewritten it); a crash can leave it stale, so treat it as a hint and retry: a stale
+  port gives connection-refused, or an authentication failure if another process now owns it. It
+  is unrelated to Windows' `.lcg/service.endpoint`, which holds a pipe name.
+
+**Authenticating.** The **first line** on every TCP connection must be an `auth` request carrying
+the token from the token file:
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {"token": "<contents of the token file>"}}
+```
+
+and the reply is `{"jsonrpc": "2.0", "id": 1, "result": {"authenticated": true}}`. From then on the
+connection is exactly a socket connection: every method, streaming, cancel-on-disconnect, deadlines
+and the request-line limit, and every service-wide policy (`--writable-groups` and its cypher
+refusal). The token is compared in constant time. Anything else on the first line is refused, the
+reply (where one can be written) is followed by closing the connection, and no method runs:
+
+| First line | Code | `error.data.reason` | Reply |
+|---|---|---|---|
+| Any other method, invalid JSON, a non-JSON line such as `GET / HTTP/1.1`, a JSON value that is not an object, or a line over 4096 bytes | `-32008` | `auth_required` | written, with the request's `id` if it is a string or number, else `null` |
+| `method: "auth"` whose `params.token` is wrong, empty, missing or not a string | `-32009` | `auth_failed` | written, with the request's `id` |
+| Not valid UTF-8 | — | `auth_required` (logged) | none; closed |
+| No complete line within 10 s | — | `auth_timeout` (logged) | none; closed |
+
+The messages are fixed strings: nothing from the client's line is echoed but its `id`. Each
+refusal is logged as `tcp connection from <peer> refused: <reason>` (also `closed_before_auth`, for
+a client that disconnects without sending a line), **never with the token**, presented or
+expected. A request sent in the same write as the `auth` line is kept and served after it; one sent
+behind a refused line is never run.
+
+**Pre-auth bounds.** A connection that has not authenticated may send at most **4096 bytes** on its
+first line (far below `LCG_REQUEST_MAX_BYTES`) and must finish it within **10 s**. At most **64**
+connections may be awaiting authentication at once; a connection beyond that is closed at accept
+and logged as `auth_backlog`. These are constants, not settings. Once authenticated there is no
+idle timeout, as on the socket.
+
+**`auth` is a no-op elsewhere.** A second `auth` on an authenticated connection, and `auth` on the
+socket or named pipe, answers the same success without looking at its params, so one client code
+path works on both transports and a connection can never de-authenticate. The socket never
+requires it. `auth` is answered by the connection layer, not the dispatcher, so it is not listed in
+`knowledge_capabilities.methods`; detect the listener with the `tcp_listener` feature.
+
+**No scopes, no TLS.** An authenticated TCP connection has the socket's full method surface (the
+socket has no scopes either); for read-only access go through an MCP helper with `--scope=read`
+(attached mode reaches TCP too: `--connect tcp://…`, see [Flags](#flags)). Traffic never leaves
+loopback, so there is no TLS. The threat model and token rotation are in
+[Operations](operations.md#loopback-tcp-listener-threat-model).
+
+```python
+import json, socket
+ep = json.load(open(".lcg/service.tcp.json"))
+token = open(ep["token_file"]).read().strip()
+with socket.create_connection((ep["address"], ep["port"])) as s:
+    f = s.makefile("rw")
+    f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {"token": token}}) + "\n")
+    f.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "health_check", "params": {}}) + "\n")
+    f.flush()
+    assert json.loads(f.readline())["result"]["authenticated"]
+    print(json.loads(f.readline()))
+```
 
 ### Connections, concurrency and timeouts (issue #861)
 
@@ -91,6 +187,10 @@ not cancelled on disconnect and run to completion as before.
   no longer receive: Python's `socket.close()` after a timeout is the case this exists for), and
   it keeps checking while the request runs, so a client that half-closes and later closes fully
   is cancelled then. On a Windows named pipe there is no half-close: EOF means the client closed.
+  **Over loopback TCP there is no half-close either**: TCP cannot tell `close()` from
+  `shutdown(SHUT_WR)` without writing, so read EOF on a TCP connection cancels the in-flight
+  request. A TCP client must keep its write side open until it has read the response
+  ([ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md)).
   A socket read error while the request runs is treated as a disconnect. (A pipelined line that
   is not valid UTF-8 is not: the in-flight request finishes and is answered, then the connection
   closes.)
@@ -446,7 +546,8 @@ are in [Configuration](configuration.md#environment-variables). Detect them with
 
 | Limit | Setting | Applies to |
 |-------|---------|------------|
-| Request line | `LCG_REQUEST_MAX_BYTES` (default 16 MiB) | every method on the socket / named pipe, including `--connect` attached clients (not `--mcp-stdio`) |
+| Request line | `LCG_REQUEST_MAX_BYTES` (default 16 MiB) | every method on the socket / named pipe / loopback TCP, including `--connect` attached clients (not `--mcp-stdio`) |
+| First line before authentication | 4096 bytes (fixed) | loopback TCP only; over it the connection is refused (`-32008`) and closed, see [Loopback TCP](#loopback-tcp-issue-1042) |
 | `chunk_text` | `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) | `knowledge_process_chunk` |
 
 **Request line.** The limit is on the bytes of one request line before its `\n`; the terminator does
@@ -662,6 +763,8 @@ the complete list of service flags.
 | `--mcp-stdio` | Starts the MCP server over stdin/stdout instead of binding the Unix socket. |
 | `--scope=<list>` | Comma-separated list of scopes to advertise in `tools/list` (default `all`). See [Scopes](#scopes) below. |
 | `--connect <path>` | Attached mode: forward every `tools/call` as JSON-RPC over the given Unix socket to an already-running service, instead of opening the database directly. By default the socket is dialled lazily, on the first `tools/call` — see [DB-access modes](#db-access-modes) below. |
+| `--connect tcp://<ip>:<port>` | Attached mode over the daemon's [loopback TCP listener](#loopback-tcp-issue-1042), for a helper that cannot open the socket (a sandboxed app's). Needs `--tcp-token-file` or `LCG_TCP_TOKEN_FILE`; the same loopback-only rule as `--listen-tcp` applies, and the port must not be `0`. Not available on Windows. |
+| `--tcp-token-file <path>` | With `--connect tcp://…` only: the token file the helper authenticates with on every dial (re-read each time, so a rotation plus a daemon restart is picked up). Only the token's format is checked here; the daemon owns the mode and owner checks. |
 | `--connect-eager` | Attached mode only: dial `--connect`'s socket at startup and exit immediately if it's unreachable, restoring the behavior attached mode had before issue #575. No effect without `--connect`. |
 | `--allow-remote-close` | Attached mode only: advertise and allow `knowledge_close`, forwarding the shutdown to the remote service. No effect in standalone mode (no `--connect`). |
 
@@ -701,6 +804,18 @@ the complete list of service flags.
     10 s `heartbeat` frame. A shorter timeout drops the connection mid-ingest, and the remote
     then cancels that ingest before commit (cancel-on-disconnect, ADR-0861) instead of finishing
     it in the background as it did before.
+  - **Over loopback TCP (`--connect tcp://<ip>:<port>`, issue #1042).** Each dial — the first
+    lazy one, a redial, or `--connect-eager`'s — connects to the daemon's TCP listener and sends
+    the `auth` line first, using the token read from `--tcp-token-file` / `LCG_TCP_TOKEN_FILE` at
+    that moment. An unreadable or malformed token file, a refused token (`auth_failed`), a closed
+    connection or a timeout fails that call with an `isError` result (or, with `--connect-eager`,
+    exits) naming `tcp://<addr>` and the token file — never the token — and the next call dials
+    again. `--scope` limits the helper's tools exactly as over the socket, and the daemon's
+    `--writable-groups` applies. Use a **fixed** `--listen-tcp` port for a helper: a port-`0`
+    daemon gets a new port on each restart. One difference from the socket under the retry rule
+    below: a write to a daemon that has restarted usually succeeds on TCP (the reset arrives
+    later), so the failure surfaces while reading and that call is not retried; the next call
+    redials.
   - **Reconnect and retry.** If the connection to the remote breaks, the client transparently
     re-dials the same socket path rather than staying wedged. If the break is detected while
     writing the outgoing request — treated as safe to retry, since the write failing is the
@@ -734,6 +849,11 @@ perform arbitrary mutations, and it bypasses the WAL-ordering and embedding inva
 structured write tools maintain. It is never implicitly included in `read`, `write`, or `admin`;
 operators must opt in explicitly (or via `all`).
 
+**Scopes belong to the MCP process.** The IPC socket has no scopes, and neither does the loopback
+TCP listener: an authenticated TCP connection can call every method a socket connection can. A
+client that should only read goes through an MCP helper started with `--scope=read`, over whichever
+transport that helper uses (`--connect <socket>` or `--connect tcp://…`).
+
 #### Per-group write allow-list
 
 `--scope` decides which *tools* a connection sees; it does not limit *which groups* a
@@ -741,8 +861,8 @@ write-capable connection may change. When one daemon holds groups with different
 layer groups hydrated from streams other parties publish, beside the group the local user
 authors — start it with `--writable-groups=<g1,g2,…>` (or `LCG_WRITABLE_GROUPS`; see
 [Configuration](configuration.md)). The list is enforced **inside the daemon**, at the one point
-every request reaches, so it holds for the IPC socket (which has no scopes at all), standalone
-`--mcp-stdio` and attached `--mcp-stdio --connect` alike. It is one list per daemon: there is no
+every request reaches, so it holds for the IPC socket (which has no scopes at all), the loopback
+TCP listener, standalone `--mcp-stdio` and attached `--mcp-stdio --connect` alike. It is one list per daemon: there is no
 per-client identity, and per-group *read* restriction is out of scope. Unset, nothing changes.
 
 The check is made against the groups a call **actually changes**, not every group it mentions:
