@@ -169,7 +169,12 @@ fn graph(conn: &Conn, mentions_n: usize) {
 async fn ok(s: &Svc, method: &str, params: Value) -> Value {
     let v = common::call(s, method, params).await;
     assert!(v.get("error").is_none(), "{method} errored: {v}");
-    v["result"].clone()
+    let result = v["result"].clone();
+    // Every real reply of this method validates against its published schema.
+    if method == M {
+        common::assert_valid(lcg_core::contract::Kind::Result, M, &result);
+    }
+    result
 }
 
 async fn err(s: &Svc, method: &str, params: Value) -> String {
