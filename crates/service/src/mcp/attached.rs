@@ -166,12 +166,27 @@ impl AttachedBackend {
         let shown = token_file.display();
         let token = crate::tcp::read_token_for_client(token_file)
             .map_err(|e| format!("failed to connect to attached service at 'tcp://{addr}': {e}"))?;
-        let stream = tokio::net::TcpStream::connect(addr).await.map_err(|e| {
-            format!(
-                "failed to connect to attached service at 'tcp://{addr}': {e}. Ensure a \
-                 liminis-context-graph daemon is running with --listen-tcp {addr}."
-            )
-        })?;
+        // Bounded like the auth reply below: a loopback connect normally completes or is refused
+        // at once, but a full accept backlog drops SYNs and the kernel retries for over a minute,
+        // which would hang the tool call (FR-020: fail, never hang).
+        let stream =
+            match tokio::time::timeout(call_timeout, tokio::net::TcpStream::connect(addr)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    return Err(format!(
+                        "failed to connect to attached service at 'tcp://{addr}': {e}. Ensure a \
+                     liminis-context-graph daemon is running with --listen-tcp {addr}."
+                    ))
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "failed to connect to attached service at 'tcp://{addr}': timed out after \
+                     {}ms. Ensure a liminis-context-graph daemon is running with --listen-tcp \
+                     {addr}.",
+                        call_timeout.as_millis()
+                    ))
+                }
+            };
         let _ = stream.set_nodelay(true);
         let mut conn: Conn = BufReader::new(Box::new(stream));
         let auth = json!({
