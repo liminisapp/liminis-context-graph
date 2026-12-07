@@ -2,6 +2,7 @@
 
 **Status**: Accepted
 **Date**: 2026-11-30
+**Amended by**: [ADR-1021](1021-one-feature-set-for-release-and-test-builds.md) — rule 2 gains a reason (a test needing a cargo feature that must not unify into the main build, e.g. `extractor_retry` and `paused-time-tests`), and the suite is run through `scripts/cargo-test-all.sh`.
 **Issue**: #945 (builds on [ADR-0341](0341-build-release-artifacts-once.md); cf. the opposite
 direction for benches in ADR-0316)
 

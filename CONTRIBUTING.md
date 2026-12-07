@@ -24,7 +24,7 @@ cd liminis-context-graph
 git checkout -b fix/my-bug-description
 
 # Make your changes, then run the pre-commit gate (see below)
-cargo fmt --all && cargo test && cargo clippy --all-targets -- -D warnings
+cargo fmt --all && scripts/cargo-test-all.sh && cargo clippy --all-targets -- -D warnings
 
 # Push and open a PR
 git push -u origin fix/my-bug-description
@@ -39,11 +39,14 @@ Before pushing, run these three commands from the repo root:
 
 ```bash
 cargo fmt --all
-cargo test
+scripts/cargo-test-all.sh
 cargo clippy --all-targets -- -D warnings
 ```
 
-All three must pass. Measured on a worktree with a warm `target/debug` cache: ~8.6 minutes total
+All three must pass. `scripts/cargo-test-all.sh` is `cargo test` plus the paused-time tests (the ones
+using `start_paused`), which need tokio's `test-util` and so live behind the lcg-core feature
+`paused-time-tests` (ADR-1021); a plain `cargo test` skips them and shows them as `ignored`. Run one
+of them with `cargo test -p lcg-core --features paused-time-tests --lib <name>` (or `--test extractor_retry`). Measured on a worktree with a warm `target/debug` cache: ~8.6 minutes total
 (`cargo test` is the dominant cost at ~8.5 min; `fmt` and `clippy` are each under 10s once `test`
 has already built the debug artifacts) — inside the ~10-minute foreground-call budget documented
 in `CLAUDE.md`. This gate deliberately does **not** include a release build or `cargo bench`: CI's
@@ -72,7 +75,12 @@ Integration tests for `lcg-core` and `lcg-service` are compiled into **one test 
   state (for example `lcg_core::search_config::install`), or is named by tooling — staged by name in
   `ci.yml`, run with `--test <name>` by the release runbook, or invoked by `windows.yml`
   (`real_corpus_e2e`, `wal_root_migration`, `real_corpus_replay_perf`, the `mcp_real_corpus_*` e2e
-  files, `socket_service_e2e`). Standalone files keep their target names.
+  files, `socket_service_e2e`), or needs a cargo feature that must not unify into the main test
+  build (`extractor_retry`, behind `paused-time-tests`, ADR-1021). Standalone files keep their target names.
+- **Dev-dependencies:** the test compile must reuse `cargo build --release` (CI's
+  `scripts/assert-test-build-reused.sh` fails otherwise, naming the crate). A new dev-dependency that
+  switches features on in a shared dependency needs the same features pinned in a normal dependency,
+  or must be isolated.
 - **No blanket lint allows:** `it/main.rs` carries no crate-level `allow(dead_code, unused_imports)`;
   fix the warning where it arises.
 
