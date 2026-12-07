@@ -503,8 +503,8 @@ async fn handle_add_episode(req: &IpcRequest, state: Arc<AppState>) -> Result<Va
 
 /// The `activity`, `job_id` and `progress` of the background job now running, if any (issue #628
 /// for a rebuild, issue #1039 for a detached ingest job). When both run, the earlier start wins
-/// (`job_id` breaks a rebuild tie). Non-blocking: `try_lock` on both registries, so a contended or
-/// poisoned one reads as "no job" (FR-008).
+/// (`job_id` breaks a rebuild tie). Non-blocking: `try_lock` on the rebuild registry (a contended or poisoned one reads as
+/// "no job"), and the ingest registry's short pointer-sized lock (FR-008).
 fn running_activity_fields(state: &AppState) -> Option<serde_json::Map<String, Value>> {
     let rebuild = state.rebuild_jobs.try_lock().ok().and_then(|jobs| {
         jobs.values()
@@ -560,7 +560,7 @@ fn running_activity_fields(state: &AppState) -> Option<serde_json::Map<String, V
 ///
 /// If a rebuild job is `Running`, reports `activity: "rebuilding"` with that job's `job_id` and
 /// `progress`; if a detached ingest job is running, `activity: "ingesting"` (issue #1039); the
-/// earlier start wins. Otherwise — no running job, or a registry mutex is contended or poisoned —
+/// earlier start wins. Otherwise — no running job, or the rebuild mutex is contended or poisoned —
 /// reports `activity: "writing"` with no progress. `try_lock` keeps this non-blocking (FR-008).
 fn busy_health_payload(state: &AppState) -> Value {
     let mut payload = json!({

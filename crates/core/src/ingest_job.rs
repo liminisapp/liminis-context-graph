@@ -13,7 +13,7 @@
 //! runs whenever a job is registered, read or cancelled.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -86,8 +86,9 @@ struct IngestJob {
     total: usize,
     extraction_concurrency: usize,
     state: JobState,
-    /// Entries in list order, appended once and never changed.
-    items: Vec<Value>,
+    /// Entries in list order, appended once and never changed. `Arc`, so a status poll copies
+    /// pointers under the registry lock and the bodies outside it.
+    items: Vec<Arc<Value>>,
     counts: BatchCounts,
     started: Instant,
     started_at: chrono::DateTime<chrono::Utc>,
@@ -133,7 +134,7 @@ pub struct JobSnapshot {
     /// Number of entries released so far.
     pub released: usize,
     /// The requested slice of entries (`start..`, at most `limit`).
-    pub entries: Vec<Value>,
+    pub entries: Vec<Arc<Value>>,
     pub final_fields: Option<Value>,
     pub error: Option<String>,
     pub cancel_requested: bool,
@@ -305,9 +306,11 @@ impl IngestJobs {
 
     /// Appends the next entry (list order). Called by the job task as entries are released.
     pub fn push_entry(&self, job_id: &str, entry: &Value) {
+        // Cloned before the lock is taken: it is held only for pointer-sized work.
+        let entry = Arc::new(entry.clone());
         if let Some(j) = self.lock().jobs.get_mut(job_id) {
-            j.counts.add(entry);
-            j.items.push(entry.clone());
+            j.counts.add(&entry);
+            j.items.push(entry);
         }
     }
 
@@ -402,17 +405,21 @@ impl IngestJobs {
             started_at: j.started_at,
             elapsed_seconds: j.elapsed_seconds(),
             released,
-            entries: j.items[from..to].to_vec(),
+            entries: j.items[from..to].to_vec(), // Arc clones: pointer copies
             final_fields: j.final_fields.clone(),
             error: j.error.clone(),
             cancel_requested: j.cancel_requested,
         })
     }
 
-    /// The running job's progress, if any. `try_lock`: a contended or poisoned registry reads as
-    /// "none", so the health probe never waits (ADR-0628).
+    /// The running job's progress, if any.
+    ///
+    /// Takes the registry lock rather than `try_lock`: every holder does pointer-sized work only
+    /// (entries are `Arc`s, cloned outside the lock), so the wait is microseconds, and a
+    /// `try_lock` miss would make `health_check` report a running job as absent, and so
+    /// `healthy`, for that call (ADR-0628/0855).
     pub fn running_summary(&self) -> Option<RunningSummary> {
-        let inner = self.inner.try_lock().ok()?;
+        let inner = self.lock();
         inner
             .jobs
             .values()

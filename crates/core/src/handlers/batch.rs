@@ -428,9 +428,10 @@ pub(super) async fn run_batch(
     let mut next = 0usize;
     let outcomes = ordered::run(jobs, req.concurrency, token.clone(), |i, o| {
         ready[i] = Some(entry_json(i, &kinds[i], o, &deadline));
-        while let Some(Some(entry)) = ready.get(next) {
-            on_entry(entry);
-            released[next] = Some(entry.clone());
+        // Moved, not copied, from `ready` to `released`: each entry is held once.
+        while let Some(entry) = ready.get_mut(next).and_then(Option::take) {
+            on_entry(&entry);
+            released[next] = Some(entry);
             next += 1;
         }
     })
@@ -589,9 +590,11 @@ pub(super) async fn handle_knowledge_job_status(
     }
     // The page is cut at an entry boundary when it would pass the reply-size ceiling (#1034).
     let overhead = crate::read_guard::serialized_len(&body, usize::MAX).unwrap_or(0) + 400;
-    let fit = crate::read_guard::fit_prefix("knowledge_job_status", &snap.entries, overhead)?;
+    // Bodies are copied here, after the registry lock was released.
+    let page: Vec<Value> = snap.entries.iter().map(|e| (**e).clone()).collect();
+    let fit = crate::read_guard::fit_prefix("knowledge_job_status", &page, overhead)?;
     let next = start + fit.count;
-    let mut entries = snap.entries;
+    let mut entries = page;
     entries.truncate(fit.count);
     body["items"] = Value::Array(entries);
     if next < snap.released || snap.state == crate::ingest_job::JobState::Running {
