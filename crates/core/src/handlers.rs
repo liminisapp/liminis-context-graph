@@ -396,6 +396,7 @@ async fn handle(
         "knowledge_list_entities" => handle_list_entities(req, state).await,
         "knowledge_list_relationships" => handle_list_relationships(req, state).await,
         "knowledge_get_entity_neighbors" => handle_get_entity_neighbors(req, state).await,
+        "knowledge_entity_context" => entity_context::handle(req, state).await,
         "knowledge_get_ontology" => handle_get_ontology(req, state).await,
         "knowledge_walk" => handle_walk(req, state).await,
         "knowledge_get_entities_by_source" => handle_get_entities_by_source(req, state).await,
@@ -1444,6 +1445,7 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
 
 mod batch;
 mod chunk_ingest;
+mod entity_context;
 mod paged_reads;
 
 async fn handle_knowledge_process_chunk(
