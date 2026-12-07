@@ -20,6 +20,43 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// The loopback TCP listener's expected token (issue #1042), held only as its SHA-256 digest.
+///
+/// Comparing digests makes [`ExpectedToken::matches`] independent of the presented token's
+/// length, and the XOR fold over all 32 bytes has no early exit, so the comparison runs in
+/// constant time. `Debug` is redacted, so the value can never be printed by accident.
+#[cfg_attr(windows, allow(dead_code))]
+pub struct ExpectedToken([u8; 32]);
+
+#[cfg_attr(windows, allow(dead_code))]
+impl ExpectedToken {
+    fn digest(token: &str) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(token.as_bytes()).into()
+    }
+
+    pub fn from_token(token: &str) -> Self {
+        Self(Self::digest(token))
+    }
+
+    /// Constant-time: always hashes the presented token and folds every byte.
+    pub fn matches(&self, presented: &str) -> bool {
+        let presented = Self::digest(presented);
+        let diff = self
+            .0
+            .iter()
+            .zip(presented.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        std::hint::black_box(diff) == 0
+    }
+}
+
+impl std::fmt::Debug for ExpectedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExpectedToken(..)")
+    }
+}
+
 /// Methods whose in-flight request is cancelled when the client disconnects. Everything else
 /// keeps the pre-#861 behaviour: run to completion with no socket watching.
 pub const COOPERATIVE_CANCEL_METHODS: &[&str] = &[

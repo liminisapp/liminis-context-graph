@@ -6,6 +6,8 @@ mod migration;
 mod sigterm_diag;
 mod sink;
 mod stages;
+#[cfg(unix)]
+mod tcp;
 mod transport;
 
 use std::path::Path;
