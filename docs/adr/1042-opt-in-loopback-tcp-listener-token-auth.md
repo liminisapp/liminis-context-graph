@@ -46,10 +46,18 @@ them.
   boundary, so `localhost` is refused with a hint), a missing port. Port `0` binds a free port.
 - **Startup order**, all before `bootstrap_app_state` (ADR-0009, so TCP clients reach `health_check`
   and recovery while degraded): load or create the token file → bind TCP → bind the Unix socket →
-  write the endpoint file. Binding TCP **before** the socket means a second instance on a fixed port
-  fails with `EADDRINUSE` before it can take over the first instance's socket path (the Unix bind
-  unlinks a stale socket unconditionally) or overwrite its endpoint file. A bind failure fails
-  startup; the service never runs socket-only when TCP was asked for.
+  write the endpoint file. A second instance with the same socket path is refused before it binds
+  anything, so it cannot take over the first instance's socket path (the Unix bind unlinks an
+  existing socket unconditionally) or overwrite its endpoint file:
+  - **Same fixed port:** the TCP bind fails with `EADDRINUSE`.
+  - **Another port, or port `0`:** startup fails if the existing endpoint file names a live
+    instance. "Live" means its recorded pid is a running process other than this one *and* its
+    recorded loopback address accepts a connection. A stale file left by a crash, even one whose
+    pid has since been reused, normally fails the second test and is overwritten. The error
+    names the file and says to remove it if it is stale. Two instances starting at the same
+    instant can both pass the check; that race is accepted.
+
+  A bind failure fails startup; the service never runs socket-only when TCP was asked for.
 - **Accept loop**: a second `select!` arm in `run_socket_service`, feeding the same `JoinSet`, so
   shutdown drains and aborts TCP connections exactly like socket ones. A TCP accept error is logged
   and retried after 100 ms (it is transient for TCP), unlike a fatal Unix accept error.

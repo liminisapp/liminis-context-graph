@@ -422,6 +422,34 @@ fn a_port_already_in_use_fails_startup() {
     );
 }
 
+#[test]
+fn a_second_instance_on_another_port_leaves_the_live_ones_files_alone() {
+    let dir = TempDir::new().unwrap();
+    let (_first, ep, token) = spawn_tcp(dir.path(), |_| {});
+    let before = std::fs::read_to_string(endpoint_path(dir.path())).unwrap();
+
+    // Same socket path, a different (OS-chosen) port.
+    let e = startup_failure(dir.path(), |c| {
+        c.args(["--listen-tcp", "127.0.0.1:0"]);
+    });
+    assert!(
+        e.contains("FATAL") && e.contains("another liminis-context-graph"),
+        "{e}"
+    );
+    assert!(!e.contains(&token), "token leaked into stderr");
+    assert_eq!(
+        std::fs::read_to_string(endpoint_path(dir.path())).unwrap(),
+        before,
+        "the live instance's endpoint file was overwritten"
+    );
+    // The first instance still owns both its socket and its TCP listener.
+    let v = socket_call(dir.path(), "health_check", json!({}));
+    assert!(v.get("result").is_some(), "{v}");
+    let mut c = TcpClient::authenticated(ep.addr, &token);
+    let v = c.call(2, "health_check", json!({}));
+    assert!(v.get("result").is_some(), "{v}");
+}
+
 // ── Rotation (User Story 5) ─────────────────────────────────────────────────────────────────
 
 #[test]

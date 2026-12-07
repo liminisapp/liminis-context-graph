@@ -81,7 +81,9 @@ off nothing is bound and no file is created.
   connection-refused, or, if another process now owns it, an answer from that process — which by
   then has received the token from the `auth` line (see
   [the threat model](operations.md#loopback-tcp-listener-threat-model)). It is unrelated to
-  Windows' `.lcg/service.endpoint`, which holds a pipe name.
+  Windows' `.lcg/service.endpoint`, which holds a pipe name. While one instance is live (its pid
+  is running and its port answers), a second instance with the same socket path refuses to start,
+  whatever port it asks for. So the file, and the socket beside it, are never taken over.
 
 **Authenticating.** The **first line** on every TCP connection must be an `auth` request carrying
 the token from the token file:

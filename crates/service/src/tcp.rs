@@ -360,6 +360,47 @@ pub fn read_token_for_client(path: &Path) -> Result<String, String> {
     read_token_from(file, path)
 }
 
+/// The pid of another daemon that the endpoint file at `path` says is serving a TCP listener, if
+/// it is still live. "Live" means two things: the recorded pid is a running process other than
+/// this one, *and* the recorded loopback address accepts a connection. With both checks, a
+/// stale file left by a crash, even one whose pid has since been reused, normally reads as not
+/// live. A missing, unreadable or malformed file, or a non-loopback address, also reads as not
+/// live.
+///
+/// The daemon calls this before it binds anything (the spec's second-instance edge case). Then a
+/// second instance with the same socket path but a different port, or port 0, fails before it
+/// can take over the first instance's socket or overwrite its endpoint file. Two instances
+/// starting at the same instant can still both pass this check; that race is accepted.
+pub fn live_endpoint_owner(path: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let pid = u32::try_from(v.get("pid")?.as_u64()?).ok()?;
+    // A pid that does not fit a positive pid_t is never probed: kill(2) with 0 or a negative
+    // pid targets a process group, not one process.
+    let raw = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0)?;
+    if pid == std::process::id() {
+        // A previous run that had our pid (e.g. pid 1 in a fresh container).
+        return None;
+    }
+    // SAFETY: kill(2) with signal 0 sends nothing; it only checks that the process exists.
+    let alive = unsafe { libc::kill(raw, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    if !alive {
+        return None;
+    }
+    let ip: IpAddr = v.get("address")?.as_str()?.parse().ok()?;
+    if !ip.is_loopback() {
+        return None;
+    }
+    let port = u16::try_from(v.get("port")?.as_u64()?).ok()?;
+    std::net::TcpStream::connect_timeout(
+        &SocketAddr::new(ip, port),
+        std::time::Duration::from_millis(500),
+    )
+    .ok()?;
+    Some(pid)
+}
+
 /// Owns the endpoint file for the life of the daemon (FR-017/FR-018). Written atomically (a
 /// temporary file renamed into place); removed on drop — a graceful shutdown, `knowledge_close`,
 /// a startup-signal exit or an error return — but only while it still records this process's
@@ -676,5 +717,46 @@ mod tests {
         std::fs::write(&path, r#"{"transport":"tcp","pid":1}"#).unwrap();
         drop(guard);
         assert!(path.exists(), "another instance's file must survive");
+    }
+
+    #[test]
+    fn an_endpoint_file_is_live_only_while_its_pid_runs_and_its_port_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.tcp.json");
+        let write = |pid: u64, addr: &str, port: u16| {
+            let body = serde_json::json!({"transport":"tcp","address":addr,"port":port,"pid":pid});
+            std::fs::write(&path, body.to_string()).unwrap();
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // The test runner's parent: alive, and not this process.
+        let other = u64::from(std::os::unix::process::parent_id());
+
+        assert_eq!(live_endpoint_owner(&path), None, "missing file");
+        write(other, "127.0.0.1", port);
+        assert_eq!(live_endpoint_owner(&path), Some(other as u32));
+        write(u64::from(std::process::id()), "127.0.0.1", port);
+        assert_eq!(
+            live_endpoint_owner(&path),
+            None,
+            "our own pid is a stale file"
+        );
+        write(0, "127.0.0.1", port);
+        assert_eq!(live_endpoint_owner(&path), None, "pid 0 is never probed");
+        write(u64::from(u32::MAX), "127.0.0.1", port);
+        assert_eq!(
+            live_endpoint_owner(&path),
+            None,
+            "a pid past pid_t is never probed"
+        );
+        write(other, "192.0.2.1", port);
+        assert_eq!(live_endpoint_owner(&path), None, "a non-loopback address");
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(live_endpoint_owner(&path), None, "a malformed file");
+
+        // A live pid but nothing listening on the recorded port: a stale file.
+        drop(listener);
+        write(other, "127.0.0.1", port);
+        assert_eq!(live_endpoint_owner(&path), None, "port no longer answers");
     }
 }

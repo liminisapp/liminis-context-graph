@@ -1626,6 +1626,16 @@ fn bind_tcp(
     settings: &TcpSettings,
     socket_path: &str,
 ) -> Result<(TcpServe, std::net::SocketAddr, std::path::PathBuf), String> {
+    // A live instance on another port (or port 0) with this socket path: refuse before anything
+    // is bound, so its socket and endpoint file are left alone.
+    let endpoint_file = tcp::tcp_endpoint_file_for(socket_path);
+    if let Some(pid) = tcp::live_endpoint_owner(&endpoint_file) {
+        return Err(format!(
+            "another liminis-context-graph (pid {pid}) is serving the TCP listener recorded in \
+             {}; stop it first, or remove that file if it is stale",
+            endpoint_file.display()
+        ));
+    }
     let token_file = tcp::resolve_token_file(
         settings.token_flag.as_deref(),
         settings.token_env.as_deref(),
