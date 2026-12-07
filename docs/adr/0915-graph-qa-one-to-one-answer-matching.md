@@ -75,4 +75,6 @@ No longer match: a mid-word fragment ("ore", "edar", "Cedar Co"); a numeric frag
   against precision rather than being excused as an optional equal.
 - graph-qa scores from different scorer versions must not be compared. Recorded figures in
   `docs/retrieval-experiments.md` are marked as scorer v1; the `--rescore` mode produces the v2
-  figures from a kept `graph-qa.json`.
+  figures from a kept `graph-qa.json`. Re-scoring the recorded `lcg-eval graph-qa` runs (E17, g110,
+  graph-gold v6, PR #913 validate) changed no score (0 questions changed in each), because the
+  readers returned full names; E13 predates `graph-qa` and stays scorer v1.
