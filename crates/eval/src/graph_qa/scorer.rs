@@ -120,13 +120,15 @@ pub fn score(scoring: &str, gold: &[String], optional: &[String], preds: &[Strin
             let optional: Vec<String> = optional.iter().map(|o| norm(o)).collect();
             // A repeated answer may re-claim only gold it equals outright: copies of a generic
             // answer ("Core") cannot each take a different gold answer it merely appears in.
-            let mut seen_preds: Vec<String> = Vec::new();
+            let mut seen_preds: Vec<Vec<String>> = Vec::new();
             let adj: Vec<Vec<usize>> = preds
                 .iter()
                 .map(|p| {
-                    let np = norm(p);
-                    let repeat = seen_preds.contains(&np);
-                    seen_preds.push(np);
+                    // Keyed on `tokens`, the same notion of sameness the equality check below
+                    // uses, so "Core", "the Core" and "Core." are all copies of one answer.
+                    let tp = tokens(p);
+                    let repeat = seen_preds.contains(&tp);
+                    seen_preds.push(tp);
                     (0..gold.len())
                         .filter(|&i| {
                             matches(&gold[i], p) && (!repeat || tokens(&gold[i]) == tokens(p))
@@ -349,6 +351,14 @@ mod tests {
         let f1 = score("set", &g, &[], &v(&["Core"; 5]));
         assert!((f1 - 2.0 * 0.2 * 0.2 / 0.4).abs() < 1e-12, "{f1}");
         assert!(f1 < 0.3);
+        // Article and punctuation variants are copies of the same answer, not new ones.
+        let f1 = score(
+            "set",
+            &g,
+            &[],
+            &v(&["Core", "the Core", "a Core", "an Core", "Core."]),
+        );
+        assert!((f1 - 0.2).abs() < 1e-12, "{f1}");
     }
 
     #[test]
