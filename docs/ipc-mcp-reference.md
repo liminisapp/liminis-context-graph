@@ -1039,7 +1039,9 @@ The reply is `{found, entity, excerpts, facts, neighbors, counts, truncated, nex
   `support`, `corroboration` and its own `episodes` / `episode_source_descriptions`, and **no**
   endpoint mentions (`episode_uuids`, `source_descriptions`). Ranking runs over the entity's newest
   **500** incident edges; beyond that the reply sets `facts_window_exceeded: true` and
-  `counts.facts.total` is a lower bound.
+  `counts.facts.total` is a lower bound. The window is applied to the raw incident edges *before*
+  the belief filter, so with `believed_only: true` the total counts only believed edges inside the
+  window, and newer unbelieved edges can push older believed ones out of it.
 - **`neighbors`**: the distinct, resolvable entities at the other end of the returned facts, in
   the order the facts first reach them, each with capped mentions and **`relation_types`** (every
   relation type that links it to the entity among the returned facts). A self-loop is a fact but not

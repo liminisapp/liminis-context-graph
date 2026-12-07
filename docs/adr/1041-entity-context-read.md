@@ -74,6 +74,11 @@ that "top" means "top of the newest 500", the reply sets `facts_window_exceeded:
 `counts.facts.total` is a lower bound and `facts` is flagged truncated. This keeps the work at a
 fixed number of batched queries and avoids loading a hub's whole edge set.
 
+The window is taken from the raw incident edges, **before** the belief filter runs. With
+`believed_only: true` (the default), newer unbelieved edges occupy window slots, so on a hub with
+more than 500 incident edges an older believed fact can fall outside `facts`, and
+`counts.facts.total` counts only the believed edges inside the window.
+
 **Belief is always on** here (every fact carries `belief`): `believed_only` defaults to `true` and
 `as_of` to now. `believed_only: false` annotates without filtering; unbelieved facts rank last.
 

@@ -7880,6 +7880,8 @@ pub struct MoveCandidate {
 /// `EpisodeOriginInfo::is_live(t)` as Cypher over an `ep` `Episodic` row (binds `$live_at`):
 /// not superseded by `t`, not part of a revision that was never committed or committed after
 /// `t`, and already ingested at `t` (the episode analogue of an edge's `NotYetIngested`).
+/// Every query that pushes this predicate must also bind `live_at` (as a typed timestamp, it is in
+/// `TIMESTAMP_PARAM_NAMES`); the predicate and the binding travel together.
 const EPISODE_LIVE_AT_PREDICATE: &str =
     "(ep.superseded_at IS NULL OR ep.superseded_at > $live_at) \
      AND (ep.revision_id IS NULL \
