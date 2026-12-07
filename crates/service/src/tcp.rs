@@ -254,7 +254,8 @@ fn generate_token() -> Result<String, String> {
 ///
 /// Creation is atomic and never clobbers: the token is written to a 0600 temporary file in the
 /// same directory, synced, then hard-linked into place. If another process created the file in
-/// the meantime the link fails with `EEXIST` and that file is read instead.
+/// the meantime the link fails with `EEXIST` and that file is read instead. On a filesystem
+/// without hard links the file is created in place instead ([`create_in_place`]).
 pub fn load_or_create_token(path: &Path) -> Result<LoadedToken, String> {
     if let Some(token) = read_existing_token(path)? {
         return Ok(LoadedToken {
@@ -312,8 +313,42 @@ pub fn load_or_create_token(path: &Path) -> Result<LoadedToken, String> {
                 )),
             }
         }
-        Err(e) => Err(format!("cannot create token file {}: {e}", path.display())),
+        Err(link_err) => {
+            // Some filesystems (FAT/exFAT, some network, FUSE or container volumes) have no hard
+            // links. Fall back to creating the file in place: still owner-only from the first
+            // byte and never clobbering (`create_new`), but a concurrent reader may briefly see
+            // it empty, which only makes that reader's startup fail as malformed.
+            create_in_place(path, &token).map_err(|e| {
+                format!(
+                    "cannot create token file {}: {e} (hard-linking a temporary file into place \
+                     failed first: {link_err})",
+                    path.display()
+                )
+            })?;
+            Ok(LoadedToken {
+                expected: ExpectedToken::from_token(&token),
+                created: true,
+            })
+        }
     }
+}
+
+/// Creates `path` directly with mode 0600, refusing to follow a symlink or replace a file.
+fn create_in_place(path: &Path, token: &str) -> std::io::Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let written = f
+        .write_all(format!("{token}\n").as_bytes())
+        .and_then(|()| f.sync_all());
+    if written.is_err() {
+        // Never leave an empty or partial token file behind to fail the next start.
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 /// Reads the token an attached MCP helper sends (FR-020). Checks the format only: the daemon owns
@@ -512,6 +547,18 @@ mod tests {
         assert!(!second.created);
         assert!(second.expected.matches(token));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn in_place_creation_is_0600_and_never_clobbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.token");
+        create_in_place(&path, GOOD).unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        assert!(load_or_create_token(&path).unwrap().expected.matches(GOOD));
+        let e = create_in_place(&path, "other").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{GOOD}\n"));
     }
 
     #[test]
