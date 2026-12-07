@@ -88,6 +88,16 @@ pub fn parse_stage_flags(args: &[String]) -> Result<StageFlags, String> {
     })
 }
 
+/// The loopback TCP listener flags of the socket daemon (issue #1042). Raw values: they are
+/// validated at startup together with `LCG_LISTEN_TCP` / `LCG_TCP_TOKEN_FILE` (`crate::tcp`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TcpCliArgs {
+    /// `--listen-tcp <addr:port>`.
+    pub listen: Option<String>,
+    /// `--tcp-token-file <path>`.
+    pub token_file: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliMode {
     /// Default: run the Unix-socket JSON-RPC service (existing behavior).
@@ -100,6 +110,8 @@ pub enum CliMode {
         /// Raw `--writable-groups` value (issue #742). Validated at startup, together with
         /// `LCG_WRITABLE_GROUPS`, by `lcg_core::write_policy::WritableGroups::resolve`.
         writable_groups: Option<String>,
+        /// `--listen-tcp` / `--tcp-token-file` (issue #1042).
+        tcp: TcpCliArgs,
     },
     /// `--mcp-stdio`: run an MCP server over stdin/stdout (FR-001).
     Mcp {
@@ -121,6 +133,9 @@ pub enum CliMode {
         /// Raw `--writable-groups` value (issue #742). Rejected with `--connect` (the daemon
         /// enforces it), so `Some` only ever appears in standalone mode.
         writable_groups: Option<String>,
+        /// `--tcp-token-file` (issue #1042): only with `--connect tcp://…`, where it names the
+        /// token file the helper authenticates with (else `LCG_TCP_TOKEN_FILE`).
+        tcp_token_file: Option<String>,
     },
     /// `--help` / `-h`: caller should print `usage()` and exit successfully.
     Help,
@@ -148,6 +163,10 @@ OPTIONS:
                                tools/list: read, write, cypher, admin, all. Default: all.
     --connect <SOCKET_PATH>    (MCP only) Attached mode: forward each call over this socket to
                                an already-running service instead of opening the database.
+    --connect tcp://<IP>:<PORT>
+                               (MCP only) Attached mode over the daemon's loopback TCP listener
+                               (--listen-tcp), authenticating with the token in --tcp-token-file
+                               (or LCG_TCP_TOKEN_FILE), which is required. Loopback IPs only.
     --allow-remote-close       (MCP attached mode only) Allow knowledge_close to shut down the
                                remote service. No effect in standalone mode.
     --connect-eager            (MCP attached mode only) Dial --connect's socket at startup and
@@ -162,6 +181,18 @@ OPTIONS:
                                be listed to stay writable. Unset = every group writable. An empty
                                or malformed list fails startup. Not valid with --connect: set it
                                on the daemon.
+    --listen-tcp <IP:PORT>     Also serve the JSON-RPC protocol on this loopback TCP address
+                               (127.0.0.0/8 or [::1]; port 0 picks a free one), for clients that
+                               cannot open the Unix socket, such as sandboxed macOS apps. Also
+                               settable via LCG_LISTEN_TCP; the flag wins. Off by default. Every
+                               TCP connection must first send an auth request carrying the token
+                               from the token file. Writes <socket>.tcp.json (address, port,
+                               token-file path; never the token). Not supported on Windows; not
+                               valid with --mcp-stdio.
+    --tcp-token-file <PATH>    Token file for --listen-tcp (default: beside the socket,
+                               .lcg/service.token; also LCG_TCP_TOKEN_FILE). Created 0600 if
+                               absent; a file readable by other users is refused. With
+                               --mcp-stdio --connect tcp://…, the token file the helper sends.
     --embedder test            TEST ONLY: use the built-in deterministic, offline embedder (a
                                hashed bag of words) — no sidecar, network or credentials.
                                Dimension: LCG_EMBEDDING_DIM, else 768. Never inferred from the
@@ -214,12 +245,16 @@ Documentation: https://docs.liminis.app/liminis-context-graph/
 "
 }
 
+/// The `--connect` prefix selecting the loopback TCP form of attached mode (issue #1042).
+pub const TCP_CONNECT_PREFIX: &str = "tcp://";
+
 /// Parses argv (excluding the program name at index 0).
 pub fn parse_args(args: &[String]) -> Result<CliMode, String> {
     let mut mcp_stdio = false;
     let mut connect: Option<String> = None;
     let mut scope_arg: Option<String> = None;
     let mut writable_groups: Option<String> = None;
+    let mut tcp = TcpCliArgs::default();
     let mut allow_remote_close = false;
     let mut connect_eager = false;
     let mut cli_uds: Option<String> = None;
@@ -327,11 +362,31 @@ pub fn parse_args(args: &[String]) -> Result<CliMode, String> {
                         .ok_or("--writable-groups requires a value")?,
                 );
             }
+            "--listen-tcp" => {
+                i += 1;
+                tcp.listen = Some(
+                    args.get(i)
+                        .cloned()
+                        .ok_or("--listen-tcp requires an address such as 127.0.0.1:0")?,
+                );
+            }
+            "--tcp-token-file" => {
+                i += 1;
+                tcp.token_file = Some(
+                    args.get(i)
+                        .cloned()
+                        .ok_or("--tcp-token-file requires a file path")?,
+                );
+            }
             arg => {
                 if let Some(v) = arg.strip_prefix("--scope=") {
                     scope_arg = Some(v.to_string());
                 } else if let Some(v) = arg.strip_prefix("--writable-groups=") {
                     writable_groups = Some(v.to_string());
+                } else if let Some(v) = arg.strip_prefix("--listen-tcp=") {
+                    tcp.listen = Some(v.to_string());
+                } else if let Some(v) = arg.strip_prefix("--tcp-token-file=") {
+                    tcp.token_file = Some(v.to_string());
                 } else {
                     // Previously unknown arguments were silently ignored, so a typo like
                     // `--scoep=read` ran with default scope with no warning. Reject them.
@@ -425,7 +480,26 @@ pub fn parse_args(args: &[String]) -> Result<CliMode, String> {
             extractor,
             anthropic,
             writable_groups,
+            tcp,
         });
+    }
+
+    if tcp.listen.is_some() {
+        return Err(
+            "--listen-tcp cannot be combined with --mcp-stdio: an MCP process binds no listener; \
+             set --listen-tcp on the socket daemon"
+                .to_string(),
+        );
+    }
+    let connect_is_tcp = connect
+        .as_deref()
+        .is_some_and(|c| c.starts_with(TCP_CONNECT_PREFIX));
+    if tcp.token_file.is_some() && !connect_is_tcp {
+        return Err(
+            "--tcp-token-file with --mcp-stdio is only valid with --connect tcp://<ip>:<port>: a \
+             Unix-socket or standalone MCP process needs no token"
+                .to_string(),
+        );
     }
 
     if connect.is_some() && writable_groups.is_some() {
@@ -490,6 +564,7 @@ pub fn parse_args(args: &[String]) -> Result<CliMode, String> {
         allow_remote_close,
         connect_eager,
         writable_groups,
+        tcp_token_file: tcp.token_file,
     })
 }
 
@@ -509,7 +584,8 @@ mod tests {
                 embedder: None,
                 extractor: None,
                 anthropic: AnthropicCliArgs::default(),
-                writable_groups: None
+                writable_groups: None,
+                tcp: TcpCliArgs::default(),
             }
         );
     }
@@ -522,7 +598,8 @@ mod tests {
                 embedder: Some(EmbedderFlag::Uds("/tmp/x.sock".to_string())),
                 extractor: None,
                 anthropic: AnthropicCliArgs::default(),
-                writable_groups: None
+                writable_groups: None,
+                tcp: TcpCliArgs::default(),
             }
         );
     }
@@ -547,7 +624,8 @@ mod tests {
                 embedder: None,
                 extractor: Some(ExtractorFlag::Uds("/tmp/x.sock".to_string())),
                 anthropic: AnthropicCliArgs::default(),
-                writable_groups: None
+                writable_groups: None,
+                tcp: TcpCliArgs::default(),
             }
         );
     }
@@ -560,7 +638,8 @@ mod tests {
                 embedder: None,
                 extractor: Some(ExtractorFlag::Http("http://x".to_string())),
                 anthropic: AnthropicCliArgs::default(),
-                writable_groups: None
+                writable_groups: None,
+                tcp: TcpCliArgs::default(),
             }
         );
     }
@@ -591,7 +670,8 @@ mod tests {
                 embedder: Some(EmbedderFlag::Uds("/tmp/e.sock".to_string())),
                 extractor: Some(ExtractorFlag::Http("http://x".to_string())),
                 anthropic: AnthropicCliArgs::default(),
-                writable_groups: None
+                writable_groups: None,
+                tcp: TcpCliArgs::default(),
             }
         );
     }
@@ -608,7 +688,9 @@ mod tests {
                 extractor,
                 anthropic,
                 writable_groups: _,
+                tcp_token_file,
             } => {
+                assert_eq!(tcp_token_file, None);
                 assert_eq!(anthropic, AnthropicCliArgs::default());
                 assert_eq!(connect, None);
                 assert_eq!(scopes, Scope::ALL.to_vec());
@@ -855,7 +937,8 @@ mod tests {
                 embedder: Some(EmbedderFlag::Uds("/tmp/x.sock".to_string())),
                 extractor: None,
                 anthropic: AnthropicCliArgs::default(),
-                writable_groups: None
+                writable_groups: None,
+                tcp: TcpCliArgs::default(),
             }
         );
     }
@@ -938,6 +1021,106 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(err.contains("--connect") && err.contains("daemon"), "{err}");
+    }
+
+    // ── --listen-tcp / --tcp-token-file / --connect tcp:// (#1042) ──────────────────────────
+
+    #[test]
+    fn listen_tcp_flags_parse_in_both_forms() {
+        for form in [
+            args(&["--listen-tcp", "127.0.0.1:0", "--tcp-token-file", "/t"]),
+            args(&["--listen-tcp=127.0.0.1:0", "--tcp-token-file=/t"]),
+        ] {
+            match parse_args(&form).unwrap() {
+                CliMode::Socket { tcp, .. } => assert_eq!(
+                    tcp,
+                    TcpCliArgs {
+                        listen: Some("127.0.0.1:0".into()),
+                        token_file: Some("/t".into()),
+                    }
+                ),
+                other => panic!("expected Socket, got {other:?}"),
+            }
+        }
+        // Raw values reach startup validation unchanged (an empty value is refused there).
+        match parse_args(&args(&["--listen-tcp="])).unwrap() {
+            CliMode::Socket { tcp, .. } => assert_eq!(tcp.listen.as_deref(), Some("")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn listen_tcp_flags_require_a_value() {
+        let e = parse_args(&args(&["--listen-tcp"])).unwrap_err();
+        assert!(e.contains("--listen-tcp requires"), "{e}");
+        let e = parse_args(&args(&["--tcp-token-file"])).unwrap_err();
+        assert!(e.contains("--tcp-token-file requires"), "{e}");
+    }
+
+    #[test]
+    fn listen_tcp_is_rejected_with_mcp_stdio() {
+        for extra in [&[][..], &["--connect", "/s.sock"][..]] {
+            let mut a = vec!["--mcp-stdio", "--listen-tcp", "127.0.0.1:0"];
+            a.extend_from_slice(extra);
+            let e = parse_args(&args(&a)).unwrap_err();
+            assert!(
+                e.contains("--listen-tcp") && e.contains("--mcp-stdio"),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn tcp_token_file_needs_a_tcp_connect_in_mcp_mode() {
+        for a in [
+            vec!["--mcp-stdio", "--tcp-token-file", "/t"],
+            vec![
+                "--mcp-stdio",
+                "--connect",
+                "/s.sock",
+                "--tcp-token-file",
+                "/t",
+            ],
+        ] {
+            let e = parse_args(&args(&a)).unwrap_err();
+            assert!(e.contains("tcp://"), "{a:?}: {e}");
+        }
+        match parse_args(&args(&[
+            "--mcp-stdio",
+            "--connect",
+            "tcp://127.0.0.1:4000",
+            "--tcp-token-file=/t",
+            "--scope=read",
+        ]))
+        .unwrap()
+        {
+            CliMode::Mcp {
+                connect,
+                tcp_token_file,
+                scopes,
+                ..
+            } => {
+                assert_eq!(connect.as_deref(), Some("tcp://127.0.0.1:4000"));
+                assert_eq!(tcp_token_file.as_deref(), Some("/t"));
+                assert_eq!(scopes, vec![Scope::Read]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // The token file may also come from LCG_TCP_TOKEN_FILE, checked at startup.
+        assert!(parse_args(&args(&["--mcp-stdio", "--connect", "tcp://127.0.0.1:1"])).is_ok());
+    }
+
+    #[test]
+    fn usage_documents_the_tcp_flags() {
+        let u = usage();
+        for needle in [
+            "--listen-tcp",
+            "--tcp-token-file",
+            "tcp://",
+            "LCG_LISTEN_TCP",
+        ] {
+            assert!(u.contains(needle), "usage missing {needle}");
+        }
     }
 
     #[test]

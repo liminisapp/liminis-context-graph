@@ -82,7 +82,9 @@ pub const AUTH_FAILED_CODE: i32 = -32009;
 #[cfg_attr(windows, allow(dead_code))]
 pub struct AuthGate {
     pub expected: std::sync::Arc<ExpectedToken>,
-    /// Held while the connection is unauthenticated; dropped as soon as pre-auth ends.
+    /// Held while the connection is unauthenticated; dropped as soon as pre-auth ends. Never
+    /// read: holding it is the point.
+    #[allow(dead_code)]
     pub permit: Option<tokio::sync::OwnedSemaphorePermit>,
     /// The peer address, for the refusal log line.
     pub peer: String,
