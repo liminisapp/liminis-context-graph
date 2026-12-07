@@ -1030,13 +1030,19 @@ mod tests {
         let mut o = outcome(2, 2, 10);
         o.entity["episode_uuids"] =
             json!((0..200).map(|i| format!("uuid-{i}")).collect::<Vec<_>>());
-        let bare = serialized_len(&render(&o, 0, 0, 0, true), usize::MAX).unwrap();
-        // A ceiling that fits the bare reply only without the mention list.
-        let ceiling = (bare + 2048) * 2 / 1;
-        let _ = ceiling;
-        let r = assemble(&o, 4096).unwrap();
+        let with = serialized_len(&render(&o, 0, 0, 0, true), usize::MAX).unwrap();
+        let min = serialized_len(&render(&o, 0, 0, 0, false), usize::MAX).unwrap();
+        assert!(min < with);
+        // The smallest ceiling whose budget holds the minimal form.
+        let budget = |c: usize| c - reserve_for(c);
+        let ceiling = (1..).find(|c| budget(*c) >= min).unwrap();
+        assert!(budget(ceiling) < with, "only the minimal form fits");
+        let r = assemble(&o, ceiling).unwrap();
         assert_eq!(r["entity"]["mention_count"], json!(1));
-        assert!(serialized_len(&r, usize::MAX).unwrap() <= 4096);
+        assert_eq!(r["entity"]["episode_uuids"], json!([]));
+        assert_eq!(r["entity"]["mentions_truncated"], json!(true));
+        assert!(r.get("limits").is_none());
+        assert!(serialized_len(&r, usize::MAX).unwrap() <= budget(ceiling));
     }
 
     #[test]
