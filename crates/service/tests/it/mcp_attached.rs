@@ -839,3 +839,147 @@ fn attached_mode_reprocess_entity_types_progress_rearms_idle_timeout() {
 
     mcp.shutdown();
 }
+
+// ── #1042: attached mode over the daemon's loopback TCP listener ──────────────────────────────
+
+/// A socket daemon that also listens on loopback TCP; returns it, its socket path, the TCP
+/// address and the token-file path.
+fn spawn_tcp_daemon(dir: &TempDir) -> (ChildGuard, PathBuf, std::net::SocketAddr, PathBuf) {
+    let socket_path = dir.path().join("service.sock");
+    let token_file = dir.path().join("service.token");
+    let mut cmd = Command::new(binary_path());
+    cmd.env("LCG_DB_PATH", dir.path().join("test.db"))
+        .env("LCG_SOCKET_PATH", &socket_path)
+        .env("LCG_WAL_DIR", dir.path().join("wal"))
+        .env("LCG_SHUTDOWN_TIMEOUT_MS", "2000")
+        .env_remove("LCG_TCP_TOKEN_FILE")
+        .env_remove("LCG_LISTEN_TCP")
+        .args(["--embedder", "test", "--extractor", "test"])
+        .args(["--listen-tcp", "127.0.0.1:0"]);
+    let child = ChildGuard::spawn(cmd);
+    let ep = common::tcp::wait_for_endpoint(
+        &dir.path().join("service.tcp.json"),
+        Duration::from_secs(20),
+    );
+    assert!(wait_for_socket(&socket_path, Duration::from_secs(20)));
+    assert_eq!(ep.token_file, token_file);
+    (child, socket_path, ep.addr, token_file)
+}
+
+fn spawn_attached_tcp(addr: std::net::SocketAddr, token_file: &Path, extra: &[&str]) -> McpClient {
+    let mut cmd = Command::new(binary_path());
+    cmd.env_remove("LCG_TCP_TOKEN_FILE")
+        .args(["--mcp-stdio", "--connect", &format!("tcp://{addr}")])
+        .arg(format!("--tcp-token-file={}", token_file.display()))
+        .args(extra);
+    McpClient::spawn(cmd)
+}
+
+/// FR-020 / User Story 4: the helper authenticates over TCP and keeps its `--scope` restriction.
+#[test]
+fn attached_mode_over_tcp_forwards_reads_and_keeps_its_scope() {
+    let dir = TempDir::new().unwrap();
+    let (_daemon, socket_path, addr, token_file) = spawn_tcp_daemon(&dir);
+    let mut mcp = spawn_attached_tcp(addr, &token_file, &["--scope=read"]);
+    mcp.initialize();
+
+    let resp = mcp.call_tool("knowledge_status", json!({}));
+    assert_ne!(resp["result"]["isError"], json!(true), "{resp}");
+    let socket = socket_request(&socket_path, "knowledge_status", json!({}));
+    assert_eq!(
+        resp["result"]["structuredContent"]["entity_count"],
+        socket["result"]["entity_count"]
+    );
+
+    let names: Vec<String> = mcp
+        .list_tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"knowledge_status".to_string()));
+    assert!(
+        !names.contains(&"knowledge_assert_entity".to_string()),
+        "a write tool must not be advertised under --scope=read: {names:?}"
+    );
+    let resp = mcp.call_tool(
+        "knowledge_assert_entity",
+        json!({"name": "Nope", "group_id": "g", "summary": "s"}),
+    );
+    assert!(
+        resp.get("error").is_some() || resp["result"]["isError"] == json!(true),
+        "an out-of-scope write must be refused: {resp}"
+    );
+    let nodes = socket_request(
+        &socket_path,
+        "knowledge_get_nodes_by_group",
+        json!({"group_ids": ["g"]}),
+    );
+    assert!(!nodes.to_string().contains("Nope"), "{nodes}");
+    mcp.shutdown();
+}
+
+/// FR-020 / User Story 4 scenario 2: a wrong token fails the call with an error naming the token
+/// file (never the token) and does not hang; `--connect-eager` exits non-zero.
+#[test]
+fn attached_mode_over_tcp_with_a_wrong_token_fails_clearly_and_fast() {
+    let dir = TempDir::new().unwrap();
+    let (_daemon, _socket, addr, _real) = spawn_tcp_daemon(&dir);
+    let wrong_file = dir.path().join("wrong.token");
+    let wrong = "e".repeat(64);
+    std::fs::write(&wrong_file, format!("{wrong}\n")).unwrap();
+
+    let mut mcp = spawn_attached_tcp(addr, &wrong_file, &[]);
+    mcp.initialize();
+    let started = Instant::now();
+    let resp = mcp.call_tool("knowledge_status", json!({}));
+    assert!(started.elapsed() < Duration::from_secs(10), "must not hang");
+    assert_eq!(resp["result"]["isError"], json!(true), "{resp}");
+    let text = resp.to_string();
+    assert!(text.contains("wrong.token"), "{text}");
+    assert!(text.contains("auth_failed"), "{text}");
+    assert!(!text.contains(&wrong), "token leaked: {text}");
+    mcp.shutdown();
+
+    let mut cmd = Command::new(binary_path());
+    cmd.env_remove("LCG_TCP_TOKEN_FILE")
+        .args(["--mcp-stdio", "--connect", &format!("tcp://{addr}")])
+        .arg(format!("--tcp-token-file={}", wrong_file.display()))
+        .arg("--connect-eager")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let out = cmd.output().unwrap();
+    assert!(
+        !out.status.success(),
+        "--connect-eager with a wrong token must exit"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("wrong.token") && !stderr.contains(&wrong),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn attached_tcp_form_needs_a_token_file_and_a_loopback_address() {
+    for (connect, token) in [
+        ("tcp://127.0.0.1:4000", None),
+        ("tcp://0.0.0.0:4000", Some("/t")),
+        ("tcp://localhost:4000", Some("/t")),
+        ("tcp://127.0.0.1:0", Some("/t")),
+    ] {
+        let mut cmd = Command::new(binary_path());
+        cmd.env_remove("LCG_TCP_TOKEN_FILE")
+            .args(["--mcp-stdio", "--connect", connect])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some(t) = token {
+            cmd.args(["--tcp-token-file", t]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{connect}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--connect"), "{connect}: {stderr}");
+    }
+}
