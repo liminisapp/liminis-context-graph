@@ -366,6 +366,21 @@ mod tests {
     }
 
     #[test]
+    fn cost_for_usage_haiku_alias_matches_dated_id() {
+        // #1010: the `claude-haiku-4-5` alias must be priced, not reported as 0.
+        let alias = cost_for_usage("claude-haiku-4-5", 1_000_000, 500_000, 250_000, 100_000);
+        let dated = cost_for_usage(
+            "claude-haiku-4-5-20251001",
+            1_000_000,
+            500_000,
+            250_000,
+            100_000,
+        );
+        assert!(alias.is_some_and(|c| c > 0.0));
+        assert_eq!(alias, dated);
+    }
+
+    #[test]
     fn cost_for_usage_cache_tokens() {
         // 1M cache-read tokens at $0.08/MTok
         let cost = cost_for_usage("claude-haiku-4-5-20251001", 0, 0, 1_000_000, 0);
