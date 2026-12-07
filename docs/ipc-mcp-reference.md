@@ -1053,7 +1053,7 @@ The reply is `{found, entity, excerpts, facts, neighbors, counts, truncated, nex
   `created_at` ascending, not the ranking, so de-duplicate by `uuid`. `neighbors`:
   `knowledge_get_entity_neighbors`.
 
-**Reply size.** The reply fits the ceiling (`limits.response_max_bytes`). Lists are cut at item
+**Reply size.** The reply fits the ceiling (`LCG_RESPONSE_MAX_BYTES`, reported as `limits.response_max_bytes` by `knowledge_capabilities`; this reply's own `limits` echoes only the effective `max_*`, `excerpt_chars` and `mentions_limit`). Lists are cut at item
 boundaries, never failed: excerpts first, then neighbours, then facts, then (last resort) the entity's own
 mention lists and the `limits` echo. Counts always report the true totals.
 
