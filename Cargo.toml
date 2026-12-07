@@ -120,7 +120,10 @@ regex = "1"
 criterion = { version = "0.8", features = ["html_reports"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip (#1021 / ADR-1021): jsonschema (dev-dependency) enables it, so the test build
+# parsed JSON floats exactly while the shipped binary did not. Enabling it here makes the two
+# feature sets agree: float parsing is round-trip-exact (slightly slower), wire format unchanged.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"] }

@@ -212,6 +212,16 @@ pub(crate) async fn run_consolidations(
 
 #[cfg(test)]
 mod tests {
+    // #1021 / ADR-1021: the paused-time tests below need tokio's `test-util`, which is a cargo
+    // feature (`paused-time-tests`) rather than a dev-dependency so it cannot change the test
+    // build's feature set. Without it they compile out and helpers used only by them are unused.
+    #![cfg_attr(not(feature = "paused-time-tests"), allow(dead_code, unused_imports))]
+
+    #[cfg(not(feature = "paused-time-tests"))]
+    #[test]
+    #[ignore = "paused-time tests need --features paused-time-tests (scripts/cargo-test-all.sh)"]
+    fn paused_time_tests_need_the_feature() {}
+
     use super::*;
     use crate::types::ExtractionOutcome;
     use futures::future::BoxFuture;
@@ -314,6 +324,7 @@ mod tests {
         ]
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn limit_one_reproduces_the_serial_call_order() {
         let s = stub(10);
@@ -325,6 +336,7 @@ mod tests {
         assert_eq!(out.after_step[3], "a0 | a-one | a-two | a-judged");
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn same_uuid_chain_is_serial_and_builds_on_each_result() {
         for limit in [1, 4, 8] {
@@ -365,6 +377,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn peak_in_flight_is_bounded_by_the_limit() {
         let uuids = ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7"];
@@ -391,6 +404,7 @@ mod tests {
         assert_eq!(s.peak.load(Ordering::SeqCst), 2);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn keep_and_use_incoming_make_no_call_and_take_no_slot() {
         let steps = vec![
@@ -414,6 +428,7 @@ mod tests {
         assert_eq!(out.merge_state["B"].0, out.merge_state["B"].1);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn a_failure_mid_chain_falls_back_and_the_chain_continues() {
         let steps = vec![
@@ -439,6 +454,7 @@ mod tests {
         assert_eq!(results[0], results[1]);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn cancel_drops_in_flight_calls_and_reports_once() {
         let uuids = ["e0", "e1", "e2", "e3", "e4", "e5"];
