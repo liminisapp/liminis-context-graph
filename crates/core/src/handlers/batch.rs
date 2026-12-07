@@ -304,20 +304,33 @@ fn error_json(e: &Error) -> Value {
         .unwrap_or_else(|_| json!({"code": -32000, "message": e.to_string()}))
 }
 
-/// `knowledge_process_batch`: see the module docs.
-pub(super) async fn handle_knowledge_process_batch(
-    req: &IpcRequest,
-    state: Arc<AppState>,
-    progress_tx: Option<UnboundedSender<Value>>,
-    cancel: tokio_util::sync::CancellationToken,
-) -> Result<Value, Error> {
-    let p = &req.params;
+/// A validated `knowledge_process_batch` request: everything both the connected and the detached
+/// (issue #1039, ADR-1039) paths need, checked before anything is started or registered.
+pub(super) struct BatchRequest {
+    deadline_ms: Option<u64>,
+    concurrency: usize,
+    items: Vec<Value>,
+}
+
+impl BatchRequest {
+    pub(super) fn total(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(super) fn extraction_concurrency(&self) -> usize {
+        self.concurrency.min(MAX_EXTRACTION_CONCURRENCY)
+    }
+}
+
+/// Validates the request-level params of `knowledge_process_batch`. Item-level problems are not
+/// request errors: they become per-item outcomes (see [`build_job`]).
+pub(super) fn parse_batch_request(p: &Value) -> Result<BatchRequest, Error> {
     let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
     let concurrency = ordered::resolve_concurrency(parse_extraction_concurrency_param(
         &p["extraction_concurrency"],
     )?);
     let items = match &p["items"] {
-        Value::Array(a) if !a.is_empty() => a,
+        Value::Array(a) if !a.is_empty() => a.clone(),
         Value::Array(_) => return Err(Error::Ipc("items must not be empty".to_string())),
         _ => {
             return Err(Error::Ipc(
@@ -331,8 +344,102 @@ pub(super) async fn handle_knowledge_process_batch(
             items.len()
         )));
     }
+    Ok(BatchRequest {
+        deadline_ms,
+        concurrency,
+        items,
+    })
+}
+
+/// The optional `detach` param: absent/null is `false`; anything but a boolean is a validation
+/// error (issue #1039).
+pub(super) fn parse_detach(p: &Value) -> Result<bool, Error> {
+    match &p["detach"] {
+        Value::Null => Ok(false),
+        Value::Bool(b) => Ok(*b),
+        _ => Err(Error::Ipc("detach must be a boolean".to_string())),
+    }
+}
+
+/// One item's entry in the batch result, built the same way whether the run is connected or
+/// detached. An item the batch deadline interrupted sees `Cancelled`; it is reported with the
+/// code its own method would use (`-32006`), as the result schema promises. A commit in progress
+/// is never cancelled, so the item was still extracting or waiting for its ordered turn.
+fn entry_json(
+    i: usize,
+    kind: &str,
+    outcome: &ItemOutcome,
+    deadline: &crate::deadline::RequestDeadline,
+) -> Value {
+    match outcome {
+        ItemOutcome::Ok(v) => json!({"index": i, "kind": kind, "status": "ok", "result": v}),
+        ItemOutcome::Err(e) => {
+            let error = match e {
+                Error::Cancelled => error_json(&deadline.classify(
+                    Error::Cancelled,
+                    "extracting",
+                    kind == "document",
+                )),
+                other => error_json(other),
+            };
+            json!({"index": i, "kind": kind, "status": "error", "error": error})
+        }
+        ItemOutcome::Blocked { by } => json!({
+            "index": i, "kind": kind, "status": "blocked", "blocked_by_item": by,
+            "error": {"code": -32000, "message": format!(
+                "not committed: item {by}, which targets the same document or chunk_id, failed"
+            )},
+        }),
+        ItemOutcome::NotRun => json!({"index": i, "kind": kind, "status": "not_run"}),
+    }
+}
+
+/// Tallies of entries by status.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BatchCounts {
+    pub total: usize,
+    pub ok: usize,
+    pub error: usize,
+    pub blocked: usize,
+    pub not_run: usize,
+}
+
+impl BatchCounts {
+    pub(crate) fn add(&mut self, entry: &Value) {
+        match entry["status"].as_str() {
+            Some("ok") => self.ok += 1,
+            Some("error") => self.error += 1,
+            Some("blocked") => self.blocked += 1,
+            Some("not_run") => self.not_run += 1,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn success(&self) -> bool {
+        self.error == 0 && self.blocked == 0 && self.not_run == 0
+    }
+
+    pub(crate) fn to_json(self) -> Value {
+        json!({
+            "total": self.total, "ok": self.ok, "error": self.error,
+            "blocked": self.blocked, "not_run": self.not_run,
+        })
+    }
+}
+
+/// Runs a validated batch to its end and returns the result body. Shared by the connected path
+/// and the detached job (issue #1039), so both build the same entries and the same body.
+/// `on_entry` is called once per item, in list order, as soon as items `0..=i` all have an
+/// outcome (an item can reach its outcome before an earlier one does: a later item that fails
+/// validation, or is blocked, never waits for a commit).
+pub(super) async fn run_batch(
+    req: &BatchRequest,
+    state: Arc<AppState>,
+    parent: tokio_util::sync::CancellationToken,
+    mut on_entry: impl FnMut(&Value),
+) -> Value {
     let started = Instant::now();
-    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
+    let deadline = crate::deadline::RequestDeadline::start(parent, req.deadline_ms);
     let token = deadline.token();
     // Tracks a write in flight for the whole run so `rebuild_from_wal` gates on it.
     let _active = episode::active_write_guard(&state);
@@ -340,85 +447,79 @@ pub(super) async fn handle_knowledge_process_batch(
     // once per item about an unparseable value.
     let consolidation_concurrency = crate::summary_merge::resolve_consolidation_concurrency(None);
 
-    let built: Vec<(String, Arc<dyn OrderedJob>)> = items
+    let built: Vec<(String, Arc<dyn OrderedJob>)> = req
+        .items
         .iter()
         .map(|item| build_job(item, &state, &token, consolidation_concurrency))
         .collect();
     let kinds: Vec<String> = built.iter().map(|(k, _)| k.clone()).collect();
     let jobs: Vec<Arc<dyn OrderedJob>> = built.into_iter().map(|(_, j)| j).collect();
     let total = jobs.len();
-    // An item can reach its outcome before an earlier one does (a later item that fails
-    // validation, or is blocked, never waits for a commit), so frames are held back and sent in
-    // list order: frame `i` goes out once items `0..=i` all have an outcome.
-    let mut statuses: Vec<Option<&'static str>> = vec![None; total];
+    let mut released: Vec<Option<Value>> = vec![None; total];
+    let mut ready: Vec<Option<Value>> = vec![None; total];
     let mut next = 0usize;
-    let kinds_cb = kinds.clone();
-    let outcomes = ordered::run(jobs, concurrency, token.clone(), |i, o| {
-        statuses[i] = Some(match o {
-            ItemOutcome::Ok(_) => "ok",
-            ItemOutcome::Err(_) => "error",
-            ItemOutcome::Blocked { .. } => "blocked",
-            ItemOutcome::NotRun => "not_run",
-        });
-        while let Some(Some(status)) = statuses.get(next) {
-            if let Some(tx) = &progress_tx {
-                let _ = tx.send(json!({
-                    "type": "progress",
-                    "phase": "item",
-                    "index": next,
-                    "kind": kinds_cb[next],
-                    "status": status,
-                    "done": next + 1,
-                    "total": total,
-                }));
-            }
+    let outcomes = ordered::run(jobs, req.concurrency, token.clone(), |i, o| {
+        ready[i] = Some(entry_json(i, &kinds[i], o, &deadline));
+        while let Some(Some(entry)) = ready.get(next) {
+            on_entry(entry);
+            released[next] = Some(entry.clone());
             next += 1;
         }
     })
     .await;
 
-    let (mut ok, mut errors, mut blocked, mut not_run) = (0, 0, 0, 0);
+    // Every outcome normally went through the callback; anything it did not deliver is built
+    // here from the returned list.
+    let mut counts = BatchCounts {
+        total,
+        ..Default::default()
+    };
     let results: Vec<Value> = outcomes
         .into_iter()
         .enumerate()
-        .map(|(i, o)| match o {
-            ItemOutcome::Ok(v) => {
-                ok += 1;
-                json!({"index": i, "kind": kinds[i], "status": "ok", "result": v})
-            }
-            ItemOutcome::Err(e) => {
-                errors += 1;
-                // An item the batch deadline interrupted sees `Cancelled`; report it with the
-                // code its own method would use (`-32006`), as the result schema promises.
-                // A commit in progress is never cancelled, so the item was still extracting or
-                // waiting for its ordered turn.
-                let e = deadline.classify(e, "extracting", kinds[i] == "document");
-                json!({"index": i, "kind": kinds[i], "status": "error", "error": error_json(&e)})
-            }
-            ItemOutcome::Blocked { by } => {
-                blocked += 1;
-                json!({
-                    "index": i, "kind": kinds[i], "status": "blocked", "blocked_by_item": by,
-                    "error": {"code": -32000, "message": format!(
-                        "not committed: item {by}, which targets the same document or chunk_id, failed"
-                    )},
-                })
-            }
-            ItemOutcome::NotRun => {
-                not_run += 1;
-                json!({"index": i, "kind": kinds[i], "status": "not_run"})
-            }
+        .map(|(i, o)| {
+            let entry = released[i]
+                .take()
+                .unwrap_or_else(|| entry_json(i, &kinds[i], &o, &deadline));
+            counts.add(&entry);
+            entry
         })
         .collect();
     let mut body = json!({
-        "success": errors == 0 && blocked == 0 && not_run == 0,
-        "extraction_concurrency": concurrency.min(MAX_EXTRACTION_CONCURRENCY),
+        "success": counts.success(),
+        "extraction_concurrency": req.extraction_concurrency(),
         "items": results,
-        "counts": {"total": total, "ok": ok, "error": errors, "blocked": blocked, "not_run": not_run},
+        "counts": counts.to_json(),
         "duration_seconds": started.elapsed().as_secs_f64(),
     });
     if deadline.exceeded() {
         body["deadline_exceeded"] = json!(true);
     }
-    Ok(body)
+    body
+}
+
+/// `knowledge_process_batch`: see the module docs.
+pub(super) async fn handle_knowledge_process_batch(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+    progress_tx: Option<UnboundedSender<Value>>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<Value, Error> {
+    let batch = parse_batch_request(&req.params)?;
+    let total = batch.total();
+    Ok(run_batch(&batch, state, cancel, |entry| {
+        if let Some(tx) = &progress_tx {
+            let index = entry["index"].as_u64().unwrap_or(0) as usize;
+            let _ = tx.send(json!({
+                "type": "progress",
+                "phase": "item",
+                "index": index,
+                "kind": entry["kind"],
+                "status": entry["status"],
+                "done": index + 1,
+                "total": total,
+            }));
+        }
+    })
+    .await)
 }
