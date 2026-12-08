@@ -8,7 +8,7 @@
       "type": "boolean"
     },
     "belief_aware": {
-      "description": "Belief-aware re-ranking: a `derived`/`answer` passage ranks below the `primary`/`external` note it cites by [[wikilink]], and a superseded passage below its successor. Superseded passages are demoted, never dropped. Default: true in both modes (issue #806). `false` restores the previous, non-belief ordering; omitted, the service default applies (LCG_PASSAGE_BELIEF_AWARE=off turns the default off; an explicit value here always wins).",
+      "description": "Belief-aware re-ranking: a `derived`/`answer` passage ranks below the `primary`/`external` note it cites by [[wikilink]], and a superseded passage below its successor (relevant only with `include_superseded`; by default superseded passages are excluded). Default: true in both modes (issue #806). `false` restores the previous, non-belief ordering and does not affect the exclusion; omitted, the service default applies (LCG_PASSAGE_BELIEF_AWARE=off turns the default off; an explicit value here always wins).",
       "type": "boolean"
     },
     "expand": {
@@ -22,6 +22,11 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "include_superseded": {
+      "default": false,
+      "description": "Return passages whose episode is no longer believed (a revised chunk's old text, a retired or replaced document, an uncommitted document revision). Default false: they are left out before `num_results` is applied, in every mode and whether or not `belief_aware` is on. A superseded passage then carries `belief: \"superseded\"`, `superseded_at`, `superseded_by` and `supersession_reason`, and with `belief_aware` ranks just below its successor. A supersession scheduled for a future instant is still believed and is returned either way.",
+      "type": "boolean"
     },
     "min_score": {
       "default": 0.5,

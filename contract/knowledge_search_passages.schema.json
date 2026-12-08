@@ -9,7 +9,7 @@
           "type": "string"
         },
         "belief": {
-          "description": "`current` or `superseded`; only on a reranked passage.",
+          "description": "`current` or `superseded`, evaluated at the query instant. On every passage whose\nepisode's supersession state is known (not only a reranked one); omitted otherwise.",
           "type": "string"
         },
         "chunk_id": {
@@ -67,6 +67,18 @@
         },
         "source_file": {
           "description": "Omitted for a legacy episode without stored source identity.",
+          "type": "string"
+        },
+        "superseded_at": {
+          "description": "When the episode stopped being believed, zone-less UTC `YYYY-MM-DD HH:MM:SS`. Only on a\nsuperseded passage (returned with `include_superseded: true`) whose episode records it.",
+          "type": "string"
+        },
+        "superseded_by": {
+          "description": "Uuid of the superseding episode, or `doc_id` of the superseding document. Only on a\nsuperseded passage that records one.",
+          "type": "string"
+        },
+        "supersession_reason": {
+          "description": "Why the episode was superseded (`revision`, `chunk_removed`, `document_superseded`,\n`document_removed`). Only on a superseded passage that records one.",
           "type": "string"
         },
         "uuid": {

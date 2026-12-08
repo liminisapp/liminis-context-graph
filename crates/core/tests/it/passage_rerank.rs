@@ -460,6 +460,64 @@ fn variants() -> Vec<QueryVariant> {
     ]
 }
 
+/// Issue #1054: a revised chunk's old text is left out under every staged combination, the
+/// un-reranked tail carries `belief` too, and `include_superseded` brings it back, marked.
+#[tokio::test]
+async fn a_revised_chunk_is_excluded_under_rerank_and_expand_unless_included() {
+    let fx = fixture(3);
+    put(&fx.state, "a", None, "2026-08-04T00:00:00Z").await;
+    put(&fx.state, "b", None, "2026-08-04T00:00:00Z").await;
+    // Revise chunk `a`: same `chunk_id`, new text, so the old episode is superseded (`revision`).
+    call(
+        "knowledge_process_chunk",
+        json!({
+            "chunk_text": "text of a, revised", "chunk_id": "a",
+            "source_file": "notes/a.md", "group_id": G,
+            "reference_time": "2026-08-05T00:00:00Z",
+        }),
+        &fx.state,
+    )
+    .await;
+    let rr = Arc::new(by_chunk(&[("a", 5.0), ("b", 1.0)]));
+    let ex = Arc::new(MockQueryExpander::with_variants(variants()));
+    install(&fx.state, ce_only(), Some(rr), Some(ex));
+
+    for (rerank, expand) in [(false, false), (true, false), (false, true), (true, true)] {
+        let label = format!("rerank={rerank} expand={expand}");
+        let resp = search(&fx.state, json!({"rerank": rerank, "expand": expand})).await;
+        let texts = contents(&resp);
+        assert!(
+            !texts.contains(&"text of a".to_string()),
+            "{label}: {texts:?}"
+        );
+        assert!(texts.contains(&"text of a, revised".to_string()), "{label}");
+        for p in resp["passages"].as_array().unwrap() {
+            assert_eq!(p["belief"], json!("current"), "{label}: {p}");
+        }
+
+        let resp = search(
+            &fx.state,
+            json!({"rerank": rerank, "expand": expand, "include_superseded": true}),
+        )
+        .await;
+        let all = resp["passages"].as_array().unwrap();
+        let old = all
+            .iter()
+            .find(|p| p["content"] == json!("text of a"))
+            .unwrap_or_else(|| panic!("{label}: superseded passage missing: {resp}"));
+        assert_eq!(old["belief"], json!("superseded"), "{label}");
+        assert_eq!(old["supersession_reason"], json!("revision"), "{label}");
+        assert!(old["superseded_at"].is_string(), "{label}: {old}");
+        assert!(old["superseded_by"].is_string(), "{label}: {old}");
+        let new = all
+            .iter()
+            .find(|p| p["content"] == json!("text of a, revised"))
+            .unwrap();
+        assert_eq!(new["belief"], json!("current"), "{label}");
+        assert!(new.get("superseded_at").is_none(), "{label}");
+    }
+}
+
 #[tokio::test]
 async fn expansion_alone_fuses_variants_and_never_reranks() {
     let fx = fixture(4);
