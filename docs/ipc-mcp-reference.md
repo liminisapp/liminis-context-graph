@@ -141,7 +141,9 @@ cancel-on-disconnect, deadlines and the request-line limit, and every service-wi
 
 The messages are fixed strings: nothing from the client's line is echoed but its `id`. Each
 refusal is logged as `tcp connection from <peer> refused: <reason>` (also `closed_before_auth`, for
-a client that disconnects without sending a line), never with the token. A request sent in the same
+a client that disconnects without sending a line), never with the token. These lines are
+rate-limited to 10 per 10 s; beyond that, refusals are counted by reason and reported in one
+summary line when the next window opens. A request sent in the same
 write as the `auth` line is kept and served after it, but a client that does this has sent the
 request before checking `server_proof`, so a well-behaved client waits for the reply first. A
 request sent behind a refused line is never run.

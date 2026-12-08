@@ -1240,18 +1240,18 @@ async fn run_socket_service(
                         let _ = stream.set_nodelay(true);
                         match (Arc::clone(&t.preauth).try_acquire_owned(), fresh_server_nonce()) {
                             (Err(_), _) => {
-                                eprintln!(
-                                    "liminis-context-graph: tcp connection from {peer} refused: \
-                                     auth_backlog ({} connections already awaiting \
-                                     authentication)",
-                                    connection::PREAUTH_MAX_CONNECTIONS
+                                connection::log_tcp_refusal(
+                                    &peer,
+                                    "auth_backlog",
+                                    Some(&format_args!(
+                                        "{} connections already awaiting authentication",
+                                        connection::PREAUTH_MAX_CONNECTIONS
+                                    )),
                                 );
                                 drop(stream);
                             }
                             (Ok(_), Err(e)) => {
-                                eprintln!(
-                                    "liminis-context-graph: tcp connection from {peer} refused: {e}"
-                                );
+                                connection::log_tcp_refusal(&peer, "server_nonce_unavailable", Some(&e));
                                 drop(stream);
                             }
                             (Ok(permit), Ok(server_nonce)) => {

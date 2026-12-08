@@ -399,6 +399,12 @@ hand-made `socat` bridge such apps needed. Turning it on changes who can reach t
   `tcp connection from <peer> refused: <reason>` (`auth_required`, `auth_failed`, `auth_timeout`,
   `closed_before_auth`, `auth_backlog`). Neither the expected nor a presented token is ever logged,
   put in an error, or written to the endpoint file.
+- **The refusal log is rate-limited.** Any local process can open and close connections in a
+  tight loop without the token, so the daemon logs at most 10 refusal lines per 10-second window.
+  The rest are counted by reason and reported as one summary line
+  (`further tcp connection refusals not logged individually … auth_backlog=N …`) at the first
+  refusal of a later window. A flood therefore cannot grow a file-backed stderr log at the
+  attacker's connection rate; a summary line is itself the sign of one.
 
 **Rotating the token.** The token is read once at startup and kept across restarts. To rotate:
 

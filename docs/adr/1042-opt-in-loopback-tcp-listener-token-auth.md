@@ -136,7 +136,12 @@ Why this handshake:
   surface is unchanged (it never requires `auth`). Answering `Method not found` on the socket was
   rejected: it would push the line, token included, through dispatch.
 - **Logging (FR-015)**: `tcp connection from <peer> refused: <reason>` with `auth_required`,
-  `auth_failed`, `auth_timeout`, `closed_before_auth` or `auth_backlog`; never a token.
+  `auth_failed`, `auth_timeout`, `closed_before_auth` or `auth_backlog`; never a token. The lines
+  are rate-limited (Pruefer review, PR #1049): at most 10 per 10-second window, the rest counted
+  by reason and reported in one summary line when a later window opens, so every refusal is still
+  recorded with its reason. Without it, an unauthenticated local process opening and closing
+  connections in a loop could grow a file-backed stderr log without bound. A per-peer limit was
+  not used, since every loopback client shares `127.0.0.1`.
 
 ### 3. The token file
 

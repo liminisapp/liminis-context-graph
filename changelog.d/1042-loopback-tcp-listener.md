@@ -52,5 +52,6 @@
   and the attached helper sends it no request. Proofs are compared in constant time, and the token
   is never logged, returned or written to the endpoint file. To rotate it, stop the service, delete
   or replace the token file, and restart. Known limit: any local process can occupy the 64
-  pre-authentication slots and lock TCP clients out (the socket is unaffected). See the threat
-  model in `docs/operations.md`.
+  pre-authentication slots and lock TCP clients out (the socket is unaffected). Refusals are
+  logged at most 10 per 10 s, with the rest counted by reason in a summary line, so a connection
+  flood cannot grow the log without bound. See the threat model in `docs/operations.md`.

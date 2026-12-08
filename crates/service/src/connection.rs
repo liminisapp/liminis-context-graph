@@ -129,6 +129,111 @@ impl Refusal {
     }
 }
 
+/// Refusal log lines written per [`REFUSAL_LOG_WINDOW`] before the rest are only counted.
+pub const REFUSAL_LOG_BURST: u32 = 10;
+/// The window over which [`REFUSAL_LOG_BURST`] applies.
+pub const REFUSAL_LOG_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Rate limit for the TCP refusal log. Any local process can open and close connections in a
+/// tight loop without the token, and each refusal would otherwise write one stderr line, so a
+/// daemon whose stderr goes to a file could have its log grown without bound at the attacker's
+/// connection rate. Each window logs the first [`REFUSAL_LOG_BURST`] refusals individually and
+/// counts the rest by reason; the counts are logged as one summary line when the next refusal
+/// arrives in a later window, so every refusal is still recorded with its reason (FR-015).
+#[cfg_attr(windows, allow(dead_code))]
+struct RefusalLog {
+    state: std::sync::Mutex<RefusalLogState>,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+struct RefusalLogState {
+    window_start: Option<std::time::Instant>,
+    logged: u32,
+    suppressed: std::collections::BTreeMap<&'static str, u64>,
+}
+
+/// What to write for one refusal.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
+struct RefusalLogDecision {
+    /// Refusals suppressed in the previous window, by reason, to report before this one.
+    report_suppressed: std::collections::BTreeMap<&'static str, u64>,
+    /// Whether to write this refusal's own line.
+    log_this: bool,
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+impl RefusalLog {
+    const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(RefusalLogState {
+                window_start: None,
+                logged: 0,
+                suppressed: std::collections::BTreeMap::new(),
+            }),
+        }
+    }
+
+    fn admit(&self, now: std::time::Instant, reason: &'static str) -> RefusalLogDecision {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut report_suppressed = std::collections::BTreeMap::new();
+        if s.window_start
+            .is_none_or(|w| now.saturating_duration_since(w) >= REFUSAL_LOG_WINDOW)
+        {
+            report_suppressed = std::mem::take(&mut s.suppressed);
+            s.window_start = Some(now);
+            s.logged = 0;
+        }
+        let log_this = s.logged < REFUSAL_LOG_BURST;
+        if log_this {
+            s.logged += 1;
+        } else {
+            *s.suppressed.entry(reason).or_insert(0) += 1;
+        }
+        RefusalLogDecision {
+            report_suppressed,
+            log_this,
+        }
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+static REFUSAL_LOG: RefusalLog = RefusalLog::new();
+
+/// Logs a refused TCP connection (never the token), rate-limited by [`REFUSAL_LOG`]. `reason` is
+/// the stable reason name (`auth_required`, `auth_backlog`, ...); `detail`, if any, follows it.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn log_tcp_refusal(
+    peer: &dyn std::fmt::Display,
+    reason: &'static str,
+    detail: Option<&dyn std::fmt::Display>,
+) {
+    let d = REFUSAL_LOG.admit(std::time::Instant::now(), reason);
+    if !d.report_suppressed.is_empty() {
+        let counts: Vec<String> = d
+            .report_suppressed
+            .iter()
+            .map(|(r, n)| format!("{r}={n}"))
+            .collect();
+        eprintln!(
+            "liminis-context-graph: further tcp connection refusals not logged individually in \
+             the previous {}s window (rate limit {REFUSAL_LOG_BURST} per window): {}",
+            REFUSAL_LOG_WINDOW.as_secs(),
+            counts.join(" ")
+        );
+    }
+    if d.log_this {
+        match detail {
+            Some(detail) => eprintln!(
+                "liminis-context-graph: tcp connection from {peer} refused: {reason} ({detail})"
+            ),
+            None => {
+                eprintln!("liminis-context-graph: tcp connection from {peer} refused: {reason}")
+            }
+        }
+    }
+}
+
 /// Writes one response line and flushes it. Errors are ignored: the connection is about to close
 /// or the next read will notice.
 async fn write_value<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) {
@@ -567,10 +672,7 @@ async fn serve_connection<S, F, Fut>(
         match outcome {
             Ok(()) => lines.limit = max_line_bytes,
             Err(refusal) => {
-                eprintln!(
-                    "liminis-context-graph: tcp connection from {peer} refused: {}",
-                    refusal.reason()
-                );
+                log_tcp_refusal(&peer, refusal.reason(), None);
                 let _ = writer.shutdown().await;
                 return;
             }
@@ -963,6 +1065,50 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, DuplexStream};
+
+    /// A refusal flood logs at most `REFUSAL_LOG_BURST` lines per window; the rest are counted by
+    /// reason and reported once, at the first refusal of a later window.
+    #[test]
+    fn refusal_log_is_rate_limited_and_counts_what_it_suppresses() {
+        let log = RefusalLog::new();
+        let t0 = std::time::Instant::now();
+        let burst = REFUSAL_LOG_BURST as usize;
+        let logged = (0..burst + 25)
+            .map(|i| {
+                let reason = if i % 2 == 0 {
+                    "auth_backlog"
+                } else {
+                    "closed_before_auth"
+                };
+                let d = log.admit(t0 + Duration::from_millis(i as u64), reason);
+                assert!(d.report_suppressed.is_empty(), "no summary mid-window");
+                d.log_this
+            })
+            .filter(|&l| l)
+            .count();
+        assert_eq!(logged, burst, "only the burst is logged individually");
+
+        // Still inside the window: suppressed, no summary yet.
+        let d = log.admit(t0 + REFUSAL_LOG_WINDOW / 2, "auth_failed");
+        assert!(!d.log_this && d.report_suppressed.is_empty(), "{d:?}");
+
+        // Next window: the summary carries every suppressed refusal, by reason, and the new
+        // window logs again.
+        let d = log.admit(t0 + REFUSAL_LOG_WINDOW, "auth_required");
+        assert!(d.log_this, "{d:?}");
+        let total: u64 = d.report_suppressed.values().sum();
+        assert_eq!(total, 26, "{d:?}");
+        assert_eq!(d.report_suppressed.get("auth_failed"), Some(&1), "{d:?}");
+        assert!(d.report_suppressed.contains_key("auth_backlog"), "{d:?}");
+        assert!(
+            d.report_suppressed.contains_key("closed_before_auth"),
+            "{d:?}"
+        );
+
+        // Reported once only.
+        let d = log.admit(t0 + REFUSAL_LOG_WINDOW * 2, "auth_required");
+        assert!(d.log_this && d.report_suppressed.is_empty(), "{d:?}");
+    }
 
     /// Generous default so the pre-#293 tests are unaffected by the limit.
     const TEST_LIMIT: usize = 1024 * 1024;
