@@ -163,6 +163,7 @@ pub async fn score_candidate(
         schema_invalid_rate: run_result.structured_output.schema_invalid_rate(),
         salvaged: run_result.structured_output.salvaged,
         salvaged_rate: run_result.structured_output.salvaged_rate(),
+        decoded_string_array: run_result.structured_output.decoded_string_array,
     };
 
     Ok(CandidateReport {

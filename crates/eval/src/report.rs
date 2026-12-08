@@ -48,6 +48,10 @@ pub struct StructuredOutputReliability {
     /// (which mean nothing was salvageable), per #342 FR-006.
     pub salvaged: u64,
     pub salvaged_rate: f64,
+    /// Responses whose `entities`/`edges` array arrived string-encoded and was decoded (#1056).
+    /// Orthogonal to the outcome counters above (a repaired response is also counted there once),
+    /// so it is not part of their total.
+    pub decoded_string_array: u64,
 }
 
 /// #306 FR-005: per-candidate truncation visibility — distinguishes a retry that ultimately
@@ -267,7 +271,8 @@ impl Report {
                  latency p50/p95/p99 (ms): {}/{}/{}\n  \
                  structured output: clean={} recovered={} malformed={} (malformed rate {:.1}%) \
                  schema_invalid={} (schema_invalid rate {:.1}%) \
-                 salvaged={} (salvaged rate {:.1}%)\n",
+                 salvaged={} (salvaged rate {:.1}%) \
+                 decoded_string_array={}\n",
                 c.backend_name,
                 c.chunks_run,
                 c.chunks_scored,
@@ -284,6 +289,7 @@ impl Report {
                 c.structured_output.schema_invalid_rate * 100.0,
                 c.structured_output.salvaged,
                 c.structured_output.salvaged_rate * 100.0,
+                c.structured_output.decoded_string_array,
             ));
             // #314 FR-004: rendered only when non-zero, matching `truncated`'s convention —
             // a run with no missing-summary entities (e.g. every Anthropic-path run, SC-004)
@@ -447,6 +453,7 @@ mod tests {
                     schema_invalid_rate: 0.0,
                     salvaged: 0,
                     salvaged_rate: 0.0,
+                    decoded_string_array: 0,
                 },
                 truncated: TruncationReport {
                     retry_succeeded: 0,
@@ -523,9 +530,12 @@ mod tests {
     ///
     /// Moved a fourth time in #342: `structured_output.salvaged`/`salvaged_rate` (FR-006) were
     /// added to `CandidateReport`, again an intentional schema addition unrelated to pairwise.
+    ///
+    /// Moved a fifth time in #1056: `structured_output.decoded_string_array` was added, again an
+    /// intentional schema addition unrelated to pairwise.
     #[test]
     fn json_report_is_byte_identical_to_pre_pairwise_golden_sc004() {
-        let golden = "{\n  \"corpus_size\": 2,\n  \"reference_backend\": \"baseline\",\n  \"ontology_mode\": \"freeform\",\n  \"candidates\": [\n    {\n      \"backend_name\": \"baseline\",\n      \"chunks_run\": 2,\n      \"chunks_scored\": 2,\n      \"errors\": 0,\n      \"error_rate\": 0.0,\n      \"latency\": {\n        \"p50_ms\": 10,\n        \"p95_ms\": 20,\n        \"p99_ms\": 30\n      },\n      \"structured_output\": {\n        \"clean\": 2,\n        \"recovered\": 0,\n        \"malformed\": 0,\n        \"malformed_rate\": 0.0,\n        \"schema_invalid\": 0,\n        \"schema_invalid_rate\": 0.0,\n        \"salvaged\": 0,\n        \"salvaged_rate\": 0.0\n      },\n      \"truncated\": {\n        \"retry_succeeded\": 0,\n        \"exhausted\": 0\n      },\n      \"missing_summary\": {\n        \"entities_extracted\": 0,\n        \"missing_summary\": 0,\n        \"missing_summary_rate\": 0.0\n      },\n      \"vocabulary_compliance\": null,\n      \"strict_entity_f1\": 0.771,\n      \"strict_edge_f1\": 0.771,\n      \"judged_entity_f1\": 0.978,\n      \"judged_entity_precision\": 0.981,\n      \"judged_entity_recall\": 0.975,\n      \"judged_edge_f1\": 0.978,\n      \"judged_edge_precision\": 0.981,\n      \"judged_edge_recall\": 0.975,\n      \"judged_summary_f1\": null,\n      \"judge_errors\": 0\n    }\n  ]\n}";
+        let golden = "{\n  \"corpus_size\": 2,\n  \"reference_backend\": \"baseline\",\n  \"ontology_mode\": \"freeform\",\n  \"candidates\": [\n    {\n      \"backend_name\": \"baseline\",\n      \"chunks_run\": 2,\n      \"chunks_scored\": 2,\n      \"errors\": 0,\n      \"error_rate\": 0.0,\n      \"latency\": {\n        \"p50_ms\": 10,\n        \"p95_ms\": 20,\n        \"p99_ms\": 30\n      },\n      \"structured_output\": {\n        \"clean\": 2,\n        \"recovered\": 0,\n        \"malformed\": 0,\n        \"malformed_rate\": 0.0,\n        \"schema_invalid\": 0,\n        \"schema_invalid_rate\": 0.0,\n        \"salvaged\": 0,\n        \"salvaged_rate\": 0.0,\n        \"decoded_string_array\": 0\n      },\n      \"truncated\": {\n        \"retry_succeeded\": 0,\n        \"exhausted\": 0\n      },\n      \"missing_summary\": {\n        \"entities_extracted\": 0,\n        \"missing_summary\": 0,\n        \"missing_summary_rate\": 0.0\n      },\n      \"vocabulary_compliance\": null,\n      \"strict_entity_f1\": 0.771,\n      \"strict_edge_f1\": 0.771,\n      \"judged_entity_f1\": 0.978,\n      \"judged_entity_precision\": 0.981,\n      \"judged_entity_recall\": 0.975,\n      \"judged_edge_f1\": 0.978,\n      \"judged_edge_precision\": 0.981,\n      \"judged_edge_recall\": 0.975,\n      \"judged_summary_f1\": null,\n      \"judge_errors\": 0\n    }\n  ]\n}";
         assert_eq!(sample_report().to_json(), golden);
     }
 
