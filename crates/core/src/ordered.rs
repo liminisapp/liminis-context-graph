@@ -547,6 +547,16 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    // #1021 / ADR-1021: the paused-time tests below need tokio's `test-util`, which is a cargo
+    // feature (`paused-time-tests`) rather than a dev-dependency so it cannot change the test
+    // build's feature set. Without it they compile out and helpers used only by them are unused.
+    #![cfg_attr(not(feature = "paused-time-tests"), allow(dead_code, unused_imports))]
+
+    #[cfg(not(feature = "paused-time-tests"))]
+    #[test]
+    #[ignore = "paused-time tests need --features paused-time-tests (scripts/cargo-test-all.sh)"]
+    fn paused_time_tests_need_the_feature() {}
+
     use super::*;
 
     #[test]
@@ -684,6 +694,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn commits_in_list_order_regardless_of_completion_order() {
         let rig = Rig::new();
@@ -708,6 +719,7 @@ mod tests {
         assert_eq!(rig.peak.load(Ordering::SeqCst), 4);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn n1_is_strictly_serial() {
         let rig = Rig::new();
@@ -725,6 +737,7 @@ mod tests {
         assert!(p1 > f0, "{log:?}");
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn slots_bound_the_window() {
         let rig = Rig::new();
@@ -734,6 +747,7 @@ mod tests {
         assert_eq!(rig.peak.load(Ordering::SeqCst), 3);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn earliest_unit_error_wins_and_later_same_doc_job_is_blocked() {
         let rig = Rig::new();
@@ -762,6 +776,7 @@ mod tests {
         assert!(c.contains(&"finish2".to_string()));
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn commit_failure_fails_job_and_keeps_earlier_commits() {
         let rig = Rig::new();
@@ -776,6 +791,7 @@ mod tests {
         assert!(!c.contains(&"commit0.2".to_string()));
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn chunks_with_distinct_ids_do_not_conflict() {
         let a = JobKeys {
@@ -794,6 +810,7 @@ mod tests {
         assert!(!a.conflicts(&doc("m")));
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn cancel_stops_extractions_and_commits_nothing_more() {
         let rig = Rig::new();

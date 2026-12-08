@@ -172,6 +172,16 @@ impl Drop for RequestDeadline {
 
 #[cfg(test)]
 mod tests {
+    // #1021 / ADR-1021: the paused-time tests below need tokio's `test-util`, which is a cargo
+    // feature (`paused-time-tests`) rather than a dev-dependency so it cannot change the test
+    // build's feature set. Without it they compile out and helpers used only by them are unused.
+    #![cfg_attr(not(feature = "paused-time-tests"), allow(dead_code, unused_imports))]
+
+    #[cfg(not(feature = "paused-time-tests"))]
+    #[test]
+    #[ignore = "paused-time tests need --features paused-time-tests (scripts/cargo-test-all.sh)"]
+    fn paused_time_tests_need_the_feature() {}
+
     use super::*;
     use serde_json::json;
 
@@ -221,6 +231,7 @@ mod tests {
         assert!(!d.token().is_cancelled());
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn timer_cancels_child_and_classifies_as_deadline() {
         let parent = CancellationToken::new();
@@ -249,6 +260,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn parent_cancel_wins_over_deadline() {
         let parent = CancellationToken::new();
@@ -261,6 +273,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn parent_cancel_before_deadline_is_not_a_deadline() {
         let parent = CancellationToken::new();
@@ -273,6 +286,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn dropping_aborts_the_timer() {
         let parent = CancellationToken::new();

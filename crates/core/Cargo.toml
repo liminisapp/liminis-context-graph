@@ -26,16 +26,34 @@ tokio-util = { workspace = true }
 regex = { workspace = true }
 schemars = { workspace = true }
 
+# Feature-unification pins (#1021 / ADR-1021). Dev-dependencies (jsonschema, criterion) switch
+# extra features on in these three shared crates, which made `cargo test --release` rebuild
+# them -- and everything above them -- instead of reusing `cargo build --release`. Turning the
+# same features on here makes the release and test feature sets identical. They are
+# crate-internal (std / DFA / SIMD-hasher paths), nothing here is used directly, and
+# scripts/assert-test-build-reused.sh fails CI naming the crate if a new dev-dependency
+# reintroduces a difference. Versions must keep matching Cargo.lock.
+hashbrown = "0.17"
+num-traits = "0.2"
+regex-automata = { version = "0.4", features = ["dfa-search", "nfa", "perf"] }
+
 # Windows (#581): SetDllDirectoryW, so lbug's extension DLLs can resolve the OpenSSL DLLs bundled
 # beside them (see lbug_extension_home::expose_extension_dependencies). Same major as tokio's own
 # windows-sys, so no second copy is compiled.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
 
+[features]
+# Opt-in, never default and never enabled by a shipped build (checked in CI `lint`). Turns on
+# tokio's `test-util` (paused clock) for the tests that use `start_paused`. It is a feature, not
+# a dev-dependency, because a dev-dependency feature unifies into every `cargo test` build and
+# forced the whole tokio-dependent graph to compile twice (#1021 / ADR-1021). Run those tests
+# with scripts/cargo-test-all.sh.
+paused-time-tests = ["tokio/test-util"]
+
 [dev-dependencies]
 tempfile = { workspace = true }
 criterion = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
 lbug = { workspace = true }
 jsonschema = { workspace = true }
 
@@ -85,3 +103,9 @@ harness = false
 
 [[example]]
 name = "basic_ingest"
+
+# #1021 / ADR-1021: needs tokio's paused clock (`start_paused`), i.e. the `paused-time-tests`
+# feature. Built only when the feature is on, so the main test build keeps the release features.
+[[test]]
+name = "extractor_retry"
+required-features = ["paused-time-tests"]

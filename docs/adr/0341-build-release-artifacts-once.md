@@ -3,6 +3,7 @@
 **Status**: Accepted
 **Date**: 2026-08-04
 **Issues**: #341
+**Amended by**: [ADR-1021](1021-one-feature-set-for-release-and-test-builds.md) — the test compile now reuses the release build (same feature set), the `test` job's post-suite checks moved to a sibling `post-test-checks` job, and the shipped binary is hash-checked end to end. `build-release` is still the only builder.
 
 ## Context
 

@@ -170,6 +170,23 @@ jobs:
       - name: recompile-guard self-test
         run: scripts/test-assert-no-compiling.sh
 
+      # #1021: the guard that proves the test compile reuses the release build (ADR-1021).
+      - name: test-build-reuse guard self-test
+        run: scripts/test-assert-test-build-reused.sh
+
+      # #1021 / ADR-1021: the shipped binary must never carry tokio's `test-util` (paused-time
+      # clock control). `-e normal,build,features` leaves dev-dependency edges out of the tree,
+      # so this is the release feature set, not the test one.
+      - name: shipped binary has no tokio test-util
+        run: |
+          set -euo pipefail
+          cargo tree --workspace -e normal,build,features > /tmp/release-features.txt
+          if grep -n 'test-util' /tmp/release-features.txt; then
+            echo "ERROR: the shipped binaries' feature tree contains test-util (ADR-1021)"
+            exit 1
+          fi
+          echo "OK: no test-util in the release feature tree"
+
       # #690: the release workflow's prebuilt-liblbug prefetch (retry, key shape, fail-fast).
       - name: fetch-lbug-prebuilt self-test
         run: scripts/test-fetch-lbug-prebuilt.sh
@@ -250,6 +267,9 @@ jobs:
     if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.lint.result == 'success'"
     outputs:
       cache-hit: ${{ steps.lbug-cache.outputs.cache-hit }}
+      # #1021: sha256 of target/release/liminis-context-graph after `cargo build --release`;
+      # each e2e job recomputes it after download and fails on a mismatch.
+      ship-sha256: ${{ steps.ship-hash.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -386,6 +406,32 @@ jobs:
       - name: cargo build --release
         run: cargo build --release
 
+      # #1021 / FR-009: fingerprint the shipped binary now, before the test compile. It is
+      # compared again after `cargo test --no-run` (which, with a different feature set, used
+      # to overwrite this file with a test-featured build) and in every e2e job after download.
+      - name: Record the shipped binary's sha256 (after cargo build --release)
+        id: ship-hash
+        run: |
+          set -euo pipefail
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) after cargo build --release: $h"
+          echo "sha256=$h" >> "$GITHUB_OUTPUT"
+
+      # #1021: give the freshly built tree the same one-mtime state every downstream job
+      # restores it in. Without this the test compile below rebuilds lbug, lcg-core, lcg-eval
+      # and lcg-service even though their features are identical: lbug's build script emits
+      # `cargo:rerun-if-changed=<OUT_DIR>/lbug-prebuilt/.../lib`, and it writes that directory
+      # (it downloads and unpacks the prebuilt bundle) a couple of seconds AFTER cargo records
+      # the unit's build time, so the next cargo invocation sees the directory as newer
+      # ("Dirty lbug: the file ... has changed ... after last build") and cascades up through
+      # every dependent. Stamping everything with one identical mtime, as the `test` and e2e
+      # jobs already do after restoring the artifact, makes nothing newer than anything else.
+      # Contents are untouched, so the sha256 recorded above still holds.
+      - name: Normalize target/release mtimes (lbug's rerun-if-changed dir is newer than its fingerprint)
+        run: |
+          ts="$(date +%s)"
+          find target/release -exec touch -h -d "@$ts" {} +
+
       # The permanent pre-tag regression guard. `release.yml`'s build-local-artifacts
       # is gated off on PRs and every ci.yml job runs on ubuntu-latest, so the release
       # binary is otherwise linked for the first time by the release itself — which is
@@ -409,8 +455,50 @@ jobs:
       # does against this job's restored output. `--message-format=json` lets the next
       # step locate each target's compiled executable path (cargo hashes the filename,
       # e.g. `real_corpus_e2e-<hash>`, so the path isn't guessable ahead of time).
+      #
+      # #1021: scripts/cargo-test-all.sh is the one definition of "the suite" (two cargo
+      # invocations; see ADR-1021), shared with the `test` job and the local pre-commit gate.
+      # Invocation 1 reuses everything `cargo build --release` built; invocation 2 compiles
+      # the paused-time tests (tokio `test-util`) in a deliberately bounded second pass.
       - name: cargo test --release --no-run (compile e2e + all other test binaries)
-        run: cargo test --release --no-run --message-format=json > /tmp/cargo-test-no-run.json
+        env:
+          CARGO_TEST_ALL_JSON_DIR: /tmp/cargo-test-json
+        run: scripts/cargo-test-all.sh --release --no-run --message-format=json
+
+      # #1021 / FR-005, FR-006, FR-009: the test compile must build ONLY test targets. Any
+      # dependency, workspace lib or bin that `cargo build --release` already built and that
+      # was compiled again means a dev-dependency changed its feature set, so the shipped
+      # binary would not be the one the tests ran against. Uses cargo's JSON (`fresh`,
+      # `profile.test`), not a log grep: `Compiling lcg-core` is printed legitimately for test
+      # units. See scripts/assert-test-build-reused.sh and ADR-1021.
+      - name: Assert the test compile reused the release build (#1021)
+        run: |
+          set -euo pipefail
+          cargo tree --workspace -e normal,build --prefix none --format '{p}' > /tmp/release-pkgs.txt
+          # Invocation 1 (everything, release features): strictly no recompilation of any
+          # release-set crate. Only test targets and dev-only crates (criterion, jsonschema,
+          # tempfile, ...) may compile.
+          scripts/assert-test-build-reused.sh /tmp/cargo-test-json/invocation-1.json /tmp/release-pkgs.txt
+          # Invocation 2 (paused-time tests, `-p lcg-core --features paused-time-tests`): it
+          # turns on tokio/test-util on purpose, and selecting only lcg-core also narrows cargo's
+          # feature resolution (syn/visit-mut, tokio/full, serde/rc come only from lcg-service and
+          # lcg-eval), so third-party crates and lcg-core's lib may compile again. What must not:
+          # lcg-service and lcg-eval, which this invocation does not select, so the shipped service
+          # binary stays untouched (the sha256 check below also covers it).
+          grep -vE '^(lcg-service|lcg-eval) ' /tmp/release-pkgs.txt > /tmp/inv2-allow.txt
+          scripts/assert-test-build-reused.sh /tmp/cargo-test-json/invocation-2.json /tmp/release-pkgs.txt \
+            --allow /tmp/inv2-allow.txt
+
+      - name: Assert the shipped binary is byte-identical after the test compile (#1021)
+        run: |
+          set -euo pipefail
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) after cargo test --no-run:  $h"
+          echo "sha256(target/release/liminis-context-graph) after cargo build --release: ${{ steps.ship-hash.outputs.sha256 }}"
+          if [ "$h" != "${{ steps.ship-hash.outputs.sha256 }}" ]; then
+            echo "::error::the test compile changed the shipped binary; the e2e jobs would not run the binary we ship"
+            exit 1
+          fi
 
       # Stages exactly the six binaries the five e2e jobs need (FR-002/FR-004) under
       # fixed names, so the artifact transferred below is tens/hundreds of MB, not the
@@ -432,7 +520,7 @@ jobs:
           ; do
             exe=$(jq -r --arg name "$name" \
               'select(.reason=="compiler-artifact" and .executable != null and (.target.kind[]? == "test") and .target.name == $name) | .executable' \
-              /tmp/cargo-test-no-run.json | tail -n1)
+              /tmp/cargo-test-json/invocation-1.json | tail -n1)
             if [ -z "$exe" ] || [ "$exe" = "null" ]; then
               echo "ERROR: could not locate a compiled test binary for target '$name' in cargo's --message-format=json output"
               exit 1
@@ -585,7 +673,7 @@ jobs:
           ts="$(date +%s)"
           find target/release -exec touch -h -d "@$ts" {} +
 
-      - name: cargo test --release (restored build; captured for recompile-regression check)
+      - name: cargo test --release (restored build, via scripts/cargo-test-all.sh; captured for recompile-regression check)
         env:
           # Greppable log; the guard below is colour-safe regardless.
           CARGO_TERM_COLOR: never
@@ -594,7 +682,7 @@ jobs:
         # (changed file with both mtimes, changed env var, ...). assert-no-compiling.sh prints
         # those if the guard trips, so an intermittent recompile explains itself on the run where
         # it happens. (#764 tried CARGO_LOG=...fingerprint=info; cargo 1.100 logged nothing.)
-        run: cargo test --release -v 2>&1 | tee /tmp/build.log
+        run: scripts/cargo-test-all.sh --release -v 2>&1 | tee /tmp/build.log
 
       # Issue #500 FR-006/SC-004: regression guard for leaked, orphaned liminis-context-graph
       # processes. crates/service/tests/ spawns the built binary as a subprocess in many
@@ -625,31 +713,178 @@ jobs:
       # `ESC[1mESC[92m   CompilingESC[0m crate` — a colour reset sits between `Compiling`
       # and the space — so it never matched, and it reported "full cache hit" on a run that
       # rebuilt all ~233 crates. The script strips ANSI and anchors on the line start.
+      #
+      # #1021: this still covers BOTH cargo-test-all.sh invocations, with no allow-list. The
+      # paused-time pass (invocation 2) does recompile tokio's closure and lcg-core's lib, but
+      # build-release already ran it (`scripts/cargo-test-all.sh --release --no-run`) and its
+      # outputs sit in the restored artifact under their own metadata hashes, next to
+      # invocation 1's. Here it is fresh like everything else; a `Compiling` line from either
+      # pass means the restore failed.
       - name: Assert no workspace code recompiled after restoring build-release's output (FR-006)
         run: scripts/assert-no-compiling.sh /tmp/build.log
 
-      # R-003 correctness gate: 95% decision-overlap between brute-force and hybrid dedup.
-      # Runs here (not bench-dedup) so it shares the release build artifacts already restored
-      # into ./target/. `dedup_overlap_check` is its own [[bench]] target (not a group sharing a
-      # criterion_main! with other benches, see ADR-0316) so this invocation pays only its
-      # own ~1k-entity setup, not the other bench groups' — the previous shared-binary
-      # layout made this step ~10-11 minutes; isolated, it's ~1-2.
-      - name: dedup decision-overlap check (R-003)
-        run: cargo bench --bench dedup_overlap_check
+      # #640 fail-fast: the first real failure in a post-build job cancels the whole run so
+      # in-flight siblings stop. `failure()` is true only when an earlier step of THIS job
+      # failed — it is false when the job itself is cancelled, so cancellations never
+      # cascade. Best-effort: fork PRs get a read-only token (403) and a second job failing
+      # at the same moment hits an already-cancelling run (409); neither may change this
+      # job's original failed conclusion, hence `continue-on-error` and the `||` fallback.
+      # Inlined (not a composite action) because the e2e jobs do no checkout. See ADR-0640.
+      - name: Fail fast - cancel the run
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "::error::fail-fast: job '${{ github.job }}' failed, cancelling the run"
+          gh run cancel "$GITHUB_RUN_ID" || echo "::warning::fail-fast: could not cancel the run (read-only token or already cancelling)"
 
-      # Before ADR-0316's split, this same `dedup_overlap_check` invocation compiled all
-      # of former search.rs's code in one binary, so a compile break anywhere in it was
-      # caught here even though only one function ran. Now that the four sibling groups
-      # (dedup_search, dedup_50k, name_lookup, hybrid_search) are separate [[bench]]
-      # targets, nothing else in the PR-blocking job compiles them — `cargo build`/`test`
-      # --release don't touch bench targets, and bench.yml (the only thing that would)
-      # is workflow_dispatch-only. `check` (not `bench --no-run`) keeps this cheap: it
-      # type-checks without codegen, ~10-30s reusing this job's already-restored release deps.
+  # #1021 / ADR-1021: the checks that used to run serially after `cargo test` inside `test`
+  # (R-003 bench, bench compile-check, clippy). They are independent of the suite and need only
+  # the restored `release-build` tree, so they run here, in parallel with `test`, taking ~3
+  # minutes off the critical path. Same shape as `test`: `needs: build-release` only (ADR-0341:
+  # this job builds nothing that build-release already built), the same `if:` (docs-only fast
+  # path, ADR-0322; `e2e_only`), and the same fail-fast cancel step (ADR-0640). NOT a required
+  # status check: branch protection names `test (ubuntu-latest)` and `changelog fragments`
+  # only; a failure here still cancels the run through the fail-fast step.
+  post-test-checks:
+    name: bench + clippy (ubuntu-latest)
+    runs-on: ubuntu-latest
+    needs: [changes, build-release]
+    # Same `if:` as `test`, clause for clause (see the comments there): the fail-safe for a failed
+    # `changes` job, the docs-only fast path (ADR-0322), and the `e2e_only` dispatch input.
+    if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.build-release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.e2e_only)"
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # Must match build-release's own normalization step exactly (same commit, same
+      # deterministic timestamp) — see that step's comment. It covers workspace path
+      # crates only; `.fingerprint/` arriving via the artifact covers everything else.
+      - name: Normalize source mtimes to commit time (for cross-job cargo cache reuse)
+        run: git ls-files -z | xargs -0 touch -d "@$(git log -1 --format=%ct)"
+
+      # Restores the entire `target/release` tree `build-release` just produced and
+      # uploaded as a same-run artifact. `download-artifact` already fails the step if
+      # the named artifact isn't present in this run — a missing artifact is a loud job
+      # failure, not a silent fall-back to rebuilding — per the spec's Edge Cases, a job
+      # that can't obtain its binaries must fail loudly, not quietly recompile and
+      # reintroduce the redundant-build problem this exists to fix.
+      - name: Download full release build from build-release (same-run artifact)
+        uses: actions/download-artifact@v8
+        with:
+          name: release-build
+          path: target/release
+
+      # `actions/upload-artifact@v7` zips the tree and does not preserve POSIX
+      # executable bits (files come back 644) — without this, every compiled test
+      # binary under target/release/deps/, every build-script-build executable under
+      # target/release/build/*, and the liminis-context-graph service binary itself
+      # would fail with "Permission denied" the moment cargo or a test harness tries
+      # to run them. The five e2e jobs below chmod their two known binaries by name;
+      # this job restores the whole tree, so it recurses over every regular file.
+      - name: Restore executable bits (actions/upload-artifact does not preserve them)
+        run: find target/release -type f -exec chmod +x {} +
+
+      # With the full tree restored (including hidden `.fingerprint/`, see #657) and its
+      # mtimes normalised (next step) this should be a pure cache hit: no compilation,
+      # only running the already-linked integration-test binaries (one consolidated
+      # `it` binary each in crates/core and crates/service, a few standalone ones, and
+      # crates/eval's six; #945). The output is captured so the next step can
+      # assert that was actually true.
+      # lbug's `INSTALL vector` / `INSTALL fts` would otherwise download extension
+      # artifacts from extension.ladybugdb.com the first time any test opens a database,
+      # *while holding a process-global OPEN_LOCK* (crates/core/src/db.rs) with no
+      # timeout — every test that opens a database queues behind one network fetch, and a
+      # stalled fetch hangs the whole suite until the job is cancelled. That was issue
+      # #555's original diagnosis (the caching workaround it produced is what this step
+      # replaces). Issue #559 / ADR-0559 removes the network dependency entirely instead
+      # of just caching around it: this downloads build-release's pre-staged bundle and
+      # points Db::open at it via LCG_LBUG_HOME (FR-001 tier 1), so no job here ever
+      # reaches the CDN, cache hit or miss.
+      - name: Download lbug extension bundle (from build-release)
+        uses: actions/download-artifact@v8
+        with:
+          name: lbug-extension-bundle
+          path: lbug-extension-bundle
+
+      # #657: the second recompile cause, read from the fingerprint evidence of a run with
+      # `.fingerprint/` already restored (131 units dirty, e.g. `Dirty proc-macro2: the
+      # dependency `proc-macro2` was rebuilt (…260s, 9ms after last build at …251s)`).
+      # `actions/download-artifact` does not preserve mtimes: every file is stamped with the
+      # moment it was extracted, so a dependency's output and its dependents' fingerprint
+      # files differ by a few milliseconds in whatever order they were unpacked. Cargo
+      # treats a dependency whose output is newer than the dependent's as rebuilt
+      # (`StaleDependency`) and cascades that through the whole graph. Give every restored
+      # file one identical mtime: nothing in the tree is then newer than anything else, and
+      # it is still newer than the checkout's commit-time-stamped sources and the registry
+      # sources (crates.io tarballs carry their own old mtimes), so `rerun-if-changed`
+      # paths and dep-info source comparisons stay fresh too. `-h` so symlinks are stamped
+      # themselves rather than followed. (A registry-source stamp was tried first, on the
+      # theory that build-script `rerun-if-changed` paths into a freshly unpacked
+      # `~/.cargo/registry` were newer than the restored outputs; the log showed those
+      # sources already carried a 2006 mtime, so it was not the cause and was removed.)
+      - name: Normalize restored target/release mtimes (artifact extraction scrambles ordering)
+        run: |
+          ts="$(date +%s)"
+          find target/release -exec touch -h -d "@$ts" {} +
+
+      # R-003 correctness gate: 95% decision-overlap between brute-force and hybrid dedup.
+      # `dedup_overlap_check` is its own [[bench]] target (ADR-0316), so this pays only its own
+      # ~1k-entity setup. `--no-run --message-format=json` compiles it first so the guard can
+      # prove that only the bench target and criterion (a dev-only crate, absent from the release
+      # build) compiled, and no workspace crate or release dependency (#1021).
+      - name: compile the R-003 bench (no workspace or release-dependency recompile)
+        run: |
+          set -euo pipefail
+          cargo bench --no-run --bench dedup_overlap_check --message-format=json > /tmp/bench-no-run.json
+          cargo tree --workspace -e normal,build --prefix none --format '{p}' > /tmp/release-pkgs.txt
+          scripts/assert-test-build-reused.sh /tmp/bench-no-run.json /tmp/release-pkgs.txt
+
+      - name: dedup decision-overlap check (R-003)
+        env:
+          LCG_LBUG_HOME: ${{ github.workspace }}/lbug-extension-bundle
+        run: cargo bench --bench dedup_overlap_check 2>&1 | tee /tmp/bench.log
+
+      # See ADR-0316: the four sibling bench groups (dedup_search, dedup_50k, name_lookup,
+      # hybrid_search) are separate [[bench]] targets that nothing else compiles. `check` (not
+      # `bench --no-run`) type-checks without codegen and prints `Checking`, not `Compiling`.
+      # `--workspace`, not `-p lcg-core`: narrowing the package selection changes cargo's
+      # feature resolution (e.g. `syn/visit-mut`, `tokio/full`, `serde/rc` are only enabled by
+      # lcg-service/lcg-eval), so build scripts and proc-macros would rebuild and trip the
+      # FR-006 guard below. Only lcg-core has bench targets, so the checked set is the same.
       - name: compile-check remaining bench targets
-        run: cargo check --release --benches -p lcg-core
+        run: cargo check --release --benches --workspace 2>&1 | tee /tmp/check.log
 
       - name: cargo clippy
-        run: cargo clippy --release -- -D warnings
+        run: cargo clippy --release -- -D warnings 2>&1 | tee /tmp/clippy.log
+
+      # FR-006 for this job: clippy and check restored the same tree, so no `Compiling` line may
+      # appear in their logs (the bench compile above is covered by the JSON guard).
+      #
+      # One exception, found on the first CI run: `cargo clippy` drives rustc through
+      # RUSTC_WORKSPACE_WRAPPER (clippy-driver), which also wraps the build scripts of workspace
+      # members, so it rebuilds `build.rs` for lcg-core, lcg-eval and lcg-service on every run and
+      # prints `Compiling lcg-<crate>` for each (their libs print `Checking`). That is a few
+      # seconds of workspace-only work, not a dependency recompile, so those three lines are
+      # dropped from the clippy log before the check; any other `Compiling` line still fails.
+      # ANSI is stripped first because cargo's colour codes split the verb from the name.
+      - name: Assert no workspace code recompiled (FR-006)
+        run: |
+          esc=$(printf '\033')
+          sed -E "s/${esc}\[[0-9;]*[A-Za-z]//g" /tmp/clippy.log \
+            | { grep -vE '^[[:space:]]*Compiling lcg-(core|eval|service) ' || true; } > /tmp/clippy-filtered.log
+          cat /tmp/check.log /tmp/clippy-filtered.log > /tmp/post-test.log
+          scripts/assert-no-compiling.sh /tmp/post-test.log
 
       # #640 fail-fast: the first real failure in a post-build job cancels the whole run so
       # in-flight siblings stop. `failure()` is true only when an earlier step of THIS job
@@ -718,6 +953,16 @@ jobs:
 
       - name: Mark binaries executable
         run: chmod +x target/release/liminis-context-graph target/release/e2e-artifacts/*
+
+      # #1021 / FR-009: this job must run the binary `cargo build --release` produced in
+      # build-release, not a test-featured rebuild. build-release hashed it right after the
+      # build and again after the test compile (failing if they differed); compare here.
+      - name: Assert the service binary is the one cargo build --release produced (#1021)
+        run: |
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) here:                      $h"
+          echo "sha256 recorded in build-release after cargo build --release: ${{ needs.build-release.outputs.ship-sha256 }}"
+          test "$h" = "${{ needs.build-release.outputs.ship-sha256 }}"
 
       # Direct invocation of the compiled test binary, equivalent to what
       # `cargo test -p lcg-core --release --test real_corpus_e2e -- --ignored` did
@@ -795,6 +1040,16 @@ jobs:
       - name: Mark binaries executable
         run: chmod +x target/release/liminis-context-graph target/release/e2e-artifacts/*
 
+      # #1021 / FR-009: this job must run the binary `cargo build --release` produced in
+      # build-release, not a test-featured rebuild. build-release hashed it right after the
+      # build and again after the test compile (failing if they differed); compare here.
+      - name: Assert the service binary is the one cargo build --release produced (#1021)
+        run: |
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) here:                      $h"
+          echo "sha256 recorded in build-release after cargo build --release: ${{ needs.build-release.outputs.ship-sha256 }}"
+          test "$h" = "${{ needs.build-release.outputs.ship-sha256 }}"
+
       # Issue #559 / ADR-0559: Db::open no longer needs to reach
       # extension.ladybugdb.com here at all (see the note in the `test` job for the
       # original issue #555 diagnosis this replaces) — download build-release's
@@ -855,6 +1110,16 @@ jobs:
 
       - name: Mark binaries executable
         run: chmod +x target/release/liminis-context-graph target/release/e2e-artifacts/*
+
+      # #1021 / FR-009: this job must run the binary `cargo build --release` produced in
+      # build-release, not a test-featured rebuild. build-release hashed it right after the
+      # build and again after the test compile (failing if they differed); compare here.
+      - name: Assert the service binary is the one cargo build --release produced (#1021)
+        run: |
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) here:                      $h"
+          echo "sha256 recorded in build-release after cargo build --release: ${{ needs.build-release.outputs.ship-sha256 }}"
+          test "$h" = "${{ needs.build-release.outputs.ship-sha256 }}"
 
       # MCP read-path e2e suite (#234): seeds a workspace from the same golden real-corpus WAL
       # fixture consumed by real_corpus_e2e above, then spawns the real compiled binary over
@@ -920,6 +1185,16 @@ jobs:
       - name: Mark binaries executable
         run: chmod +x target/release/liminis-context-graph target/release/e2e-artifacts/*
 
+      # #1021 / FR-009: this job must run the binary `cargo build --release` produced in
+      # build-release, not a test-featured rebuild. build-release hashed it right after the
+      # build and again after the test compile (failing if they differed); compare here.
+      - name: Assert the service binary is the one cargo build --release produced (#1021)
+        run: |
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) here:                      $h"
+          echo "sha256 recorded in build-release after cargo build --release: ${{ needs.build-release.outputs.ship-sha256 }}"
+          test "$h" = "${{ needs.build-release.outputs.ship-sha256 }}"
+
       # MCP write/mutation-path e2e suite (#235): the sibling of mcp_real_corpus_e2e above,
       # covering the mutation surface (deletes, merges/corrections, entity/relation retyping,
       # ingest into the pre-populated graph, knowledge_clear_all).
@@ -984,6 +1259,16 @@ jobs:
       - name: Mark binaries executable
         run: chmod +x target/release/liminis-context-graph target/release/e2e-artifacts/*
 
+      # #1021 / FR-009: this job must run the binary `cargo build --release` produced in
+      # build-release, not a test-featured rebuild. build-release hashed it right after the
+      # build and again after the test compile (failing if they differed); compare here.
+      - name: Assert the service binary is the one cargo build --release produced (#1021)
+        run: |
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) here:                      $h"
+          echo "sha256 recorded in build-release after cargo build --release: ${{ needs.build-release.outputs.ship-sha256 }}"
+          test "$h" = "${{ needs.build-release.outputs.ship-sha256 }}"
+
       # MCP admin/lifecycle e2e suite, data-plane half (#236): dump→rebuild round-trips
       # (including group_id scoping), full rebuild with progress notifications, checkpoint
       # coherence, and index rebuild on an index-less graph.
@@ -1047,6 +1332,16 @@ jobs:
 
       - name: Mark binaries executable
         run: chmod +x target/release/liminis-context-graph target/release/e2e-artifacts/*
+
+      # #1021 / FR-009: this job must run the binary `cargo build --release` produced in
+      # build-release, not a test-featured rebuild. build-release hashed it right after the
+      # build and again after the test compile (failing if they differed); compare here.
+      - name: Assert the service binary is the one cargo build --release produced (#1021)
+        run: |
+          h=$(sha256sum target/release/liminis-context-graph | cut -d' ' -f1)
+          echo "sha256(target/release/liminis-context-graph) here:                      $h"
+          echo "sha256 recorded in build-release after cargo build --release: ${{ needs.build-release.outputs.ship-sha256 }}"
+          test "$h" = "${{ needs.build-release.outputs.ship-sha256 }}"
 
       # MCP admin/lifecycle e2e suite, process-lifecycle half (#236): degraded-mode startup and
       # recovery (ADR-0009, the direct regression guard for #207), knowledge_close checkpoint

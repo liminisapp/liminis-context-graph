@@ -310,6 +310,16 @@ pub fn retries_suffix(retries: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    // #1021 / ADR-1021: the paused-time tests below need tokio's `test-util`, which is a cargo
+    // feature (`paused-time-tests`) rather than a dev-dependency so it cannot change the test
+    // build's feature set. Without it they compile out and helpers used only by them are unused.
+    #![cfg_attr(not(feature = "paused-time-tests"), allow(dead_code, unused_imports))]
+
+    #[cfg(not(feature = "paused-time-tests"))]
+    #[test]
+    #[ignore = "paused-time tests need --features paused-time-tests (scripts/cargo-test-all.sh)"]
+    fn paused_time_tests_need_the_feature() {}
+
     use super::*;
     use crate::telemetry::TelemetrySink;
     use std::sync::Mutex;
@@ -500,6 +510,7 @@ mod tests {
         (r, calls.get(), cap)
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn retries_429_then_succeeds() {
         let (r, calls, cap) = run(
@@ -518,6 +529,7 @@ mod tests {
         assert_eq!(ev[0]["call"], "extract_entities");
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn gives_up_after_max_retries() {
         let (r, calls, cap) = run(
@@ -540,6 +552,7 @@ mod tests {
         assert_eq!(ev.last().unwrap()["status"], 429);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn zero_retries_fails_at_once() {
         let policy = RetryPolicy {
@@ -554,6 +567,7 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn non_retryable_fails_at_once() {
         let (r, calls, cap) = run(RetryPolicy::default(), vec![Err(E::Fatal)]).await;
@@ -562,6 +576,7 @@ mod tests {
         assert!(cap.0.lock().unwrap().is_empty());
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn mixed_causes_share_one_budget() {
         let (r, calls, cap) = run(
@@ -583,6 +598,7 @@ mod tests {
         assert_eq!(ev[3]["outcome"], "give_up");
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn waits_at_least_retry_after_and_clamps_to_budget() {
         let start = tokio::time::Instant::now();
@@ -609,6 +625,7 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(10));
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn total_backoff_budget_bounds_retries() {
         let policy = RetryPolicy {
@@ -623,6 +640,7 @@ mod tests {
         assert!(calls < 11);
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn dropping_the_future_mid_sleep_stops_retrying() {
         let (ctx, _cap) = ctx();
