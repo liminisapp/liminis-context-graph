@@ -76,6 +76,10 @@ pub struct Args {
     /// FR-001: resolve every `--backend` spec (replay-or-live decision, cassette record
     /// count, requested scope) and print the plan without making any outbound call.
     pub dry_run: bool,
+    /// #1031: refuse to run (a guard violation, so `--dry-run` previews it too) when a
+    /// cassette backend covers fewer than this percentage (1..=100) of the requested chunks.
+    /// `None` keeps the long-standing behaviour: a shortfall is only a NOTE.
+    pub min_coverage: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,7 +129,11 @@ OPTIONS:
     --judge-mode <reference|pairwise|both>
                                  Which judging pass(es) to run (default: reference).
                                  'reference' (default): every candidate is judged against
-                                 --reference only — unchanged pre-#269 behavior.
+                                 --reference only — unchanged pre-#269 behavior. The
+                                 reference itself is not judged (against itself it would
+                                 score 1.0 by construction, #1031): its judged scores
+                                 are null/'n/a', and a run of the reference alone makes
+                                 no judge calls.
                                  'pairwise': every unordered pair of configured backends is
                                  blindly judged against each other (#269) — makes zero
                                  additional extraction calls, reuses recorded cassettes.
@@ -156,6 +164,13 @@ OPTIONS:
                                  abort a real run — that guard is named in the plan output,
                                  not turned into a nonzero exit. Combining with
                                  --record-cassette writes nothing.
+    --min-coverage <PERCENT>     Refuse to run (before any outbound call) when a cassette:
+                                 backend covers fewer than PERCENT (1-100) of the requested
+                                 chunks. Coverage is by cassette key — the chunks a replay
+                                 would actually find — not by record count, so a cassette
+                                 recorded under a different ontology counts as uncovered.
+                                 Live backends are exempt. Without this flag a shortfall is
+                                 only a NOTE. --dry-run previews the refusal.
     -h, --help                   Print this help and exit.
 
 RETRIEVAL EVAL:
@@ -185,12 +200,24 @@ pub fn parse_args(args: &[String]) -> Result<CliMode, String> {
     let mut judge_mode: Option<JudgeMode> = None;
     let mut want_help = false;
     let mut dry_run = false;
+    let mut min_coverage: Option<u8> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => want_help = true,
             "--dry-run" => dry_run = true,
+            "--min-coverage" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .cloned()
+                    .ok_or("--min-coverage requires a percentage argument (1-100)")?;
+                let pct = v.parse::<u8>().ok().filter(|p| (1..=100).contains(p));
+                min_coverage = Some(pct.ok_or_else(|| {
+                    format!("--min-coverage value must be an integer from 1 to 100, got '{v}'")
+                })?);
+            }
             "--backend" => {
                 i += 1;
                 let v = args
@@ -397,6 +424,7 @@ pub fn parse_args(args: &[String]) -> Result<CliMode, String> {
         ontology_mode,
         judge_mode,
         dry_run,
+        min_coverage,
     })))
 }
 
@@ -834,6 +862,51 @@ mod tests {
             CliMode::Run(a) => assert!(a.dry_run),
             other => panic!("expected Run mode, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn min_coverage_defaults_to_none_and_parses() {
+        match parse_args(&args(&["--backend", "baseline=anthropic"])).unwrap() {
+            CliMode::Run(a) => assert_eq!(a.min_coverage, None),
+            other => panic!("expected Run mode, got {other:?}"),
+        }
+        match parse_args(&args(&[
+            "--backend",
+            "baseline=anthropic",
+            "--min-coverage",
+            "90",
+        ]))
+        .unwrap()
+        {
+            CliMode::Run(a) => assert_eq!(a.min_coverage, Some(90)),
+            other => panic!("expected Run mode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn min_coverage_rejects_out_of_range_and_missing_values() {
+        for bad in ["0", "101", "abc", "-5", ""] {
+            let e = parse_args(&args(&[
+                "--backend",
+                "baseline=anthropic",
+                "--min-coverage",
+                bad,
+            ]))
+            .unwrap_err();
+            assert!(e.contains("--min-coverage"), "{bad}: {e}");
+        }
+        let e = parse_args(&args(&[
+            "--backend",
+            "baseline=anthropic",
+            "--min-coverage",
+        ]))
+        .unwrap_err();
+        assert!(e.contains("--min-coverage"), "{e}");
+    }
+
+    #[test]
+    fn usage_text_documents_min_coverage() {
+        assert!(usage().contains("--min-coverage"));
     }
 
     #[test]

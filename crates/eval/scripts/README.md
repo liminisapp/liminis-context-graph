@@ -9,6 +9,7 @@ one of those traps has now been hit at least once.
 | `01-start-server.sh` | Starts `mlx_lm.server` **with thinking disabled** and verifies it | free |
 | `02-timing-check.sh` | Measures tok/s and projects full-corpus runtime | free |
 | `03-capture-qwen.sh` | Captures the qwen cassette, no hosted spend | local compute only |
+| `03b-record-baseline.sh [LIMIT]` | Records the baseline cassette `04` replays, from the hosted model; no judge calls | **real money**, one live hosted pass |
 | `04-full-run.sh` | The real benchmark: noise floor + hosted-vs-qwen | **real money**, one live leg |
 | `05-score-only.sh` | Re-score three captured cassettes; resumes a died run | judge calls only |
 | `06-ontology-matrix.sh` | The Open/Strict ontology arms, each with its own noise floor | **real money**, ~$92 + overnight |
@@ -22,7 +23,8 @@ crates/eval/scripts/02-timing-check.sh          # do not skip; exits nonzero if 
 crates/eval/scripts/03-capture-qwen.sh 25       # validate on 25 chunks first
 crates/eval/scripts/03-capture-qwen.sh          # then the full corpus
 export ANTHROPIC_API_KEY=...
-crates/eval/scripts/04-full-run.sh              # replays 03's cassette; no local server needed
+crates/eval/scripts/03b-record-baseline.sh      # the baseline cassette 04 replays (no judge calls)
+crates/eval/scripts/04-full-run.sh              # replays 03's and 03b's cassettes; no local server needed
 crates/eval/scripts/05-score-only.sh            # only if 04's judging phase died
 
 DRY_RUN=1 crates/eval/scripts/06-ontology-matrix.sh   # ALWAYS preview first
@@ -66,11 +68,12 @@ Overrides, all optional:
 | `LCG_EVAL_MODEL` / `LCG_EVAL_PORT` | `01`–`03`, `06` | Local server identity (set in `_common.sh`, so every script that talks to the server honours them) |
 | `LCG_EVAL_VENV` | `01` only | Python env used to *launch* the server. The other scripts only probe an already-running one, so overriding this has no effect on them |
 | `LCG_EVAL_WORK` | all | Work directory (default `/tmp/eval248`, must be yours) |
-| `LCG_EVAL_HAIKU` | `04`–`06` | Hosted model id |
+| `LCG_EVAL_HAIKU` | `03b`, `04`–`06` | Hosted model id |
 | `LCG_EVAL_MAX_CHUNK_S` | `02` | Per-chunk ceiling before it refuses to green-light a capture |
 | `LCG_EVAL_JUDGE_MODE` | `04`–`06` | `reference` \| `pairwise` \| `both`. **Defaults differ**: `04`/`05` use `reference` (~$21), `06` uses `both` (~$38/mode) so its arms stay comparable with the freeform run, which was judged with pairwise |
 | `LCG_EVAL_JUDGE_MODEL` | `06` | Judge model. Changing it mid-matrix invalidates the comparison — it is part of the cache key and of what each F1 means |
 | `LCG_EVAL_JUDGE_CACHE` | `06` | Judge cache path (shared with `run_mode_matrix.sh` on purpose: keys derive from prompt content, not backend names, so verdicts are reusable across both) |
+| `LCG_EVAL_ALLOW_PARTIAL` | `04` | Set to `1` to run even though a replayed cassette covers under 90% of the requested chunks. The shortfall is still printed as a NOTE and shows up as cassette-miss errors in the report |
 | `LCG_EVAL_ALLOW_NO_KEY` | `05` | Permit a fully-cached re-score with no API key |
 | `LCG_EVAL_ONTOLOGY` | `06` | Ontology fixture path |
 | `MODES` | `06` | Which arms to run. **Empty means none** — see above |
@@ -104,15 +107,15 @@ cassette. Use `mlx-community/Qwen3.6-27B-4bit`.
 
 **Cassettes append, they never truncate** (pinned by
 `writer_appends_without_truncating_across_multiple_opens`). Re-running without moving
-the old file silently produces duplicate entries. `03` moves any existing cassette aside
-automatically, and `04` does the same for the candidate cassette it records (its baseline
-and qwen cassettes are inputs and are never moved).
+the old file silently produces duplicate entries. `03` and `03b` move any existing
+cassette aside automatically, and `04` does the same for the candidate cassette it records
+(its baseline and qwen cassettes are inputs and are never moved).
 
 **Judge scoring is key-gated, so capture and scoring are separable.** With
 `ANTHROPIC_API_KEY` unset, `lcg-eval` skips LLM-as-judge entirely
 (the judge client is only constructed when the key is present), which is what makes `03`
 free. `03` unsets it defensively —
-otherwise a leftover export would bill judge calls to score qwen against itself.
+otherwise a leftover export would bill judge calls for the run.
 
 **Replay the reference, never the noise floor.** Since #263 landed the
 `cassette:path=<PATH>` backend, `04` replays `baseline` and `qwen` from recorded
@@ -123,6 +126,25 @@ judged F1 is 1.000 by construction, and the measurement destroys itself while st
 producing a plausible-looking report — `lcg-eval` itself now refuses to run rather than
 let that happen (#279). A cassette miss is a per-chunk error (`Error::CassetteMiss`), not a
 crash, so partial coverage shows up honestly in `error_rate`.
+
+**`04` refuses a partial cassette.** `03-capture-qwen.sh 25` writes the same
+`qwen3.6-27b.jsonl` a full capture does, so a smoke capture used to be replayed over the
+whole corpus after the live (paid) leg had already been spent. `04` now passes
+`--min-coverage 90` to `lcg-eval`, which checks — by cassette *key*, before any outbound call —
+that the baseline and qwen cassettes cover at least 90% of the requested chunks (the same bar
+as `03`'s own check, tolerating the 226/223-of-228 shortfall of real captures). Coverage is by
+key, not line count, so a same-size cassette recorded under a different ontology counts as
+uncovered. The refusal names the cassette and the step that produces it. To run on a partial
+cassette on purpose, set `LCG_EVAL_ALLOW_PARTIAL=1`; the shortfall is then printed, not hidden.
+`lcg-eval --dry-run ... --min-coverage 90` previews the refusal.
+
+**The baseline has its own recorder, and nothing is judged against itself.**
+`03b-record-baseline.sh` records `anthropic-$HAIKU.jsonl` — one live hosted backend, no
+`--judge-cache`, no `--output`. In reference mode `lcg-eval` no longer judges the reference
+against itself (that was a 1.0 by construction, three judge calls per chunk), so a
+baseline-only run makes zero judge calls and the reference's `judged_*` fields in the report
+are `null` (`n/a` in the text report); its strict F1 is still computed. `03b LIMIT` writes
+`anthropic-$HAIKU.limitN.jsonl`, a name `04` never reads.
 
 **Judge failures are survivable now, but resume with `05`, not `04`.** They used to be
 fatal: an error propagated out of `score_candidate` and killed the run, which is how the

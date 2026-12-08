@@ -15,6 +15,40 @@ use crate::runner::{
     BackendRunResult, MissingSummaryCounts, TruncationCounts, VocabularyComplianceCounts,
 };
 
+/// Reference-mode scoring over every backend run (#1031). The reference is the comparison
+/// anchor, not a judged subject: comparing it to itself scores 1.0 by construction and costs
+/// three judge calls per chunk, so it is scored with no judge — its `judged_*` fields stay
+/// `None` (rendered `n/a`) while strict F1 is still computed. A run with only the reference
+/// (baseline recording) therefore makes zero judge calls.
+pub async fn score_candidates(
+    run_results: &[BackendRunResult],
+    reference_name: &str,
+    reference_result: &BackendRunResult,
+    judge_client: Option<&dyn JudgeClient>,
+    judge_cache: &JudgeCache,
+    judge_model: &str,
+) -> Result<Vec<CandidateReport>, String> {
+    let mut candidates = Vec::with_capacity(run_results.len());
+    for run_result in run_results {
+        let judge = if run_result.backend_name == reference_name {
+            None
+        } else {
+            judge_client
+        };
+        candidates.push(
+            score_candidate(
+                run_result,
+                reference_result,
+                judge,
+                judge_cache,
+                judge_model,
+            )
+            .await?,
+        );
+    }
+    Ok(candidates)
+}
+
 pub async fn score_candidate(
     run_result: &BackendRunResult,
     reference_result: &BackendRunResult,
