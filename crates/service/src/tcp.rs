@@ -381,6 +381,11 @@ pub fn read_token_for_client(path: &Path) -> Result<String, String> {
 /// second instance with the same socket path but a different port, or port 0, fails before it
 /// can take over the first instance's socket or overwrite its endpoint file. Two instances
 /// starting at the same instant can still both pass this check; that race is accepted.
+///
+/// The connection test opens a real connection to the live daemon and drops it unauthenticated,
+/// so a refused second start briefly holds one of that daemon's pre-auth slots and is logged
+/// there once as a refusal (usually `closed_before_auth`). A pid check alone would avoid that, but a reused pid
+/// would then block startup after a crash.
 pub fn live_endpoint_owner(path: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;

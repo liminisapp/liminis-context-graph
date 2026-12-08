@@ -86,7 +86,9 @@ off nothing is bound and no file is created.
   [the threat model](operations.md#loopback-tcp-listener-threat-model)). It is unrelated to
   Windows' `.lcg/service.endpoint`, which holds a pipe name. While one instance is live (its pid
   is running and its port answers), a second instance with the same socket path refuses to start,
-  whatever port it asks for. So the file, and the socket beside it, are never taken over.
+  whatever port it asks for. So the file, and the socket beside it, are never taken over. The
+  "port answers" check is a real connection that closes without authenticating, so each refused
+  second start shows up once in the live instance's refusal log (usually as `closed_before_auth`).
 
 **Authenticating (mutual challenge-response).** The token never crosses the connection. Each side
 proves it holds the token with HMAC-SHA256 over two fresh nonces, so a client can tell the real

@@ -54,7 +54,11 @@ them.
     instance. "Live" means its recorded pid is a running process other than this one *and* its
     recorded loopback address accepts a connection. A stale file left by a crash, even one whose
     pid has since been reused, normally fails the second test and is overwritten. The error
-    names the file and says to remove it if it is stale. Two instances starting at the same
+    names the file and says to remove it if it is stale. The connection test is a real
+    connection to the live daemon that closes without authenticating, so each refused second
+    start briefly holds one of its pre-auth slots and is logged there once as a
+    refusal, usually `closed_before_auth` (within the refusal rate limit). A pid check alone was rejected because
+    a reused pid would then block startup after a crash. Two instances starting at the same
     instant can both pass the check; that race is accepted.
 
   A bind failure fails startup; the service never runs socket-only when TCP was asked for.
