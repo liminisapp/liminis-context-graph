@@ -74,6 +74,17 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AttachStrea
 
 type Conn = BufReader<Box<dyn AttachStream>>;
 
+/// One line read during the TCP handshake, before the peer has proved it holds the token.
+#[cfg(unix)]
+enum HandshakeLine {
+    Json(Value),
+    /// EOF or a read error.
+    Closed,
+    /// Not JSON, or longer than the pre-auth line bound.
+    Invalid,
+    TimedOut,
+}
+
 /// Default idle-read timeout for a single line off the attached socket (Copilot review finding
 /// on PR #196): if the remote service hangs mid-call (e.g. crashes partway through a streaming
 /// `knowledge_rebuild_from_wal`), the previous unbounded `read_line` loop would hold the
@@ -206,9 +217,11 @@ impl AttachedBackend {
                 call_timeout.as_millis()
             )
         };
-        let greeting = Self::read_line_within(&mut conn, call_timeout)
-            .await
-            .map_err(|()| timed_out("greeting"))?;
+        let greeting = match Self::read_line_within(&mut conn, call_timeout).await {
+            HandshakeLine::TimedOut => return Err(timed_out("greeting")),
+            HandshakeLine::Json(v) => Some(v),
+            HandshakeLine::Closed | HandshakeLine::Invalid => None,
+        };
         let server_nonce = greeting
             .as_ref()
             .filter(|g| {
@@ -236,14 +249,16 @@ impl AttachedBackend {
             .map_err(|e| {
                 format!("authentication to attached service at 'tcp://{addr}' failed: {e}")
             })?;
-        let reply = Self::read_line_within(&mut conn, call_timeout)
-            .await
-            .map_err(|()| timed_out("auth reply"))?;
-        let Some(reply) = reply else {
-            return Err(format!(
-                "attached service at 'tcp://{addr}' closed the connection during authentication \
-                 (token file {shown})"
-            ));
+        let reply = match Self::read_line_within(&mut conn, call_timeout).await {
+            HandshakeLine::Json(v) => v,
+            HandshakeLine::TimedOut => return Err(timed_out("auth reply")),
+            HandshakeLine::Invalid => return Err(not_lcg("its auth reply is not a JSON line")),
+            HandshakeLine::Closed => {
+                return Err(format!(
+                    "attached service at 'tcp://{addr}' closed the connection during \
+                     authentication (token file {shown})"
+                ))
+            }
         };
         if reply.pointer("/error/code").and_then(Value::as_i64)
             == Some(i64::from(crate::connection::AUTH_FAILED_CODE))
@@ -268,18 +283,23 @@ impl AttachedBackend {
         }
     }
 
-    /// Reads one JSON line within `call_timeout`: `Err(())` on timeout, `Ok(None)` on EOF, a read
-    /// error or a line that is not JSON.
+    /// Reads one handshake JSON line within `call_timeout`.
+    ///
+    /// The peer is not yet authenticated (it may be a port squatter), so the read is capped at
+    /// [`crate::connection::PREAUTH_MAX_LINE_BYTES`], the bound the daemon puts on the client's
+    /// first line: an endless newline-free stream cannot grow this buffer.
     #[cfg(unix)]
-    async fn read_line_within(
-        conn: &mut Conn,
-        call_timeout: Duration,
-    ) -> Result<Option<Value>, ()> {
+    async fn read_line_within(conn: &mut Conn, call_timeout: Duration) -> HandshakeLine {
+        let max = crate::connection::PREAUTH_MAX_LINE_BYTES;
         let mut line = String::new();
-        match tokio::time::timeout(call_timeout, conn.read_line(&mut line)).await {
-            Err(_) => Err(()),
-            Ok(Ok(0)) | Ok(Err(_)) => Ok(None),
-            Ok(Ok(_)) => Ok(serde_json::from_str::<Value>(line.trim()).ok()),
+        // One byte over the cap, so a line of exactly `max` bytes plus its newline still fits.
+        let mut capped = tokio::io::AsyncReadExt::take(&mut *conn, max as u64 + 1);
+        match tokio::time::timeout(call_timeout, capped.read_line(&mut line)).await {
+            Err(_) => HandshakeLine::TimedOut,
+            Ok(Ok(0)) | Ok(Err(_)) => HandshakeLine::Closed,
+            Ok(Ok(_)) if !line.ends_with('\n') => HandshakeLine::Invalid,
+            Ok(Ok(_)) => serde_json::from_str::<Value>(line.trim())
+                .map_or(HandshakeLine::Invalid, HandshakeLine::Json),
         }
     }
 
@@ -670,6 +690,44 @@ mod tests {
         assert!(msg.contains(&format!("tcp://{addr}")), "{msg}");
         assert!(!msg.contains(wrong) && !msg.contains(TOKEN), "{msg}");
         assert!(started.elapsed() < Duration::from_secs(2), "must not hang");
+    }
+
+    /// A squatter that streams bytes with no newline, after an optional valid greeting, and holds
+    /// the connection open. The helper's handshake reads are capped at the pre-auth line bound,
+    /// so it gives up as soon as the cap is hit, not when `call_timeout` expires.
+    #[tokio::test]
+    async fn tcp_handshake_reads_are_capped_against_a_newline_free_flood() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        for greet_first in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                if greet_first {
+                    let g = crate::tcp_auth::challenge(&[7u8; 32]);
+                    s.write_all(format!("{g}\n").as_bytes()).await.unwrap();
+                }
+                let flood = vec![b'x'; 4 * crate::connection::PREAUTH_MAX_LINE_BYTES];
+                let _ = s.write_all(&flood).await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            let mut backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+                addr,
+                token_file: token_file(dir.path(), TOKEN),
+            });
+            backend.call_timeout = Duration::from_secs(5);
+            let started = std::time::Instant::now();
+            let resp = backend.call("knowledge_status", json!({}), None).await;
+            let v = serde_json::to_value(&resp).unwrap();
+            let msg = v["error"]["message"].as_str().unwrap();
+            assert!(msg.contains("is not the lcg service"), "{msg}");
+            assert!(!msg.contains(TOKEN), "{msg}");
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "greet_first={greet_first}: the read waited for the timeout instead of the cap"
+            );
+        }
     }
 
     #[tokio::test]

@@ -923,7 +923,11 @@ fn attached_mode_over_tcp_forwards_reads_and_keeps_its_scope() {
 #[test]
 fn attached_mode_over_tcp_with_a_wrong_token_fails_clearly_and_fast() {
     let dir = TempDir::new().unwrap();
-    let (_daemon, _socket, addr, _real) = spawn_tcp_daemon(&dir);
+    let (_daemon, socket, addr, _real) = spawn_tcp_daemon(&dir);
+    // The socket and endpoint file exist before the DB opens, but the accept loop (and so the
+    // greeting) only starts after bootstrap. Wait for it, so the timer below measures the
+    // refusal and not daemon start-up on a loaded host.
+    socket_request(&socket, "health_check", json!({}));
     let wrong_file = dir.path().join("wrong.token");
     let wrong = "e".repeat(64);
     std::fs::write(&wrong_file, format!("{wrong}\n")).unwrap();

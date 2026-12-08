@@ -11,8 +11,9 @@
 //! - **Token file.** [`load_or_create_token`] creates an owner-only (0600) file holding a random
 //!   token, or reads an existing one after checking it is a regular file, owned by this user, and
 //!   not readable by anyone else. A file with looser permissions is **refused, never tightened**.
-//!   Only the token's SHA-256 digest is kept in memory ([`ExpectedToken`]); errors name the path,
-//!   never the contents.
+//!   The raw token is kept in memory for the daemon's lifetime ([`ExpectedToken`]), because it
+//!   is the HMAC key of the challenge-response handshake ([`crate::tcp_auth`]); it is never
+//!   logged or sent, its `Debug` is redacted, and errors name the path, never the contents.
 //! - **Endpoint file.** [`EndpointFileGuard`] writes `<socket>.tcp.json` (address, port, absolute
 //!   token-file path, pid — never the token) and removes it on drop if it still records this
 //!   process.

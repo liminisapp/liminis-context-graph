@@ -19,8 +19,8 @@ tokio = { workspace = true }
 serde_json = { workspace = true }
 tokio-util = { workspace = true }
 rmcp = { workspace = true }
-# Loopback TCP listener (#1042): only the SHA-256 digest of the auth token is kept in memory and
-# compared in constant time.
+# Loopback TCP listener (#1042): HMAC-SHA256 for the challenge-response handshake
+# (`src/tcp_auth.rs`, written on `sha2` because no `hmac` crate is in the lockfile).
 sha2 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
