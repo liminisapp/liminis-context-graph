@@ -140,13 +140,11 @@ liminis-context-graph --listen-tcp 127.0.0.1:44100 \
 
 - A **fixed port** means the app needs no discovery. (With port `0` the bound port is written to
   `.lcg/service.tcp.json` beside the socket, which a sandboxed app usually cannot read; that form
-  suits non-sandboxed clients.) The trade-off: the `auth` line carries the token, and a client
-  cannot tell whether the process on the port is the service. While the daemon is down, another
-  local process can bind the known port and capture the token from a client that connects. Run
-  the daemon under a supervisor that restarts it at once, avoid retrying the port in a tight loop
-  while it is down, and rotate the token if a client may have connected during an outage on a
-  machine with other users or untrusted software. See
-  [the threat model](operations.md#loopback-tcp-listener-threat-model).
+  suits non-sandboxed clients.) A known port is safe to squat on only in a limited way: the
+  handshake below never sends the token, and the client checks the server's proof before sending
+  any request. So a process that binds the port while the daemon is down learns nothing, though
+  it can make connections fail until the daemon is back. Run the daemon under a supervisor that
+  restarts it at once. See [the threat model](operations.md#loopback-tcp-listener-threat-model).
 - The **token file** must be somewhere the app may read. Two ways:
   - Put it inside a location the app already has access to, such as an **App Group container**
     the app belongs to, with `--tcp-token-file` (or `LCG_TCP_TOKEN_FILE`). The daemon creates it
@@ -164,37 +162,69 @@ liminis-context-graph --listen-tcp 127.0.0.1:44100 \
 **2. Give the app the network-client entitlement.** Outbound TCP, even to `127.0.0.1`, needs
 `com.apple.security.network.client` in a sandboxed app's entitlements.
 
-**3. Connect, send `auth` first, then use the protocol as usual.** The first line must be the
-`auth` request with the token's contents (trim the trailing newline). Detect support with the
-`tcp_listener` feature of `knowledge_capabilities` (asked after authenticating).
+**3. Connect, run the handshake, then use the protocol as usual.** The token never crosses the
+connection (wire format:
+[IPC reference: Loopback TCP](ipc-mcp-reference.md#loopback-tcp-issue-1042)):
+
+1. Read the server's `auth_challenge` greeting and its `server_nonce`.
+2. Send `auth` with a fresh random `client_nonce` and
+   `proof = HMAC-SHA256(token, "lcg-tcp-client" || server_nonce || client_nonce)`.
+3. Check the reply's `server_proof` against
+   `HMAC-SHA256(token, "lcg-tcp-server" || client_nonce || server_nonce)` **before sending
+   anything else**. If it is missing or wrong, the peer is not the service: close the connection.
+
+The key is the token file's contents with the trailing newline removed. The nonces are hashed as
+raw bytes, after the ASCII label. Detect support with the `tcp_listener` feature of
+`knowledge_capabilities` (asked after authenticating).
 
 ```python
-import json, socket
+import hashlib, hmac, json, secrets, socket
 
-token = open(TOKEN_FILE).read().strip()
+key = open(TOKEN_FILE).read().rstrip().encode()
+mac = lambda label, a, b: hmac.new(key, label + a + b, hashlib.sha256).digest()
+
 s = socket.create_connection(("127.0.0.1", 44100))
 f = s.makefile("rw", encoding="utf-8", newline="\n")
-f.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "auth", "params": {"token": token}}) + "\n")
+greeting = json.loads(f.readline())          # {"method":"auth_challenge","params":{"server_nonce":…}}
+server_nonce = bytes.fromhex(greeting["params"]["server_nonce"])
+client_nonce = secrets.token_bytes(32)
+f.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "auth", "params": {
+    "client_nonce": client_nonce.hex(),
+    "proof": mac(b"lcg-tcp-client", server_nonce, client_nonce).hex()}}) + "\n")
 f.flush()
 reply = json.loads(f.readline())
 if "error" in reply:            # -32008 auth_required / -32009 auth_failed; the server has closed
     raise RuntimeError(reply["error"]["data"]["reason"])
+if not hmac.compare_digest(bytes.fromhex(reply["result"].get("server_proof", "")),
+                           mac(b"lcg-tcp-server", client_nonce, server_nonce)):
+    raise RuntimeError("endpoint is not the lcg service holding this token")
 # ... now exactly like the socket: call("health_check"), call("knowledge_status"), ...
 ```
 
 ```swift
-import Network
+import CryptoKit
+import Foundation
 
 let token = try String(contentsOf: tokenURL, encoding: .utf8)
     .trimmingCharacters(in: .whitespacesAndNewlines)
-let conn = NWConnection(host: "127.0.0.1", port: 44100, using: .tcp)
-conn.start(queue: .main)
-let auth = #"{"jsonrpc":"2.0","id":0,"method":"auth","params":{"token":"\#(token)"}}"# + "\n"
-conn.send(content: auth.data(using: .utf8), completion: .contentProcessed { _ in })
-// Read one line: {"result":{"authenticated":true}} — then send requests, one JSON object per line.
+let key = SymmetricKey(data: Data(token.utf8))
+func mac(_ label: String, _ a: Data, _ b: Data) -> Data {
+    Data(HMAC<SHA256>.authenticationCode(for: Data(label.utf8) + a + b, using: key))
+}
+
+// After reading the greeting line and hex-decoding params.server_nonce into `serverNonce`:
+var clientNonce = Data(count: 32)
+_ = clientNonce.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+let proof = mac("lcg-tcp-client", serverNonce, clientNonce)
+// Send {"jsonrpc":"2.0","id":0,"method":"auth","params":{"client_nonce":<hex>,"proof":<hex>}}.
+// Then, before sending any request, check the reply's result.server_proof (hex-decoded):
+guard let serverProof, serverProof.count == 32,
+      HMAC<SHA256>.isValidAuthenticationCode(serverProof,  // constant time
+          authenticating: Data("lcg-tcp-server".utf8) + clientNonce + serverNonce, using: key)
+else { throw LCGError.notTheService }  // close the connection
 ```
 
-- **Errors.** `-32009` (`auth_failed`) means the token is wrong: re-read the file (it changes
+- **Errors.** `-32009` (`auth_failed`) means the proof did not match, so the token is wrong: re-read the file (it changes
   only when an operator rotates it and restarts the daemon). `-32008` (`auth_required`) means the
   first line was not an `auth` request. Either way the connection is closed: open a new one. A
   connection that sends nothing for 10 s is closed without a reply.

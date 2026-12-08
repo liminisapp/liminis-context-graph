@@ -11,13 +11,18 @@
     A wildcard, any other address, an IPv4-mapped address, a hostname, an empty value or a port
     already in use fails startup naming the setting. macOS and Linux only: setting it on Windows
     fails startup.
-  - The first line on every TCP connection must be
-    `{"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}`; then the connection
-    behaves exactly like a socket connection (every method, streaming, deadlines,
-    `--writable-groups`). Two new error codes: **`-32008`** (`auth_required`: the first line was
-    not an `auth` request) and **`-32009`** (`auth_failed`: wrong, empty or missing token); both
-    close the connection. Before authenticating a connection may send one line of at most 4096
-    bytes within 10 s, and at most 64 may wait at once.
+  - Every TCP connection starts with a **mutual challenge-response handshake**, so the token
+    never crosses the connection:
+    - the server greets with `auth_challenge` and a fresh 32-byte nonce;
+    - the client answers `auth` with its own nonce and an HMAC-SHA256 proof keyed with the token;
+    - the server replies with its own proof, which the client checks before sending any request.
+
+    After that the connection behaves exactly like a socket connection: every method, streaming,
+    deadlines and `--writable-groups`. Two new error codes close the connection: **`-32008`**
+    (`auth_required`: the first line was not an `auth` request) and **`-32009`** (`auth_failed`:
+    a wrong, malformed or missing proof). Before authenticating, a connection gets 10 s from
+    accept to send one line of at most 4096 bytes, and at most 64 connections may wait at once.
+    The wire format is in `docs/ipc-mcp-reference.md`.
   - The token file (default `.lcg/service.token`, beside the socket; `--tcp-token-file` /
     `LCG_TCP_TOKEN_FILE` to move it) is created `0600` with a random token if absent and reused
     across restarts. A file readable by other users, a symlink, a directory, another user's file or
@@ -25,7 +30,8 @@
   - The endpoint file `.lcg/service.tcp.json` records the bound address, port and the token file's
     absolute path (never the token), and is removed on graceful shutdown.
   - Attached MCP mode reaches the listener too: `--mcp-stdio --connect tcp://127.0.0.1:<port>
-    --tcp-token-file <path>`, authenticating on every dial and keeping its `--scope`.
+    --tcp-token-file <path>`, running the handshake on every dial, forwarding nothing to a peer
+    that cannot prove it holds the token, and keeping its `--scope`.
   - `auth` is also answered on the Unix socket and named pipe, as a no-op success (it used to be
     `Method not found`); it is never required there. Not **BREAKING**: no existing method changes.
   - Detect support with the new `tcp_listener` feature string in `knowledge_capabilities`
@@ -41,10 +47,10 @@
   can connect, with the full method surface; the socket's filesystem-permission check does not
   apply to TCP clients. There is no TLS (loopback only) and one token per service. A browser's
   request to the port (including through DNS rebinding) is refused before anything runs, because
-  the first line must be a JSON `auth` request carrying the token. The token is compared in
-  constant time and never logged, returned or written to the endpoint file. To rotate it, stop
-  the service, delete or replace the token file, and restart. Two known limits: a client sends
-  the token to whatever process owns the port, so while the service is down another local
-  process can bind it and capture the token; and any local process can occupy the 64
+  the first line must be a JSON `auth` request with a proof made from the token. The token never
+  crosses the connection: a process that binds the port while the service is down learns nothing,
+  and the attached helper sends it no request. Proofs are compared in constant time, and the token
+  is never logged, returned or written to the endpoint file. To rotate it, stop the service, delete
+  or replace the token file, and restart. Known limit: any local process can occupy the 64
   pre-authentication slots and lock TCP clients out (the socket is unaffected). See the threat
   model in `docs/operations.md`.

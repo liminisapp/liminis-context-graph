@@ -357,23 +357,33 @@ hand-made `socat` bridge such apps needed. Turning it on changes who can reach t
   supported.
 - **Browsers and DNS rebinding are refused.** A web page can make a browser send a request to
   `127.0.0.1:<port>`, including through a DNS-rebinding hostname. The first line of every TCP
-  connection must be a JSON `auth` request carrying the token, which a page cannot read, so a
-  browser's `POST / HTTP/1.1` or `GET /` is refused (`-32008`) and the connection closed before
-  anything runs.
-- **A client sends the token to whatever owns the port.** The `auth` line carries the token
-  itself, and the client has no way to tell that the process answering on the port is the
-  service. While the service is not running (stopped, crashed, or not yet started), any local
-  process, under any user and with no privilege, can bind the same loopback port, wait for a
-  client to connect, and keep the token it sends. Once the service is back, that process can use
-  the token with the full method surface until the token is rotated. A fixed port makes this
-  easier, because the port is known in advance; so does a stale endpoint file left by a crash
-  (it is readable by other users). To narrow it:
-  - run the service under a supervisor that restarts it at once (a LaunchAgent or systemd unit),
-    so the port is rarely free;
-  - have clients connect only while the service is known to be up (for example after its endpoint
-    file appears), rather than retrying a fixed port in a loop;
-  - on a machine with other users or untrusted local software, rotate the token after any period
-    in which a client may have connected while the service was down.
+  connection must be a JSON `auth` request carrying a proof made with the token, which a page
+  cannot read, so a browser's `POST / HTTP/1.1` or `GET /` is refused (`-32008`) and the connection
+  closed before anything runs.
+- **The token never crosses the connection, and clients authenticate the service.** The
+  handshake is a mutual challenge-response (see
+  [IPC reference: Loopback TCP](ipc-mcp-reference.md#loopback-tcp-issue-1042)). The server sends a
+  fresh nonce. The client answers with an HMAC-SHA256 of both nonces keyed with the token. The
+  server answers with its own HMAC, which the client checks before sending any request. So:
+  - **A port squatter learns nothing.** While the service is not running (stopped, crashed, or
+    not yet started), any local process can bind the same loopback port. A client that connects
+    to it gets no valid server proof, so it sends neither the token nor any request, and fails
+    with "endpoint … is not the lcg service holding the token". What the squatter sees, a client
+    nonce and a proof bound to the squatter's own nonce, cannot be turned into the token or
+    replayed against the real service, which greets every connection with a fresh nonce.
+  - **What remains.** A squatter can still make a client fail to connect while it holds the port.
+    It can also observe that a client tried to connect. A fixed port or a stale endpoint file
+    makes the port easy to find, so running the service under a supervisor that restarts it at
+    once (a LaunchAgent or systemd unit) still keeps the port from being free for long.
+  - **The service holds the token itself.** It needs the token to compute HMACs, so it keeps it
+    in memory for its lifetime (never logged, never sent). Anyone who can read the daemon's
+    memory can already read its token file.
+  - **Requests after the handshake are not encrypted or MAC'd.** The handshake authenticates the
+    peer at connect time. Only a process that can read loopback traffic or the service's memory
+    could see or alter later traffic, and such a process can already read the token file.
+  - **Clients must check the server proof.** The bundled attached helper (`--connect tcp://…`)
+    does. A hand-written client that skips the check is as exposed as before only to the extent
+    of sending *requests* to a squatter; it still never sends the token.
 - **Unauthenticated connections are bounded, which lets a local process block the listener.**
   Before authenticating, a connection may send one line of at most 4096 bytes, within 10 seconds,
   and at most 64 connections may be waiting at once (more are closed at accept and logged as

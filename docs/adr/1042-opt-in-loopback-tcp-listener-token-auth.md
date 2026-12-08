@@ -67,9 +67,40 @@ them.
 
 ### 2. Token authentication in the connection layer
 
-The first line on a TCP connection must be
-`{"jsonrpc":"2.0","id":…,"method":"auth","params":{"token":"…"}}`; the reply is
-`{"result":{"authenticated":true}}`, and from then on the connection is a socket connection.
+**Mutual challenge-response; the token never crosses the connection** (maintainer decision on
+PR #1049, amending FR-011's "an authentication request carrying the token"). The handshake runs in
+four steps:
+
+1. **Greeting.** On accept the server sends the notification
+   `{"jsonrpc":"2.0","method":"auth_challenge","params":{"server_nonce":"<64 hex>"}}`, carrying a
+   fresh 32-byte nonce from the OS random source.
+2. **Client proof.** The client's first line must be
+   `{"jsonrpc":"2.0","id":…,"method":"auth","params":{"client_nonce":"<64 hex>","proof":"<64 hex>"}}`
+   with `proof = HMAC-SHA256(token, "lcg-tcp-client" || server_nonce || client_nonce)`.
+3. **Server proof.** The server verifies the proof in constant time and replies with
+   `{"result":{"authenticated":true,"server_proof":"<64 hex>"}}`, where
+   `server_proof = HMAC-SHA256(token, "lcg-tcp-server" || client_nonce || server_nonce)`.
+4. **Client check.** The client checks `server_proof` in constant time before it sends any
+   request.
+
+From then on the connection is a socket connection.
+
+Why this handshake:
+- **No reflection.** The two labels differ, so neither side's proof can be reflected back as the
+  other's. The labels are 14 bytes and the nonces 32 bytes, all fixed lengths, so the HMAC input
+  is unambiguous.
+- **No replay.** The server greets every connection with a fresh nonce, so a proof captured from
+  one connection is useless on the next.
+- **The squatter learns nothing.** It gets a client nonce and a proof bound to its own nonce,
+  and neither yields the token.
+- **The client authenticates the server.** A client that checks `server_proof` sends no request
+  to a peer that does not hold the token.
+- **One protocol only.** The plain `{"token": …}` form is refused (`-32009`) rather than kept
+  alongside: nothing used the listener yet, so there was nothing to stay compatible with.
+- **HMAC is hand-written on `sha2`.** It is the standard RFC 2104 construction, about 15 lines,
+  checked against RFC 4231 test vectors. This avoids a new direct dependency. `crate::tcp_auth`
+  holds it, compiled on every platform and run only on Unix. The test client re-implements it
+  independently, so the tests check the wire format rather than reuse the code under test.
 
 - **Handled before dispatch, not as a dispatcher method.** `serve_connection` takes an optional
   `AuthGate` and reads the first line on the connection's own `BoundedLines` with its limit lowered
@@ -81,16 +112,21 @@ The first line on a TCP connection must be
   token through every logging and telemetry path.
 - **Refusals** (each answered where possible, then the connection is closed, and no method runs):
   any other method, invalid JSON, a non-JSON line (`GET / HTTP/1.1`), a non-object or a line over the
-  bound → **`-32008`, `auth_required`**; `auth` with a wrong, empty, missing or non-string token →
-  **`-32009`, `auth_failed`**. `-32008` and `-32009` were the first free codes. Messages are fixed
+  bound → **`-32008`, `auth_required`**; `auth` with a wrong proof, or a missing or malformed
+  `client_nonce` or `proof` (including the plain `{"token": …}` form) → **`-32009`,
+  `auth_failed`**, with no `server_proof`. `-32008` and `-32009` were the first free codes. Messages are fixed
   strings; the line is parsed as a `serde_json::Value`, never as `IpcRequest`, so serde error text
   (which can quote the input) is never produced or echoed; only a scalar `id` is echoed. Non-UTF-8,
   EOF and silence close without a reply.
-- **Constant time.** Only the token's SHA-256 digest is kept (`ExpectedToken`, with a redacted
-  `Debug`); the presented token is hashed and the two digests XOR-folded over all 32 bytes.
-  Comparing digests also hides the expected token's length.
-- **Pre-auth bounds (FR-014)**: first line ≤ **4096 bytes** (a token is ≤ 256), complete within
-  **10 s**, and at most **64** connections awaiting authentication at once (a `Semaphore`; a
+- **Constant time, and the server holds the key.** The HMAC needs the raw key, so
+  `ExpectedToken` now holds the token bytes for the daemon's lifetime, replacing the SHA-256
+  digest it held before. The bytes are never logged or sent, `Debug` is redacted, and anyone who
+  could read the daemon's memory could already read its token file. The expected proof is always
+  computed in full and compared with an XOR fold over all 32 bytes, with no early exit. Proofs
+  have a fixed length, so nothing depends on the token's length.
+- **Pre-auth bounds (FR-014)**: first line ≤ **4096 bytes** (an `auth` line is about 200), the
+  greeting write and the first line together within **10 s** of accept (so a peer that never
+  reads cannot stall the greeting), and at most **64** connections awaiting authentication at once (a `Semaphore`; a
   connection beyond it is closed at accept and logged `auth_backlog`). Each connection holds a
   64 KiB read buffer, so the cap is what bounds a flood. Constants, not settings. After
   authentication there is no new idle timeout, as on the socket.
@@ -167,17 +203,19 @@ half-close over TCP before this listener existed.
 app's helper as the main user, and that helper inherits the sandbox, so without this form it could
 not attach at all.
 
-- The same loopback validator applies, so the helper never sends the token off the machine; port
-  `0` is refused (it cannot name a daemon).
+- The same loopback validator applies, so the helper never dials off the machine; port `0` is
+  refused (it cannot name a daemon).
 - `AttachedBackend` holds an `AttachTarget` (`Local(path)` or `Tcp { addr, token_file }`) and a boxed
-  stream; `dial()` — used by `--connect-eager`, the first lazy dial and every redial — connects and
-  sends `auth`, reading the reply under `LCG_ATTACHED_CALL_TIMEOUT_MS`. It **re-reads the token file
+  stream. `dial()` is used by `--connect-eager`, the first lazy dial and every redial. It connects,
+  reads the greeting, sends `auth` with its proof, and checks the daemon's `server_proof` before
+  forwarding anything. Every read is bounded by `LCG_ATTACHED_CALL_TIMEOUT_MS`. It **re-reads the token file
   on every dial**, so a rotation plus a daemon restart is picked up without restarting the helper.
   The helper checks only the token's format, not its mode or owner: the daemon owns those checks,
   and the file may sit in an App Group container whose ownership the helper cannot judge.
-- Every failure (unreadable or malformed file, `auth_failed`, EOF, timeout) is a `-32000` naming
-  `tcp://<addr>` and the token file, never the token — an `isError` tool result in lazy mode, an
-  exit in eager mode, consistent with ADR-0575.
+- Every failure is a `-32000` naming `tcp://<addr>` and the token file, never the token: an
+  unreadable or malformed file, `auth_failed`, EOF, a timeout, or a peer with no valid greeting or
+  `server_proof` ("is not the lcg service holding the token in …"). In lazy mode it is an
+  `isError` tool result; in eager mode the helper exits, consistent with ADR-0575.
 - **ADR-0040 note.** On TCP a write to a daemon that has restarted usually succeeds (the reset
   arrives later), so the failure surfaces in the read phase and that call is not retried; it fails
   and the next call redials. Safe under ADR-0040's boundary, but different from the socket, where
@@ -219,16 +257,21 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
 - **Browsers:** a page can send `POST / HTTP/1.1` to `127.0.0.1:<port>` (directly or by DNS
   rebinding) but cannot read the token file, and the first line must be a JSON `auth` request
   carrying it, so the request is refused before anything runs.
-- **Port squatting (accepted, documented):** the `auth` line carries the token itself (FR-011),
-  and a client cannot authenticate the server. While the daemon is down, any local process can
-  bind the same loopback port (no privilege needed), receive the token from a connecting client,
-  and use it once the daemon is back, until the token is rotated. A fixed port, as recommended for
-  sandboxed apps, makes the port predictable. Mitigations are operational (supervised restarts, no
-  tight reconnect loops while the daemon is down, rotation after an exposed outage) and are in the
-  operations and integrator guides. A challenge-response handshake (the server sends a nonce, the
-  client answers with an HMAC of it under the token, so the token never crosses the wire) would
-  close this, but it changes the wire protocol FR-011 specifies and every client example; it is
-  recorded as a follow-up, not done here.
+- **Port squatting (closed by the handshake):** while the daemon is down, any local process can
+  bind the same loopback port. With the mutual challenge-response (section 2), a client that
+  connects to it sends neither the token nor any request. The client gets no valid
+  `server_proof`, so it fails with "endpoint … is not the lcg service holding the token". The
+  squatter receives at most a client nonce and a proof bound to its own nonce, which yield neither
+  the token nor anything replayable against the real daemon. What remains is availability: a
+  squatter can make connections fail while it holds the port, and can see that a client tried. A
+  fixed port, as recommended for sandboxed apps, makes the port predictable, so supervised
+  restarts are still worth having. Hand-written clients must check `server_proof` to get the
+  "no request reaches a squatter" half; the token itself is safe either way. The first version
+  of this PR sent the token in clear on the `auth` line and recorded this as an accepted limit
+  (Pruefer [1]); the maintainer chose to fix it before merge.
+- **Traffic after the handshake** is neither encrypted nor MAC'd. The handshake authenticates the
+  peer, not each message. Seeing or altering loopback traffic needs privileges that also read the
+  token file, so per-message protection would add no defence.
 - **Exhaustion:** unauthenticated connections are bounded in time, line size and number (above).
   The 64-slot cap is one pool, so any local process can hold every slot with idle connections and
   lock all other TCP clients out (`auth_backlog`) for as long as it keeps reopening them. This is
@@ -237,8 +280,9 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
   shares one source address, so a per-peer cap would not separate an attacker from the app.
   Wrong-token retries are not rate-limited; a 256-bit generated token makes guessing impractical.
 - **Leakage:** the token is never logged, put in an error or response, emitted in telemetry, or
-  written to the endpoint file; only its digest is held in memory. Tests grep stderr, every
-  response and the endpoint file for it.
+  written to the endpoint file, and it never crosses the connection: only HMAC proofs do. The
+  daemon holds it in memory as the HMAC key (section 2). Tests grep stderr, every response and the
+  endpoint file for it, and check that a fake server receives neither it nor any request.
 
 ## Consequences
 
@@ -249,5 +293,4 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
 - The real-sandbox path (entitlement, App Group or bookmark access, the macOS 15 prompt) is
   documented but verified only by tests outside a sandbox.
 - Deferred: `--connect <endpoint-file>`, a configurable endpoint-file path, Windows TCP,
-  `--extra-socket`, and a challenge-response handshake so the token never crosses the wire (see
-  "Port squatting" above).
+  and `--extra-socket`.

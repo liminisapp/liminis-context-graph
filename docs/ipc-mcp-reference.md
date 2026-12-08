@@ -78,67 +78,122 @@ off nothing is bound and no file is created.
 
   `token_file` is absolute. The file is removed on a graceful shutdown (and kept if a newer
   instance has rewritten it); a crash can leave it stale, so treat it as a hint: a stale port gives
-  connection-refused, or, if another process now owns it, an answer from that process — which by
-  then has received the token from the `auth` line (see
+  connection-refused, or, if another process now owns it, a peer that cannot prove it holds the
+  token. That peer learns nothing from the handshake below, and a client that checks the server's
+  proof sends it no request (see
   [the threat model](operations.md#loopback-tcp-listener-threat-model)). It is unrelated to
   Windows' `.lcg/service.endpoint`, which holds a pipe name. While one instance is live (its pid
   is running and its port answers), a second instance with the same socket path refuses to start,
   whatever port it asks for. So the file, and the socket beside it, are never taken over.
 
-**Authenticating.** The **first line** on every TCP connection must be an `auth` request carrying
-the token from the token file:
+**Authenticating (mutual challenge-response).** The token never crosses the connection. Each side
+proves it holds the token with HMAC-SHA256 over two fresh nonces, so a client can tell the real
+service from a process that took over its port, and a captured proof is useless on a later
+connection.
 
-```json
-{"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {"token": "<contents of the token file>"}}
-```
+1. **Greeting.** On accept, the server sends a notification carrying a fresh random 32-byte nonce:
 
-and the reply is `{"jsonrpc": "2.0", "id": 1, "result": {"authenticated": true}}`. From then on the
-connection is exactly a socket connection: every method, streaming, cancel-on-disconnect, deadlines
-and the request-line limit, and every service-wide policy (`--writable-groups` and its cypher
-refusal). The token is compared in constant time. Anything else on the first line is refused, the
-reply (where one can be written) is followed by closing the connection, and no method runs:
+   ```json
+   {"jsonrpc": "2.0", "method": "auth_challenge", "params": {"server_nonce": "<64 hex chars>"}}
+   ```
+
+2. **Client proof.** The client's **first line** must be `auth`, carrying its own fresh random
+   32-byte nonce and its proof:
+
+   ```json
+   {"jsonrpc": "2.0", "id": 1, "method": "auth",
+    "params": {"client_nonce": "<64 hex chars>", "proof": "<64 hex chars>"}}
+   ```
+
+   `proof = HMAC-SHA256(key = token, msg = "lcg-tcp-client" || server_nonce || client_nonce)`.
+
+3. **Server proof.** The server checks the proof in constant time, then replies:
+
+   ```json
+   {"jsonrpc": "2.0", "id": 1, "result": {"authenticated": true, "server_proof": "<64 hex chars>"}}
+   ```
+
+   `server_proof = HMAC-SHA256(key = token, msg = "lcg-tcp-server" || client_nonce || server_nonce)`.
+
+4. **Client check.** The client checks `server_proof` in constant time **before sending any
+   request**. If the greeting is missing or malformed, or `server_proof` is missing or wrong, the
+   client closes the connection: the peer is not the lcg service holding this token.
+
+How the values are encoded:
+- **Key:** the token's UTF-8 bytes, as read from the token file with trailing whitespace removed.
+- **Nonces:** the raw 32 bytes of each, not their hex, are concatenated after the ASCII label.
+- **Proofs and nonces on the wire:** lower-case hex; the server also accepts upper case.
+
+Both labels are 14 bytes and both nonces exactly 32, so the message is unambiguous. The labels
+differ, so neither side's proof can be reflected back as the other's.
+
+From then on the connection is exactly a socket connection: every method, streaming,
+cancel-on-disconnect, deadlines and the request-line limit, and every service-wide policy
+(`--writable-groups` and its cypher refusal). Anything else on the first line is refused, the reply
+(where one can be written) is followed by closing the connection, and no method runs:
 
 | First line | Code | `error.data.reason` | Reply |
 |---|---|---|---|
 | Any other method, invalid JSON, a non-JSON line such as `GET / HTTP/1.1`, a JSON value that is not an object, or a line over 4096 bytes | `-32008` | `auth_required` | written, with the request's `id` if it is a string or number, else `null` |
-| `method: "auth"` whose `params.token` is wrong, empty, missing or not a string | `-32009` | `auth_failed` | written, with the request's `id` |
+| `method: "auth"` whose `params.proof` is wrong, or whose `params.client_nonce` or `params.proof` is missing or not 64 hex characters. This includes the plain `{"token": …}` form, which is not accepted | `-32009` | `auth_failed` | written, with the request's `id`; no `server_proof` |
 | Not valid UTF-8 | — | `auth_required` (logged) | none; closed |
-| No complete line within 10 s | — | `auth_timeout` (logged) | none; closed |
+| No complete line within 10 s of accept | — | `auth_timeout` (logged) | none; closed |
 
 The messages are fixed strings: nothing from the client's line is echoed but its `id`. Each
 refusal is logged as `tcp connection from <peer> refused: <reason>` (also `closed_before_auth`, for
-a client that disconnects without sending a line), **never with the token**, presented or
-expected. A request sent in the same write as the `auth` line is kept and served after it; one sent
-behind a refused line is never run.
+a client that disconnects without sending a line), never with the token. A request sent in the same
+write as the `auth` line is kept and served after it, but a client that does this has sent the
+request before checking `server_proof`, so a well-behaved client waits for the reply first. A
+request sent behind a refused line is never run.
 
-**Pre-auth bounds.** A connection that has not authenticated may send at most **4096 bytes** on its
-first line (far below `LCG_REQUEST_MAX_BYTES`) and must finish it within **10 s**. At most **64**
+**Pre-auth bounds.** The greeting write and the client's first line share one **10 s** bound from
+accept, so a peer that never reads cannot hold the connection open by stalling the greeting. The
+first line may be at most **4096 bytes** (far below `LCG_REQUEST_MAX_BYTES`). At most **64**
 connections may be awaiting authentication at once; a connection beyond that is closed at accept
 and logged as `auth_backlog`. These are constants, not settings. Once authenticated there is no
 idle timeout, as on the socket.
 
 **`auth` is a no-op elsewhere.** A second `auth` on an authenticated connection, and `auth` on the
-socket or named pipe, answers the same success without looking at its params, so one client code
-path works on both transports and a connection can never de-authenticate. The socket never
-requires it. `auth` is answered by the connection layer, not the dispatcher, so it is not listed in
+socket or named pipe, answers `{"authenticated": true}` without looking at its params. There is no
+greeting and no `server_proof` there, so a connection can never de-authenticate. The socket never
+requires it: its filesystem permissions already authenticate the server. `auth` and the greeting
+are handled by the connection layer, not the dispatcher, so neither is listed in
 `knowledge_capabilities.methods`; detect the listener with the `tcp_listener` feature.
 
 **No scopes, no TLS.** An authenticated TCP connection has the socket's full method surface (the
 socket has no scopes either); for read-only access go through an MCP helper with `--scope=read`
 (attached mode reaches TCP too: `--connect tcp://…`, see [Flags](#flags)). Traffic never leaves
-loopback, so there is no TLS. The threat model and token rotation are in
-[Operations](operations.md#loopback-tcp-listener-threat-model).
+loopback and the token never crosses the connection, so there is no TLS. Requests after the
+handshake are not encrypted or MAC'd: the handshake authenticates the peer, not each message. The
+threat model and token rotation are in [Operations](operations.md#loopback-tcp-listener-threat-model).
 
 ```python
-import json, socket
+import hashlib, hmac, json, secrets, socket
+
 ep = json.load(open(".lcg/service.tcp.json"))
-token = open(ep["token_file"]).read().strip()
+key = open(ep["token_file"]).read().rstrip().encode()
+
+def mac(label, a, b):
+    return hmac.new(key, label + a + b, hashlib.sha256).digest()
+
 with socket.create_connection((ep["address"], ep["port"])) as s:
     f = s.makefile("rw")
-    f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {"token": token}}) + "\n")
+    greeting = json.loads(f.readline())
+    assert greeting["method"] == "auth_challenge"
+    server_nonce = bytes.fromhex(greeting["params"]["server_nonce"])
+    client_nonce = secrets.token_bytes(32)
+    proof = mac(b"lcg-tcp-client", server_nonce, client_nonce)
+    f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {
+        "client_nonce": client_nonce.hex(), "proof": proof.hex()}}) + "\n")
+    f.flush()
+    reply = json.loads(f.readline())
+    if "error" in reply:  # -32009 auth_failed: wrong token
+        raise PermissionError(reply["error"]["message"])
+    expected = mac(b"lcg-tcp-server", client_nonce, server_nonce)
+    if not hmac.compare_digest(bytes.fromhex(reply["result"].get("server_proof", "")), expected):
+        raise ConnectionError("endpoint is not the lcg service holding this token")
     f.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "health_check", "params": {}}) + "\n")
     f.flush()
-    assert json.loads(f.readline())["result"]["authenticated"]
     print(json.loads(f.readline()))
 ```
 
