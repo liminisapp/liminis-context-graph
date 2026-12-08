@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn min_coverage_does_not_mask_a_duplicate_key_refusal() {
         let dir = tempfile::TempDir::new().unwrap();
-        let p = write_cassette(&dir, "dup.jsonl", &["a", "a"]);
+        let p = write_conflicting_dup_cassette(&dir);
         let plan = resolve_with(
             &[
                 "--backend",
