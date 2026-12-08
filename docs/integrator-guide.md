@@ -219,6 +219,19 @@ How to choose:
 - A document is identified by `doc_id`, a chunk by `chunk_id`, and a source by `source_file`.
   `knowledge_process_document` uses `source_path` (or `doc_id`) as the episode's source, so
   `delete_by_source` on that value removes the document's episodes. Pick ids you can reproduce.
+- **Chunk mode now, document mode later?** Send `doc_id` on `knowledge_process_chunk`, or at least a
+  `source_file` equal to the `doc_id` you will use later. The first (and every later)
+  `knowledge_process_document` revision supersedes that document's chunk-mode episodes and lists
+  them in `mode_transition_superseded_episode_uuids`, so the text exists once. It finds them by
+  `doc_id`, and, for chunk-mode episodes with **no** `doc_id`, by a `source_file` byte-equal to the
+  document's `doc_id` (for legacy rows with no stored `source_file`, by the same rule
+  `knowledge_delete_by_source` uses) within the same group. It never matches prefixes or substrings
+  (`notes/a.md.bak`, `notes/`), `chunk_id` prefixes, episodes with a *different* `doc_id`,
+  document-mode episodes or other groups. A document sent with a `source_path` that differs from its
+  `doc_id` is matched on `doc_id`, not `source_path`. Adoption is permanent once superseded. Edge:
+  a pre-0.19.0 raw `add_episode` row whose `source_description` equals the `doc_id` counts as a
+  chunk-mode row. Do not call `knowledge_delete_by_source` as a workaround; it also removes
+  document-mode rows.
 
 **Size limits.** By default `knowledge_process_document` accepts up to **2 MiB** of UTF-8 and
 refuses a larger document with `document_too_large`, writing and truncating nothing. A request
