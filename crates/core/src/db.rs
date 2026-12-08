@@ -778,6 +778,7 @@ impl<'db> Conn<'db> {
         cypher: &str,
         params: serde_json::Value,
     ) -> Result<Vec<Vec<Value>>, Error> {
+        QUERY_COUNT.with(|c| c.set(c.get() + 1));
         let mut prepared = self.inner.prepare(cypher)?;
         let (keys, vals): (Vec<String>, Vec<Value>) =
             json_params_to_values(&params).into_iter().unzip();
@@ -1519,6 +1520,32 @@ impl<'db> Conn<'db> {
         uuids: Option<&[&str]>,
         entity_uuid: Option<&str>,
     ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
+        self.retrieve_episodes_page_inner(
+            groups,
+            limit,
+            name_prefix,
+            after,
+            uuids,
+            entity_uuid,
+            None,
+        )
+    }
+
+    /// [`Self::retrieve_episodes_page_by_uuids`] keeping only episodes live at `live_at_us`
+    /// (issue #1041): the Cypher form of `EpisodeOriginInfo::is_live` — not superseded by then,
+    /// not part of a revision committed after it, and already ingested. `None` applies no
+    /// liveness predicate (the public read's behaviour, byte-for-byte).
+    #[allow(clippy::too_many_arguments)]
+    fn retrieve_episodes_page_inner(
+        &self,
+        groups: Option<&[&str]>,
+        limit: usize,
+        name_prefix: Option<&str>,
+        after: Option<(i64, &str)>,
+        uuids: Option<&[&str]>,
+        entity_uuid: Option<&str>,
+        live_at_us: Option<i64>,
+    ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
         if uuids.is_some_and(|u| u.is_empty()) {
             return Ok(vec![]);
         }
@@ -1539,6 +1566,10 @@ impl<'db> Conn<'db> {
         if let Some(e) = entity_uuid {
             preds.push("en.uuid = $entity_uuid");
             params["entity_uuid"] = serde_json::json!(e);
+        }
+        if let Some(us) = live_at_us {
+            preds.push(EPISODE_LIVE_AT_PREDICATE);
+            params["live_at"] = serde_json::json!(micros_to_rfc3339(us)?);
         }
         if let Some((us, uuid)) = after {
             preds.push(
@@ -1618,6 +1649,57 @@ impl<'db> Conn<'db> {
             ));
         }
         Ok(rows)
+    }
+
+    /// The episodes that `MENTIONS` `entity_uuid` and are live at `live_at_us`, newest first, with
+    /// the same `(created_at, uuid)` order as [`Self::retrieve_episodes_page_by_uuids`] (issue
+    /// #1041). One query, `LIMIT` pushed into storage.
+    pub fn retrieve_live_entity_episodes(
+        &self,
+        groups: Option<&[&str]>,
+        entity_uuid: &str,
+        live_at_us: i64,
+        limit: usize,
+    ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
+        self.retrieve_episodes_page_inner(
+            groups,
+            limit,
+            None,
+            None,
+            None,
+            Some(entity_uuid),
+            Some(live_at_us),
+        )
+    }
+
+    /// How many distinct episodes live at `live_at_us` mention `entity_uuid` (issue #1041) — the
+    /// total behind [`Self::retrieve_live_entity_episodes`]. One query.
+    pub fn live_episode_count_for_entity(
+        &self,
+        groups: Option<&[&str]>,
+        entity_uuid: &str,
+        live_at_us: i64,
+    ) -> Result<usize, Error> {
+        let mut preds = vec!["en.uuid = $entity_uuid", EPISODE_LIVE_AT_PREDICATE];
+        let mut params = serde_json::json!({
+            "entity_uuid": entity_uuid,
+            "live_at": micros_to_rfc3339(live_at_us)?,
+        });
+        if let Some(gids) = groups.filter(|g| !g.is_empty()) {
+            preds.push("ep.group_id IN $gids");
+            params["gids"] = serde_json::json!(gids);
+        }
+        let cypher = format!(
+            "MATCH (ep:Episodic)-[:MENTIONS]->(en:Entity) WHERE {} \
+             RETURN count(DISTINCT ep.uuid)",
+            preds.join(" AND ")
+        );
+        let rows = self.query_params(&cypher, params)?;
+        Ok(rows
+            .first()
+            .and_then(|r| r.first())
+            .map(|v| value_as_match_count(v) as usize)
+            .unwrap_or(0))
     }
 
     /// Deletes an Episodic node and all its connected edges.
@@ -4695,6 +4777,9 @@ impl<'db> Conn<'db> {
         let order_by = match order {
             EdgeOrder::CreatedAsc => "ORDER BY rn.created_at IS NULL, rn.created_at, rn.uuid",
             EdgeOrder::UuidDesc => "ORDER BY rn.uuid DESC",
+            EdgeOrder::CreatedDesc => {
+                "ORDER BY rn.created_at IS NULL, rn.created_at DESC, rn.uuid DESC"
+            }
         };
         let cypher = format!(
             "MATCH (src:Entity)-[:RELATES_TO]->(rn:RelatesToNode_)-[:RELATES_TO]->(dst:Entity) \
@@ -7539,6 +7624,20 @@ pub struct RelFilter<'a> {
     pub invalid_at: Option<&'a str>,
 }
 
+thread_local! {
+    /// Parameterized read queries issued by this thread (issue #1041). Read by
+    /// [`query_count`] so a test can show that a composite read issues a number of queries
+    /// independent of the size of the data it reads. Thread-local so concurrently running tests
+    /// do not add noise to each other's measurement.
+    static QUERY_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of [`Conn::query_params`] calls this thread has made so far (monotonic; diff two
+/// readings to measure a span).
+pub fn query_count() -> u64 {
+    QUERY_COUNT.with(|c| c.get())
+}
+
 /// Row order of [`Conn::list_relationships_page`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EdgeOrder {
@@ -7546,6 +7645,10 @@ pub enum EdgeOrder {
     CreatedAsc,
     /// `uuid` descending — the legacy unpaged order of `knowledge_list_relationships`.
     UuidDesc,
+    /// `created_at` descending (NULL last), then `uuid` descending — newest first. Used only by
+    /// `knowledge_entity_context` (issue #1041) to take a bounded newest-edge window; it takes
+    /// no keyset position and never appears in a cursor.
+    CreatedDesc,
 }
 
 /// Keyset position (exclusive) of [`Conn::list_relationships_page`].
@@ -7773,6 +7876,17 @@ pub struct MoveCandidate {
     pub chunk_id: Option<String>,
     pub write_path: Option<String>,
 }
+
+/// `EpisodeOriginInfo::is_live(t)` as Cypher over an `ep` `Episodic` row (binds `$live_at`):
+/// not superseded by `t`, not part of a revision that was never committed or committed after
+/// `t`, and already ingested at `t` (the episode analogue of an edge's `NotYetIngested`).
+/// Every query that pushes this predicate must also bind `live_at` (as a typed timestamp, it is in
+/// `TIMESTAMP_PARAM_NAMES`); the predicate and the binding travel together.
+const EPISODE_LIVE_AT_PREDICATE: &str =
+    "(ep.superseded_at IS NULL OR ep.superseded_at > $live_at) \
+     AND (ep.revision_id IS NULL \
+          OR (ep.revision_committed_at IS NOT NULL AND ep.revision_committed_at <= $live_at)) \
+     AND (ep.ingested_at IS NULL OR ep.ingested_at <= $live_at)";
 
 /// The canonical "believed now" test on an `ep` `Episodic` row (binds `$live_at`): never
 /// superseded, or superseded only at a *future* instant by a document supersession (#707) or a

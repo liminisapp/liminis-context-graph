@@ -1,0 +1,678 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ContextCount": {
+      "description": "`{total, returned, truncated}` of one list.",
+      "properties": {
+        "returned": {
+          "description": "How many the list holds.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "How many items exist. For `facts`, a lower bound when `facts_window_exceeded`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "`true` when the list holds fewer items than exist (always `true` for `facts` when\n`facts_window_exceeded`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "total",
+        "returned",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "ContextCounts": {
+      "description": "The per-list counts of `knowledge_entity_context`.",
+      "properties": {
+        "excerpts": {
+          "$ref": "#/definitions/ContextCount"
+        },
+        "facts": {
+          "$ref": "#/definitions/ContextCount"
+        },
+        "neighbors": {
+          "$ref": "#/definitions/ContextCount"
+        }
+      },
+      "required": [
+        "excerpts",
+        "facts",
+        "neighbors"
+      ],
+      "type": "object"
+    },
+    "ContextExcerpt": {
+      "description": "One excerpt of `knowledge_entity_context`: a live episode that mentions the entity.",
+      "properties": {
+        "anchor": {
+          "description": "`mention`: `text` is positioned on the first occurrence of the entity's name or an alias.\n`start`: no occurrence was found, `text` is the leading text. Attribution never depends\non it: the stored mention decides which episodes are listed.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "The episode's `created_at`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuid": {
+          "description": "The mentioning episode.",
+          "type": "string"
+        },
+        "source_description": {
+          "description": "The episode's `source_description`.",
+          "type": "string"
+        },
+        "source_file": {
+          "description": "The episode's source file, or `null` for an episode with none recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "At most `excerpt_chars` characters: the passage around the entity's name (or an alias)\nwhen `anchor` is `mention`, else the episode's leading text. The whole text when the\nepisode is no longer than `excerpt_chars`.",
+          "type": "string"
+        },
+        "valid_at": {
+          "description": "The episode's `valid_at`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_uuid",
+        "source_file",
+        "source_description",
+        "created_at",
+        "valid_at",
+        "text",
+        "anchor"
+      ],
+      "type": "object"
+    },
+    "ContextFact": {
+      "description": "One fact of `knowledge_entity_context`: an edge incident to the entity, with its own\nprovenance and belief, `support` and `corroboration`, and no endpoint mentions.",
+      "properties": {
+        "attributes": {
+          "description": "JSON object serialized as a string.",
+          "type": "string"
+        },
+        "belief": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/GraphBelief"
+            }
+          ],
+          "description": "Belief annotation; always present on this read."
+        },
+        "corroboration": {
+          "description": "Distinct corroborating documents (primary plus external).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "description": "Database `TIMESTAMP` the edge was created at (caller-supplied event time).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_source_descriptions": {
+          "description": "`source_description` of each episode in `episodes`, index-aligned with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "episodes": {
+          "description": "The producing episode(s): the fact's own provenance. Omitted when the edge has none.\nEndpoint mentions (`episode_uuids`, `source_descriptions`) are never part of a fact here.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fact": {
+          "description": "The fact text.",
+          "type": "string"
+        },
+        "group_id": {
+          "description": "Group the edge belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "Service-clock time the edge was first written (issue #673), zone-less like `created_at`;\nthe empty string for a row written before the column existed.",
+          "type": "string"
+        },
+        "invalid_at": {
+          "description": "When the fact stopped being true, or `null` while it still holds.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The edge's stored name (`RelatesToNode_.name`).",
+          "type": "string"
+        },
+        "relation_type": {
+          "description": "The canonical relation type, or `null` for an unclassified edge.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_node_uuid": {
+          "description": "UUID of the source entity.",
+          "type": "string"
+        },
+        "support": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Support"
+            }
+          ],
+          "description": "Distinct supporting documents per origin, as `knowledge_find_relationships` reports them."
+        },
+        "target_node_uuid": {
+          "description": "UUID of the target entity.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Edge UUID.",
+          "type": "string"
+        },
+        "valid_at": {
+          "description": "When the fact became true in the world, or `null` when unknown.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valid_at_source": {
+          "description": "`text` or `reference_time`; omitted when not applicable.",
+          "type": "string"
+        },
+        "warrant": {
+          "description": "`assertion` or `cross_group` for a fact with no producing episode; omitted otherwise.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "source_node_uuid",
+        "target_node_uuid",
+        "group_id",
+        "fact",
+        "created_at",
+        "ingested_at",
+        "valid_at",
+        "invalid_at",
+        "attributes",
+        "relation_type",
+        "belief",
+        "support",
+        "corroboration"
+      ],
+      "type": "object"
+    },
+    "ContextLimits": {
+      "description": "The effective limits of the call, after clamping.",
+      "properties": {
+        "excerpt_chars": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_excerpts": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_facts": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_neighbors": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_limit": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_excerpts",
+        "max_facts",
+        "max_neighbors",
+        "excerpt_chars",
+        "mentions_limit"
+      ],
+      "type": "object"
+    },
+    "ContextNeighbor": {
+      "description": "One neighbour of `knowledge_entity_context`: the entity at the other end of one or more of the\nreturned facts, with capped mentions.",
+      "properties": {
+        "aliases": {
+          "description": "Alternative names the entity answers to (issue #959): recorded by\nmerging entities or a `same_as` correction (the merged-away names) or supplied through\n`knowledge_assert_entity`. A short-name merge records none.\nEmpty when none, including for every entity written before aliases existed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attributes": {
+          "description": "JSON object serialized as a string.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Database `TIMESTAMP` the entity was created at (caller-supplied event time).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes that mention the entity, newest first: at most `mentions_limit`\n(default 20, maximum 500); see `mention_count` for the total. Populated only by reads that\nenrich it (`knowledge_get_entity_neighbors`, `knowledge_list_entities`,\n`knowledge_get_entities_by_source`); empty for `knowledge_get_nodes_by_group` and\n`knowledge_resolve_entity`. With `fields` (or `node_fields`), only the named keys are\npresent.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "Group the entity belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "Service-clock time the entity was first written (issue #673), same zone-less format as\n`created_at`; the empty string for a row written before the column existed.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The single identity-bearing kind (issue #615); always one of `labels`, never empty.",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Type labels, always starting with the `Entity` root label.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mention_count": {
+          "description": "Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.\nAbsent on reads that never populate mentions.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_truncated": {
+          "description": "Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Entity name as stored (case preserved).",
+          "type": "string"
+        },
+        "relation_types": {
+          "description": "Every relation type that links it to the focus entity among the returned facts\n(the fact's `relation_type`, else its `name`), sorted and de-duplicated.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source_descriptions": {
+          "description": "`source_description` of each mentioning episode, index-aligned with `episode_uuids` when\nboth are populated; empty otherwise.",
+          "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "Entity summary text.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Entity UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "group_id",
+        "labels",
+        "kind",
+        "created_at",
+        "ingested_at",
+        "summary",
+        "attributes",
+        "episode_uuids",
+        "source_descriptions",
+        "aliases",
+        "relation_types"
+      ],
+      "type": "object"
+    },
+    "ContextNext": {
+      "description": "Hints for the lists that were cut; a key is present exactly when that list is `truncated`.",
+      "properties": {
+        "excerpts": {
+          "$ref": "#/definitions/ContextNextHint"
+        },
+        "facts": {
+          "$ref": "#/definitions/ContextNextHint"
+        },
+        "neighbors": {
+          "$ref": "#/definitions/ContextNextHint"
+        }
+      },
+      "type": "object"
+    },
+    "ContextNextHint": {
+      "description": "A continuation hint: the existing read to call, and its params.",
+      "properties": {
+        "method": {
+          "description": "`knowledge_get_episodes` (excerpts), `knowledge_list_relationships` (facts) or\n`knowledge_get_entity_neighbors` (neighbours).",
+          "type": "string"
+        },
+        "params": {
+          "description": "The params to call it with. The excerpts hint carries a `cursor` that continues after the\nlast returned excerpt; the others restart their own paged read (de-duplicate by `uuid`)."
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    "GraphBelief": {
+      "description": "The `belief` annotation attached to each edge when `believed_only` or `as_of` was passed.",
+      "properties": {
+        "believed": {
+          "description": "Whether the fact counts as believed at the evaluated instant (`believed` and `legacy`\ndo).",
+          "type": "boolean"
+        },
+        "in_force": {
+          "description": "Whether the fact was true in the world at the evaluated instant (issue #707),\nindependent of `believed`; `null` when it was corrected and so never true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "producing_episode_uuids": {
+          "description": "The episodes that produced the fact (may be empty for an assertion or a legacy row).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "description": "`believed`, `superseded`, `legacy`, `support_deleted` or `not_yet_ingested`.",
+          "type": "string"
+        },
+        "supersession": {
+          "$ref": "#/definitions/GraphSupersession",
+          "description": "Present only when every surviving producing episode has been superseded."
+        },
+        "valid_at_source": {
+          "description": "`text` or `reference_time`: where an extracted fact's `valid_at` came from; omitted when\nnot applicable.",
+          "type": "string"
+        },
+        "warrant": {
+          "description": "`assertion` or `cross_group` for a fact with no producing episode; omitted otherwise.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "believed",
+        "producing_episode_uuids",
+        "in_force"
+      ],
+      "type": "object"
+    },
+    "GraphEntity": {
+      "description": "One entity (`Entity` node) as the graph reads serialize it. Embeddings are never included.",
+      "properties": {
+        "aliases": {
+          "description": "Alternative names the entity answers to (issue #959): recorded by\nmerging entities or a `same_as` correction (the merged-away names) or supplied through\n`knowledge_assert_entity`. A short-name merge records none.\nEmpty when none, including for every entity written before aliases existed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attributes": {
+          "description": "JSON object serialized as a string.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Database `TIMESTAMP` the entity was created at (caller-supplied event time).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
+          "type": "string"
+        },
+        "episode_uuids": {
+          "description": "UUIDs of the episodes that mention the entity, newest first: at most `mentions_limit`\n(default 20, maximum 500); see `mention_count` for the total. Populated only by reads that\nenrich it (`knowledge_get_entity_neighbors`, `knowledge_list_entities`,\n`knowledge_get_entities_by_source`); empty for `knowledge_get_nodes_by_group` and\n`knowledge_resolve_entity`. With `fields` (or `node_fields`), only the named keys are\npresent.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "description": "Group the entity belongs to.",
+          "type": "string"
+        },
+        "ingested_at": {
+          "description": "Service-clock time the entity was first written (issue #673), same zone-less format as\n`created_at`; the empty string for a row written before the column existed.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The single identity-bearing kind (issue #615); always one of `labels`, never empty.",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Type labels, always starting with the `Entity` root label.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mention_count": {
+          "description": "Total number of mentioning episodes (issue #1033), however many `episode_uuids` lists.\nAbsent on reads that never populate mentions.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions_truncated": {
+          "description": "Present (`true`) only when `episode_uuids` was cut to `mentions_limit`.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Entity name as stored (case preserved).",
+          "type": "string"
+        },
+        "source_descriptions": {
+          "description": "`source_description` of each mentioning episode, index-aligned with `episode_uuids` when\nboth are populated; empty otherwise.",
+          "items": {
+            "description": "Provenance label of an episode. For chunks written by `knowledge_process_chunk` and document ingest it is `<source_file>:<chunk_id>` (source_file + \":\" + chunk_id, ADR-0853). For `knowledge_add_episode` it is whatever the caller supplied, free-form, and may be empty.",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "Entity summary text.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "Entity UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "group_id",
+        "labels",
+        "kind",
+        "created_at",
+        "ingested_at",
+        "summary",
+        "attributes",
+        "episode_uuids",
+        "source_descriptions",
+        "aliases"
+      ],
+      "type": "object"
+    },
+    "GraphSupersession": {
+      "description": "Stored supersession state of a fact (present only when it has been superseded).",
+      "properties": {
+        "cause": {
+          "description": "Why belief ended: `corrected` (revision or removal: the fact was never true),\n`document_superseded` (true until the replacing document took effect) or\n`document_removed` (the document was retired with no replacement: true until\n`superseded_at`).",
+          "type": "string"
+        },
+        "in_force_until": {
+          "description": "When the fact stopped being true in the world (RFC 3339): the document's effective date,\nor `superseded_at` for `document_removed`. Absent for a plain correction.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "recorded_at": {
+          "description": "When the document supersession was recorded (RFC 3339); present only with a document\nsupersession record.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "superseded_at": {
+          "description": "When the producing episode's supersession was recorded (RFC 3339, UTC, microseconds).",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+          "type": "string"
+        },
+        "superseded_by_document": {
+          "description": "The superseding document; present only for `document_superseded`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "superseded_at"
+      ],
+      "type": "object"
+    },
+    "Support": {
+      "description": "`support` annotation: distinct supporting documents per origin.",
+      "properties": {
+        "answer": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "derived": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "external": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "primary": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "primary",
+        "external",
+        "derived",
+        "answer"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_entity_context: an entity, its newest live excerpts, top facts and neighbours in one read, or `found: false`.",
+  "properties": {
+    "as_of": {
+      "description": "The instant belief and liveness were evaluated at (`as_of`, default now).",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": "string"
+    },
+    "counts": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ContextCounts"
+        }
+      ],
+      "description": "Total, returned and cut flag of each list."
+    },
+    "entity": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/GraphEntity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The focus entity with capped mentions (`mention_count` counts every mentioning episode,\nsuperseded included, as on the other entity reads); `null` when not found."
+    },
+    "excerpts": {
+      "description": "The newest live mentioning episodes, newest first.",
+      "items": {
+        "$ref": "#/definitions/ContextExcerpt"
+      },
+      "type": "array"
+    },
+    "facts": {
+      "description": "The entity's top facts (either direction), ranked by belief, then `corroboration`\ndescending, then `created_at` descending, then `uuid` descending.",
+      "items": {
+        "$ref": "#/definitions/ContextFact"
+      },
+      "type": "array"
+    },
+    "facts_window_exceeded": {
+      "description": "Present (`true`) only when the entity has more than 500 incident edges: facts were ranked\nover the newest 500, and `counts.facts.total` is a lower bound.",
+      "type": "boolean"
+    },
+    "found": {
+      "description": "Whether the entity was found.",
+      "type": "boolean"
+    },
+    "limits": {
+      "$ref": "#/definitions/ContextLimits",
+      "description": "The effective limits. Omitted only when the reply had to be squeezed to its minimum form\nby the response-size ceiling."
+    },
+    "neighbors": {
+      "description": "The distinct entities at the other end of the returned facts.",
+      "items": {
+        "$ref": "#/definitions/ContextNeighbor"
+      },
+      "type": "array"
+    },
+    "next": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ContextNext"
+        }
+      ],
+      "description": "Continuation hints for the cut lists."
+    },
+    "truncated": {
+      "description": "`true` when any list was cut.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "found",
+    "entity",
+    "excerpts",
+    "facts",
+    "neighbors",
+    "counts",
+    "truncated",
+    "next",
+    "as_of"
+  ],
+  "title": "knowledge_entity_context result",
+  "type": "object"
+}

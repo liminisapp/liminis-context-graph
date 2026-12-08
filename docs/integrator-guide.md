@@ -173,6 +173,7 @@ What an omitted group means differs by method; for the profile methods:
 | `knowledge_search_passages` | `group_ids` (array) | Searches **every** group. |
 | `knowledge_find_entities` | `group_ids` (array) | Searches **every** group. |
 | `knowledge_get_entity_neighbors` | `group_ids` (array) | Every group. |
+| `knowledge_entity_context` | `group_ids` (array) | Every group; a `name` is resolved in the default group unless `group_ids` is given. |
 | `knowledge_capabilities`, `health_check` | none | Takes no group. |
 
 So: writes take a singular `group_id`, reads and deletes take a plural `group_ids` array, and a
@@ -299,6 +300,28 @@ live episodes that mention it (`episode_uuids`, `source_descriptions` and `sourc
 the flag those fields are empty lists, which is the single most common thing integrators trip
 over. Feature `entity_provenance`
 ([Entity provenance](ipc-mcp-reference.md#entity-provenance-which-episodes-mention-an-entity-issue-857-feature-entity_provenance)).
+
+**Context for one concept: "give me everything about X."** One call replaces the old recipe of
+`knowledge_find_entities`, a scan of recent episodes, substring-matching the name against their
+text, and a `knowledge_get_entity_neighbors` call per seed (that attribution was wrong whenever a name
+was ambiguous). `knowledge_entity_context` takes `entity_uuid`, or a `name` (with an optional
+`kind`, resolved exactly as `knowledge_resolve_entity`), and returns the entity, the newest live
+episodes that **mention** it as `excerpts` (from stored mentions, never text matching), its top
+`facts` with their own provenance and `belief`, and the `neighbors` at the other end of those facts
+with the `relation_types` that link them. `max_excerpts`, `max_facts`, `max_neighbors` and
+`excerpt_chars` bound it; every list has `counts` and `truncated`, and a cut list names the paged
+read that continues it in `next`. No LLM is called. Feature `entity_context`
+([details](ipc-mcp-reference.md#one-entity-in-one-call-knowledge_entity_context-issue-1041-feature-entity_context)).
+
+```python
+ctx = call("knowledge_entity_context",
+           {"name": "Ada Lovelace", "group_ids": ["my-app"], "max_excerpts": 5, "max_facts": 10})
+if ctx["found"]:
+    for ex in ctx["excerpts"]:   # newest live mentions: ex["text"], ex["source_file"]
+        ...
+    for fact in ctx["facts"]:    # ranked: fact["fact"], fact["belief"], fact["corroboration"]
+        ...
+```
 
 **Neighbours: "what is it connected to?"** `knowledge_get_entity_neighbors` takes the `entity_uuid`
 from `knowledge_find_entities`, plus `group_ids` and `num_results` (default 50), and returns the

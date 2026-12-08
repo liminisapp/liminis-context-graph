@@ -404,6 +404,23 @@ pub const METHODS: &[MethodSpec] = &[
         streams: false,
     },
     MethodSpec {
+        name: "knowledge_entity_context",
+        params: &[
+            "as_of",
+            "believed_only",
+            "entity_uuid",
+            "excerpt_chars",
+            "group_ids",
+            "kind",
+            "max_excerpts",
+            "max_facts",
+            "max_neighbors",
+            "mentions_limit",
+            "name",
+        ],
+        streams: false,
+    },
+    MethodSpec {
         name: "knowledge_get_ontology",
         params: &["group_id", "include_asserted"],
         streams: false,
