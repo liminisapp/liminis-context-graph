@@ -91,6 +91,7 @@ mod own_source_id_filter;
 mod passage_hybrid_search;
 mod passage_query_variants;
 mod passage_rerank;
+mod passage_superseded_exclusion;
 mod per_group_ontology;
 mod process_deadline_and_join;
 mod prune_orphans;

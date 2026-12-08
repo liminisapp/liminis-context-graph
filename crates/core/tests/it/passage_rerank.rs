@@ -226,11 +226,11 @@ async fn default_call_is_unchanged_even_with_stages_configured() {
     let obj = after.as_object().unwrap();
     assert!(obj.contains_key("passages") && obj.contains_key("count"));
     assert!(!obj.contains_key("rerank") && !obj.contains_key("expansion"));
+    // Since #1054 every passage states its belief, reranked or not; only `rerank_score` is
+    // specific to the stage.
     for p in after["passages"].as_array().unwrap() {
-        assert!(
-            p.get("rerank_score").is_none() && p.get("belief").is_none(),
-            "{p}"
-        );
+        assert!(p.get("rerank_score").is_none(), "{p}");
+        assert_eq!(p["belief"], json!("current"), "{p}");
     }
 }
 
@@ -412,7 +412,14 @@ async fn superseded_document_cannot_outrank_its_replacement() {
     // The superseded note matches the query far better than its replacement.
     let rr = Arc::new(by_chunk(&[("old", 9.0), ("new", -6.0)]));
     install(&fx.state, SearchStagesConfig::default(), Some(rr), None);
-    let resp = search(&fx.state, json!({"rerank": true})).await;
+    // The superseded note is left out by default (#1054); the opt-in keeps it, ranked below.
+    let by_default = search(&fx.state, json!({"rerank": true})).await;
+    assert_eq!(contents(&by_default), vec!["text of new"]);
+    let resp = search(
+        &fx.state,
+        json!({"rerank": true, "include_superseded": true}),
+    )
+    .await;
     assert_eq!(contents(&resp), vec!["text of new", "text of old"]);
     assert_eq!(resp["passages"][0]["belief"], json!("current"));
     assert_eq!(resp["passages"][1]["belief"], json!("superseded"));

@@ -4469,7 +4469,7 @@ impl<'db> Conn<'db> {
         group_ids: Option<&[&str]>,
         limit: usize,
     ) -> Result<Vec<PassageResult>, Error> {
-        self.vector_search_episodic_origins(embedding, group_ids, limit, None)
+        self.vector_search_episodic_origins(embedding, group_ids, limit, None, None)
     }
 
     /// [`Self::vector_search_episodic`] with an optional episode-`origins` filter (issue #752,
@@ -4478,15 +4478,21 @@ impl<'db> Conn<'db> {
     /// so the probe is oversampled ([`KIND_ANN_OVERSAMPLE`]) to keep a rare origin from being
     /// crowded out; recall of a rare origin is mitigated, not guaranteed. Every returned passage
     /// carries its episode's `origin`.
+    ///
+    /// `believed_at_us: Some(t)` (issue #1054) keeps only passages whose episode is believed at
+    /// `t` (see [`BELIEVED_EPISODE_PREDICATE`]). It is the third post-probe predicate and is
+    /// oversampled the same way, so up to `limit` believed passages come back whenever the
+    /// oversampled probe holds that many; `None` applies no belief filter.
     pub fn vector_search_episodic_origins(
         &self,
         embedding: &[f32],
         group_ids: Option<&[&str]>,
         limit: usize,
         origins: Option<&[crate::origin::Origin]>,
+        believed_at_us: Option<i64>,
     ) -> Result<Vec<PassageResult>, Error> {
-        let where_clause = episodic_where_clause(group_ids, origins);
-        let probe = if origins.is_some() {
+        let where_clause = episodic_where_clause(group_ids, origins, believed_at_us);
+        let probe = if origins.is_some() || believed_at_us.is_some() {
             limit.saturating_mul(KIND_ANN_OVERSAMPLE)
         } else {
             limit
@@ -4504,7 +4510,7 @@ impl<'db> Conn<'db> {
             "limit": limit as i64,
             "probe": probe as i64,
         });
-        add_episodic_filter_params(&mut params, group_ids, origins);
+        add_episodic_filter_params(&mut params, group_ids, origins, believed_at_us);
         let result = self.query_params(&cypher, params)?;
         Ok(result
             .iter()
@@ -4527,8 +4533,9 @@ impl<'db> Conn<'db> {
         group_ids: Option<&[&str]>,
         origins: Option<&[crate::origin::Origin]>,
         limit: usize,
+        believed_at_us: Option<i64>,
     ) -> Result<Vec<(String, f64)>, Error> {
-        let where_clause = episodic_where_clause(group_ids, origins);
+        let where_clause = episodic_where_clause(group_ids, origins, believed_at_us);
         let cypher = format!(
             "CALL QUERY_FTS_INDEX('Episodic', 'episode_content', $q) \
              WITH node, score {where_clause} \
@@ -4536,7 +4543,7 @@ impl<'db> Conn<'db> {
              ORDER BY score DESC LIMIT $limit"
         );
         let mut params = serde_json::json!({ "q": query, "limit": limit as i64 });
-        add_episodic_filter_params(&mut params, group_ids, origins);
+        add_episodic_filter_params(&mut params, group_ids, origins, believed_at_us);
         self.collect_uuid_score_pairs(&cypher, params)
     }
 
@@ -7558,6 +7565,7 @@ const TIMESTAMP_PARAM_NAMES: &[&str] = &[
     "ingested_at",
     "superseded_at",
     "live_at",
+    "believed_at",
     "effective_at",
     "recorded_at",
     // Document mode (issue #785): bound by bare `SET`/`CREATE` on TIMESTAMP columns.
@@ -8180,6 +8188,7 @@ const KIND_ANN_OVERSAMPLE: usize = 10;
 fn episodic_where_clause(
     group_ids: Option<&[&str]>,
     origins: Option<&[crate::origin::Origin]>,
+    believed_at_us: Option<i64>,
 ) -> String {
     let mut preds: Vec<&str> = Vec::new();
     if matches!(group_ids, Some(g) if !g.is_empty()) {
@@ -8188,6 +8197,9 @@ fn episodic_where_clause(
     if origins.is_some() {
         preds.push("coalesce(node.origin, '') IN $origins");
     }
+    if believed_at_us.is_some() {
+        preds.push(BELIEVED_EPISODE_PREDICATE);
+    }
     if preds.is_empty() {
         String::new()
     } else {
@@ -8195,11 +8207,22 @@ fn episodic_where_clause(
     }
 }
 
-/// Binds the `$gids` / `$origins` parameters [`episodic_where_clause`] refers to.
+/// Believed-at-`$believed_at` test on a `node` `Episodic` row (issue #1054): the Cypher form of
+/// [`crate::belief::EpisodeSupersession::live_at`]. Not superseded at or before the instant (a
+/// future `superseded_at`, a pending document supersession, is still live — ADR-0707), and not
+/// part of a document revision that had not committed by then (ADR-0785).
+const BELIEVED_EPISODE_PREDICATE: &str = "(node.superseded_at IS NULL \
+     OR node.superseded_at > $believed_at) \
+     AND (node.revision_id IS NULL \
+          OR (node.revision_committed_at IS NOT NULL \
+              AND node.revision_committed_at <= $believed_at))";
+
+/// Binds the `$gids` / `$origins` / `$believed_at` parameters [`episodic_where_clause`] refers to.
 fn add_episodic_filter_params(
     params: &mut serde_json::Value,
     group_ids: Option<&[&str]>,
     origins: Option<&[crate::origin::Origin]>,
+    believed_at_us: Option<i64>,
 ) {
     if let Some(gids) = group_ids {
         if !gids.is_empty() {
@@ -8214,6 +8237,23 @@ fn add_episodic_filter_params(
         }
         params["origins"] = serde_json::json!(names);
     }
+    if let Some(us) = believed_at_us {
+        params["believed_at"] = serde_json::json!(micros_to_rfc3339_lossy(us));
+    }
+}
+
+/// `us` microseconds since the epoch as the RFC-3339 string a `TIMESTAMP_PARAM_NAMES` param is
+/// typed from.
+fn micros_to_rfc3339_lossy(us: i64) -> String {
+    micros_to_rfc3339(us).unwrap_or_else(|_| "9999-12-31T23:59:59.000000+00:00".to_string())
+}
+
+/// Microseconds since the epoch as the zone-less UTC `YYYY-MM-DD HH:MM:SS` form every
+/// passage/episode timestamp on the wire uses (issue #1054), `None` if out of range.
+pub fn format_micros_zoneless(us: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp_nanos(us as i128 * 1_000)
+        .ok()
+        .map(format_datetime)
 }
 
 /// Builds a [`PassageResult`] from a row of the columns
@@ -8243,6 +8283,9 @@ fn passage_from_row(row: &[Value], score: f64, origin_idx: usize) -> PassageResu
         matched_queries: None,
         rerank_score: None,
         belief: None,
+        superseded_at: None,
+        superseded_by: None,
+        supersession_reason: None,
         source_file: value_as_optional_string(&row[origin_idx + 1]),
         chunk_id: value_as_optional_string(&row[origin_idx + 2]),
         legs: None,
