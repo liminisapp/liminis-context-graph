@@ -2648,7 +2648,7 @@ impl<'db> Conn<'db> {
             }),
         )?;
         let mut episodes: Vec<crate::document::diff::BaselineEpisode> =
-            rows.iter().map(baseline_episode_from_row).collect();
+            rows.iter().map(|r| baseline_episode_from_row(r)).collect();
 
         // Mode-transition fallback. An empty `doc_id` never matches anything.
         if !doc_id.is_empty() {
@@ -7519,7 +7519,7 @@ fn json_params_to_values(params: &serde_json::Value) -> Vec<(String, Value)> {
 
 /// Maps a `document_baseline_episodes` result row (the nine baseline columns) to a
 /// [`crate::document::diff::BaselineEpisode`].
-fn baseline_episode_from_row(r: &Vec<lbug::Value>) -> crate::document::diff::BaselineEpisode {
+fn baseline_episode_from_row(r: &[lbug::Value]) -> crate::document::diff::BaselineEpisode {
     crate::document::diff::BaselineEpisode {
         uuid: value_as_string(&r[0]),
         name: value_as_string(&r[1]),
