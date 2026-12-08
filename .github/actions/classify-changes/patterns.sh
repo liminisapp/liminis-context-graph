@@ -7,7 +7,22 @@
 # See docs/adr/0322-ci-docs-only-fast-path.md for the entry-by-entry rationale.
 # `^contract/` (#852, ADR-0852): the published response schemas are verified by `cargo test`
 # (drift and real-response validation), so a schema-only edit must not take the docs fast path.
-CODE_PATTERN='(\.rs$|Cargo\.(toml|lock)$|^\.cargo/|^\.github/workflows/|^\.github/actions/|^scripts/|^crates/eval/scripts/|^contract/)'
+#
+# The last group (#1026, ADR-1026) is the non-Rust files that Rust code reads at
+# compile time with `include_str!` / `include_bytes!`. They look like docs or data
+# but the build or the tests consume them, so editing one must run the suite:
+#   - three docs pages that tests parse (feature-strings table, example capabilities
+#     response, omitted-group table, minimal-profile block, test-providers contract);
+#   - the LLM pricing table, the extraction prompts (and their golden files), the
+#     LBUG extension version pin and the eval fixtures, all compiled in or asserted on.
+# Named, never by prefix: `^docs/` would send every docs PR through the full suite.
+# `check-include-sites.sh` fails CI when an `include_*!` target is not matched here,
+# so a new doc-parsing test cannot quietly reopen the gap. The classifier diffs with
+# `--no-renames`, so a delete or rename shows up as the old path and is covered too.
+# Push events never reach these patterns: action.yml returns code_changed=true for
+# every non-pull_request event (ADR-0322 section 5).
+INCLUDE_READ_PATTERN='^docs/(ipc-mcp-reference|integrator-guide|test-providers)\.md$|^assets/llm_pricing\.json$|^LBUG_EXTENSION_VERSION$|^crates/core/src/prompts/.*\.txt$|^crates/eval/fixtures/'
+CODE_PATTERN='(\.rs$|Cargo\.(toml|lock)$|^\.cargo/|^\.github/workflows/|^\.github/actions/|^scripts/|^crates/eval/scripts/|^contract/|'"${INCLUDE_READ_PATTERN}"')'
 
 # Paths that match CODE_PATTERN but feed only the documentation site, and are
 # therefore removed from the candidate list before it is applied.
