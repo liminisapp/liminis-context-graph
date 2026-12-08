@@ -209,19 +209,49 @@ fn authenticated_tcp_client_gets_the_socket_surface_and_others_are_refused() {
     drop(c);
 
     // ── Refusals (SC-002): each answered where possible, then closed; nothing runs. ──
+    // A proof made with the wrong token.
     let wrong = "f".repeat(64);
+    let mut c = TcpClient::connect(ep.addr).unwrap();
+    let (params, _) = common::tcp::auth_params(&wrong, &c.server_nonce);
+    c.send(1, "auth", params);
+    c.send(
+        99,
+        "knowledge_assert_entity",
+        json!({"name": "Ghost", "group_id": "g"}),
+    );
+    let out = c.read_until_closed();
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], -32009);
+    assert_eq!(out[0]["error"]["data"]["reason"], "auth_failed");
+
+    // The old plain-token form is refused, even with the right token.
     let out = refused(
         &ep,
         format!(
             "{}\n",
-            json!({"jsonrpc":"2.0","id":1,"method":"auth",
-        "params":{"token": wrong}})
+            json!({"jsonrpc":"2.0","id":1,"method":"auth","params":{"token": token}})
         )
         .as_bytes(),
     );
-    assert_eq!(out.len(), 1, "{out:?}");
-    assert_eq!(out[0]["error"]["code"], -32009);
-    assert_eq!(out[0]["error"]["data"]["reason"], "auth_failed");
+    assert_eq!(out[0]["error"]["code"], -32009, "{out:?}");
+
+    // A proof captured from one connection is refused on the next (fresh server nonce).
+    let mut first = TcpClient::connect(ep.addr).unwrap();
+    let (captured, _) = common::tcp::auth_params(&token, &first.server_nonce);
+    assert_eq!(
+        first.call(1, "auth", captured.clone())["result"]["authenticated"],
+        true
+    );
+    drop(first);
+    let out = refused(
+        &ep,
+        format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","id":1,"method":"auth","params": captured})
+        )
+        .as_bytes(),
+    );
+    assert_eq!(out[0]["error"]["code"], -32009, "replayed proof: {out:?}");
 
     let out = refused(
         &ep,
@@ -462,7 +492,7 @@ fn rotating_the_token_refuses_the_old_one_and_accepts_the_new_one() {
     let (_daemon, ep, new) = spawn_tcp(dir.path(), |_| {});
     assert_ne!(old, new);
     let mut c = TcpClient::connect(ep.addr).unwrap();
-    let v = c.call(1, "auth", json!({"token": old}));
+    let v = c.authenticate(1, &old);
     assert_eq!(v["error"]["code"], -32009, "{v}");
     assert!(c.read().is_none(), "closed after a failed auth");
     let mut c = TcpClient::authenticated(ep.addr, &new);

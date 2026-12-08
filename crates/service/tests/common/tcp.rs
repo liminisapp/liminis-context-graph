@@ -51,18 +51,98 @@ pub fn read_token(path: &Path) -> String {
         .to_string()
 }
 
+/// HMAC-SHA256 (RFC 2104), written here independently of the binary's own, so the tests check
+/// the wire protocol rather than reuse the code under test.
+pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    for p in parts {
+        inner.update(p);
+    }
+    let mut outer = Sha256::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn unhex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// A client nonce unique to this call. Tests need uniqueness, not unpredictability.
+fn test_nonce() -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut h = Sha256::new();
+    h.update(std::process::id().to_le_bytes());
+    h.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    h.update(format!("{:?}", Instant::now()).as_bytes());
+    h.finalize().into()
+}
+
+/// `auth` params answering `server_nonce` with `token`, and the server proof to expect back.
+pub fn auth_params(token: &str, server_nonce: &[u8; 32]) -> (Value, [u8; 32]) {
+    let client_nonce = test_nonce();
+    let proof = hmac_sha256(
+        token.as_bytes(),
+        &[b"lcg-tcp-client", server_nonce, &client_nonce],
+    );
+    let server = hmac_sha256(
+        token.as_bytes(),
+        &[b"lcg-tcp-server", &client_nonce, server_nonce],
+    );
+    (
+        json!({"client_nonce": hex(&client_nonce), "proof": hex(&proof)}),
+        server,
+    )
+}
+
 pub struct TcpClient {
     reader: BufReader<TcpStream>,
     pub writer: TcpStream,
+    /// The nonce from the server's `auth_challenge` greeting, read by [`TcpClient::connect`].
+    pub server_nonce: [u8; 32],
 }
 
 impl TcpClient {
+    /// Connects and reads the server's `auth_challenge` greeting.
     pub fn connect(addr: SocketAddr) -> std::io::Result<Self> {
         let stream = TcpStream::connect(addr)?;
         stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let greeting: Value = serde_json::from_str(line.trim()).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("greeting: {e}"))
+        })?;
+        assert_eq!(greeting["method"], "auth_challenge", "{greeting}");
+        let server_nonce = greeting["params"]["server_nonce"]
+            .as_str()
+            .and_then(unhex32)
+            .unwrap_or_else(|| panic!("greeting without a 32-byte server nonce: {greeting}"));
         Ok(Self {
-            reader: BufReader::new(stream.try_clone()?),
+            reader,
             writer: stream,
+            server_nonce,
         })
     }
 
@@ -100,10 +180,25 @@ impl TcpClient {
         self.read().expect("connection closed by server")
     }
 
+    /// Answers the greeting with a proof made from `token`. On success the server's proof is
+    /// checked, so every authenticated test also proves the server side of the handshake.
+    pub fn authenticate(&mut self, id: u64, token: &str) -> Value {
+        let (params, want_server) = auth_params(token, &self.server_nonce);
+        let v = self.call(id, "auth", params);
+        if v["result"]["authenticated"] == true {
+            assert_eq!(
+                v["result"]["server_proof"].as_str(),
+                Some(hex(&want_server).as_str()),
+                "server proof: {v}"
+            );
+        }
+        v
+    }
+
     /// Connects and authenticates, asserting success.
     pub fn authenticated(addr: SocketAddr, token: &str) -> Self {
         let mut c = Self::connect(addr).expect("connect to the TCP listener");
-        let v = c.call(0, "auth", json!({"token": token}));
+        let v = c.authenticate(0, token);
         assert_eq!(v["result"]["authenticated"], true, "{v}");
         c
     }
@@ -114,7 +209,7 @@ pub fn wait_tcp_healthy(addr: SocketAddr, token: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(mut c) = TcpClient::connect(addr) {
-            if c.call(0, "auth", json!({"token": token}))["result"]["authenticated"] == true {
+            if c.authenticate(0, token)["result"]["authenticated"] == true {
                 let v = c.call(1, "health_check", json!({}));
                 if v.pointer("/result/healthy") == Some(&Value::Bool(true)) {
                     return;

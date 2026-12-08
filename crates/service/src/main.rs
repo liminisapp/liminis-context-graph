@@ -8,6 +8,9 @@ mod sink;
 mod stages;
 #[cfg(unix)]
 mod tcp;
+// Shared by the connection layer, which also compiles on Windows; only Unix ever runs it.
+#[cfg_attr(windows, allow(dead_code))]
+mod tcp_auth;
 mod transport;
 
 use std::path::Path;
@@ -1166,6 +1169,18 @@ fn install_shutdown_signal_handlers(shutdown_ct: CancellationToken) -> std::io::
     Ok(())
 }
 
+/// A fresh nonce for one TCP connection's `auth_challenge` greeting (issue #1042).
+#[cfg(unix)]
+fn fresh_server_nonce() -> Result<tcp_auth::Nonce, String> {
+    tcp::random_nonce()
+}
+
+/// Windows has no TCP listener (FR-004), so this is never reached there.
+#[cfg(not(unix))]
+fn fresh_server_nonce() -> Result<tcp_auth::Nonce, String> {
+    Err("the loopback TCP listener is not supported on this platform".to_string())
+}
+
 /// The bound loopback TCP listener and what its connections authenticate against (issue #1042).
 #[cfg_attr(windows, allow(dead_code))]
 struct TcpServe {
@@ -1223,12 +1238,28 @@ async fn run_socket_service(
                 match result {
                     Ok((stream, peer)) => {
                         let _ = stream.set_nodelay(true);
-                        match Arc::clone(&t.preauth).try_acquire_owned() {
-                            Ok(permit) => {
+                        match (Arc::clone(&t.preauth).try_acquire_owned(), fresh_server_nonce()) {
+                            (Err(_), _) => {
+                                eprintln!(
+                                    "liminis-context-graph: tcp connection from {peer} refused: \
+                                     auth_backlog ({} connections already awaiting \
+                                     authentication)",
+                                    connection::PREAUTH_MAX_CONNECTIONS
+                                );
+                                drop(stream);
+                            }
+                            (Ok(_), Err(e)) => {
+                                eprintln!(
+                                    "liminis-context-graph: tcp connection from {peer} refused: {e}"
+                                );
+                                drop(stream);
+                            }
+                            (Ok(permit), Ok(server_nonce)) => {
                                 let gate = connection::AuthGate {
                                     expected: Arc::clone(&t.expected),
                                     permit: Some(permit),
                                     peer: peer.to_string(),
+                                    server_nonce,
                                     timeout: connection::PREAUTH_TIMEOUT,
                                 };
                                 join_set.spawn(handle_connection(
@@ -1237,15 +1268,6 @@ async fn run_socket_service(
                                     Arc::clone(&shutdown_notify),
                                     Some(gate),
                                 ));
-                            }
-                            Err(_) => {
-                                eprintln!(
-                                    "liminis-context-graph: tcp connection from {peer} refused: \
-                                     auth_backlog ({} connections already awaiting \
-                                     authentication)",
-                                    connection::PREAUTH_MAX_CONNECTIONS
-                                );
-                                drop(stream);
                             }
                         }
                     }

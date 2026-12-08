@@ -250,6 +250,14 @@ fn generate_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// A fresh random nonce for one side of the TCP handshake ([`crate::tcp_auth`]).
+pub fn random_nonce() -> Result<crate::tcp_auth::Nonce, String> {
+    let mut nonce = [0u8; crate::tcp_auth::NONCE_LEN];
+    getrandom::fill(&mut nonce)
+        .map_err(|e| format!("cannot generate a nonce (OS random source failed: {e})"))?;
+    Ok(nonce)
+}
+
 /// Loads the daemon's token, creating the file first if it is absent (FR-008–FR-010).
 ///
 /// Creation is atomic and never clobbers: the token is written to a 0600 temporary file in the

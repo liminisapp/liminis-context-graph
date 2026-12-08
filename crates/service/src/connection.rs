@@ -20,34 +20,45 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// The loopback TCP listener's expected token (issue #1042), held only as its SHA-256 digest.
+/// The loopback TCP listener's token (issue #1042): the HMAC key of the challenge-response
+/// handshake ([`crate::tcp_auth`]).
 ///
-/// Comparing digests makes [`ExpectedToken::matches`] independent of the presented token's
-/// length, and the XOR fold over all 32 bytes has no early exit, so the comparison runs in
-/// constant time. `Debug` is redacted, so the value can never be printed by accident.
+/// The handshake needs the raw key, so the server holds the token bytes in memory for its
+/// lifetime. It never sends them, logs them or writes them anywhere but the token file. `Debug`
+/// is redacted, so the value can never be printed by accident.
 #[cfg_attr(windows, allow(dead_code))]
-pub struct ExpectedToken([u8; 32]);
+pub struct ExpectedToken(Vec<u8>);
 
 #[cfg_attr(windows, allow(dead_code))]
 impl ExpectedToken {
-    fn digest(token: &str) -> [u8; 32] {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(token.as_bytes()).into()
-    }
-
     pub fn from_token(token: &str) -> Self {
-        Self(Self::digest(token))
+        Self(token.as_bytes().to_vec())
     }
 
-    /// Constant-time: always hashes the presented token and folds every byte.
-    pub fn matches(&self, presented: &str) -> bool {
-        let presented = Self::digest(presented);
-        let diff = self
-            .0
-            .iter()
-            .zip(presented.iter())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
-        std::hint::black_box(diff) == 0
+    /// Whether `proof` is the client proof for these nonces. Constant time: the expected proof
+    /// is always computed in full and compared without an early exit.
+    pub fn verify_client(
+        &self,
+        server_nonce: &crate::tcp_auth::Nonce,
+        client_nonce: &crate::tcp_auth::Nonce,
+        proof: &crate::tcp_auth::Proof,
+    ) -> bool {
+        let want = crate::tcp_auth::client_proof(&self.0, server_nonce, client_nonce);
+        crate::tcp_auth::ct_eq(&want, proof)
+    }
+
+    /// Whether this is exactly `token` (tests only; production compares proofs, never tokens).
+    #[cfg(test)]
+    pub fn matches(&self, token: &str) -> bool {
+        self.0 == token.as_bytes()
+    }
+
+    pub fn server_proof(
+        &self,
+        client_nonce: &crate::tcp_auth::Nonce,
+        server_nonce: &crate::tcp_auth::Nonce,
+    ) -> crate::tcp_auth::Proof {
+        crate::tcp_auth::server_proof(&self.0, client_nonce, server_nonce)
     }
 }
 
@@ -60,8 +71,8 @@ impl std::fmt::Debug for ExpectedToken {
 /// The method name of the authentication request every TCP connection must send first.
 pub const AUTH_METHOD: &str = "auth";
 
-/// Largest first line a TCP connection may send before it has authenticated (FR-014). A token is
-/// at most 256 bytes, so a well-formed `auth` request fits many times over.
+/// Largest first line a TCP connection may send before it has authenticated (FR-014). A
+/// well-formed `auth` request (two 64-character hex values) fits many times over.
 pub const PREAUTH_MAX_LINE_BYTES: usize = 4096;
 
 /// How long a TCP connection may take to send its complete first line (FR-014).
@@ -74,7 +85,8 @@ pub const PREAUTH_MAX_CONNECTIONS: usize = 64;
 
 /// JSON-RPC error code: the first line on a TCP connection was not an `auth` request.
 pub const AUTH_REQUIRED_CODE: i32 = -32008;
-/// JSON-RPC error code: an `auth` request carried a wrong, empty or missing token.
+/// JSON-RPC error code: an `auth` request carried a wrong, malformed or missing proof or client
+/// nonce.
 pub const AUTH_FAILED_CODE: i32 = -32009;
 
 /// Pre-authentication state for one TCP connection (issue #1042). `None` for the Unix socket and
@@ -88,6 +100,8 @@ pub struct AuthGate {
     pub permit: Option<tokio::sync::OwnedSemaphorePermit>,
     /// The peer address, for the refusal log line.
     pub peer: String,
+    /// This connection's fresh random nonce, sent in the `auth_challenge` greeting.
+    pub server_nonce: crate::tcp_auth::Nonce,
     /// [`PREAUTH_TIMEOUT`] in production; tests use a short one.
     pub timeout: std::time::Duration,
 }
@@ -135,13 +149,15 @@ fn auth_refusal(id: Value, refusal: Refusal) -> Value {
     let (code, message) = match refusal {
         Refusal::AuthFailed => (
             AUTH_FAILED_CODE,
-            "authentication failed: the token is wrong, empty or missing; read it from the \
-             token file named in the endpoint file and send it as params.token",
+            "authentication failed: params.proof is wrong, or params.client_nonce or \
+             params.proof is missing or not 64 hex characters; compute the proof with the token \
+             from the token file named in the endpoint file",
         ),
         _ => (
             AUTH_REQUIRED_CODE,
-            "authentication required: the first line on a TCP connection must be \
-             {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth\",\"params\":{\"token\":\"<token>\"}}",
+            "authentication required: answer the auth_challenge greeting with \
+             {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth\",\"params\":{\"client_nonce\":\
+             \"<64 hex>\",\"proof\":\"<64 hex>\"}} as the first line",
         ),
     };
     serde_json::json!({
@@ -164,7 +180,17 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let item = match tokio::time::timeout(gate.timeout, lines.next_item()).await {
+    // The greeting and the client's first line share one time bound (FR-014): a peer that never
+    // reads its socket cannot hold the connection by stalling the greeting write.
+    let deadline = tokio::time::Instant::now() + gate.timeout;
+    let greeting = crate::tcp_auth::challenge(&gate.server_nonce);
+    if tokio::time::timeout_at(deadline, write_value(writer, &greeting))
+        .await
+        .is_err()
+    {
+        return Err(Refusal::AuthTimeout);
+    }
+    let item = match tokio::time::timeout_at(deadline, lines.next_item()).await {
         Err(_) => return Err(Refusal::AuthTimeout),
         Ok(Ok(None)) => return Err(Refusal::ClosedBeforeAuth),
         // Not UTF-8, or a read error: nothing sensible to answer.
@@ -190,16 +216,37 @@ where
         write_value(writer, &auth_refusal(id, Refusal::AuthRequired)).await;
         return Err(Refusal::AuthRequired);
     }
-    let presented = obj
-        .get("params")
-        .and_then(|p| p.get("token"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if presented.is_empty() || !gate.expected.matches(presented) {
+    let hex_param = |name: &str| {
+        obj.get("params")
+            .and_then(|p| p.get(name))
+            .and_then(Value::as_str)
+            .and_then(crate::tcp_auth::from_hex_32)
+    };
+    let verified = match (hex_param("client_nonce"), hex_param("proof")) {
+        (Some(client_nonce), Some(proof))
+            if gate
+                .expected
+                .verify_client(&gate.server_nonce, &client_nonce, &proof) =>
+        {
+            Some(client_nonce)
+        }
+        _ => None,
+    };
+    let Some(client_nonce) = verified else {
         write_value(writer, &auth_refusal(id, Refusal::AuthFailed)).await;
         return Err(Refusal::AuthFailed);
-    }
-    write_value(writer, &auth_ok(id)).await;
+    };
+    let proof = gate
+        .expected
+        .server_proof(&client_nonce, &gate.server_nonce);
+    write_value(
+        writer,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": {"authenticated": true, "server_proof": crate::tcp_auth::to_hex(&proof)},
+        }),
+    )
+    .await;
     Ok(())
 }
 
@@ -1716,23 +1763,24 @@ mod tests {
     // ---- Loopback TCP authentication (#1042, ADR-1042).
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef-secret-token";
+    const SERVER_NONCE: crate::tcp_auth::Nonce = [7; 32];
+    const CLIENT_NONCE: crate::tcp_auth::Nonce = [9; 32];
 
-    fn gated(timeout: Duration) -> AuthGate {
+    fn gated_with(timeout: Duration, server_nonce: crate::tcp_auth::Nonce) -> AuthGate {
         AuthGate {
             expected: Arc::new(ExpectedToken::from_token(TOKEN)),
             permit: None,
             peer: "127.0.0.1:5555".to_string(),
+            server_nonce,
             timeout,
         }
     }
 
-    /// A gated connection over a duplex stream; every byte the server writes is also returned
-    /// (via `read_all_after_close`) so tests can assert the token never appears.
-    fn spawn_gated(
-        server: DuplexStream,
-        probe: Arc<Probe>,
-        timeout: Duration,
-    ) -> tokio::task::JoinHandle<()> {
+    fn gated(timeout: Duration) -> AuthGate {
+        gated_with(timeout, SERVER_NONCE)
+    }
+
+    fn spawn_gate(server: DuplexStream, probe: Arc<Probe>, gate: AuthGate) -> JoinHandle {
         tokio::spawn(serve_connection(
             server,
             CancellationToken::new(),
@@ -1742,18 +1790,48 @@ mod tests {
             FRAME_WRITE_TIMEOUT,
             always_gone(),
             TEST_LIMIT,
-            Some(gated(timeout)),
+            Some(gate),
         ))
     }
 
-    fn auth_line(id: u64, token: &str) -> String {
+    type JoinHandle = tokio::task::JoinHandle<()>;
+
+    /// A gated connection over a duplex stream, greeting with [`SERVER_NONCE`].
+    fn spawn_gated(server: DuplexStream, probe: Arc<Probe>, timeout: Duration) -> JoinHandle {
+        spawn_gate(server, probe, gated(timeout))
+    }
+
+    /// An `auth` line answering a greeting that carried `server_nonce`, proved with `token`.
+    fn auth_line_for(id: u64, token: &str, server_nonce: &crate::tcp_auth::Nonce) -> String {
+        let proof = crate::tcp_auth::client_proof(token.as_bytes(), server_nonce, &CLIENT_NONCE);
         format!(
             "{}\n",
-            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"auth","params":{"token":token}})
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"auth","params":{
+                "client_nonce": crate::tcp_auth::to_hex(&CLIENT_NONCE),
+                "proof": crate::tcp_auth::to_hex(&proof),
+            }})
         )
     }
 
-    /// Reads everything until the server closes, then parses each line.
+    fn auth_line(id: u64, token: &str) -> String {
+        auth_line_for(id, token, &SERVER_NONCE)
+    }
+
+    /// Reads the greeting and checks it carries `server_nonce`.
+    async fn read_greeting(client: &mut DuplexStream, server_nonce: &crate::tcp_auth::Nonce) {
+        let g = read_lines(client, 1).await;
+        assert_eq!(g[0]["method"], crate::tcp_auth::CHALLENGE_METHOD, "{g:?}");
+        assert!(
+            g[0].get("id").is_none(),
+            "the greeting is a notification: {g:?}"
+        );
+        assert_eq!(
+            g[0]["params"]["server_nonce"],
+            crate::tcp_auth::to_hex(server_nonce)
+        );
+    }
+
+    /// Reads everything until the server closes, then parses each line, dropping the greeting.
     async fn read_until_closed(client: &mut DuplexStream) -> (Vec<Value>, String) {
         let mut raw = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut raw))
@@ -1764,7 +1842,8 @@ mod tests {
         let values = text
             .lines()
             .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v["method"] != crate::tcp_auth::CHALLENGE_METHOD)
             .collect();
         (values, text)
     }
@@ -1774,6 +1853,7 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(4096);
         let probe = Arc::new(Probe::default());
         let h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        read_greeting(&mut client, &SERVER_NONCE).await;
         client
             .write_all(auth_line(1, TOKEN).as_bytes())
             .await
@@ -1781,6 +1861,12 @@ mod tests {
         let out = read_lines(&mut client, 1).await;
         assert_eq!(out[0]["id"], 1);
         assert_eq!(out[0]["result"]["authenticated"], true);
+        // The server proves it holds the token too, bound to both nonces.
+        let want = crate::tcp_auth::server_proof(TOKEN.as_bytes(), &CLIENT_NONCE, &SERVER_NONCE);
+        assert_eq!(
+            out[0]["result"]["server_proof"],
+            crate::tcp_auth::to_hex(&want)
+        );
         client
             .write_all(line(2, "health_check", false).as_bytes())
             .await
@@ -1806,6 +1892,7 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(4096);
         let probe = Arc::new(Probe::default());
         let _h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        read_greeting(&mut client, &SERVER_NONCE).await;
         let mut both = auth_line(1, TOKEN);
         both.push_str(&line(2, "knowledge_status", false));
         client.write_all(both.as_bytes()).await.unwrap();
@@ -1816,19 +1903,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wrong_empty_or_missing_token_is_refused_and_closed() {
-        let wrong = "ffffffffffffffffffffffffffffffff-wrong-token";
+    async fn a_wrong_malformed_or_missing_proof_is_refused_and_closed() {
+        let nonce = crate::tcp_auth::to_hex(&CLIENT_NONCE);
+        let auth = |params: Value| {
+            format!(
+                "{}\n",
+                serde_json::json!({"jsonrpc":"2.0","id":5,"method":"auth","params":params})
+            )
+        };
         for first in [
-            auth_line(5, wrong),
-            auth_line(5, ""),
-            format!(
-                "{}\n",
-                serde_json::json!({"jsonrpc":"2.0","id":5,"method":"auth","params":{}})
-            ),
-            format!(
-                "{}\n",
-                serde_json::json!({"jsonrpc":"2.0","id":5,"method":"auth","params":{"token":7}})
-            ),
+            auth_line(5, "ffffffffffffffffffffffffffffffff-wrong-token"),
+            auth(serde_json::json!({"client_nonce": nonce, "proof": "00".repeat(32)})),
+            auth(serde_json::json!({"client_nonce": nonce, "proof": ""})),
+            auth(serde_json::json!({"client_nonce": nonce, "proof": 7})),
+            auth(serde_json::json!({"client_nonce": nonce, "proof": "zz".repeat(32)})),
+            auth(serde_json::json!({"client_nonce": nonce})),
+            auth(serde_json::json!({"proof": "00".repeat(32)})),
+            // The old plain-token form is refused outright.
+            auth(serde_json::json!({"token": TOKEN})),
+            auth(serde_json::json!({})),
             format!(
                 "{}\n",
                 serde_json::json!({"jsonrpc":"2.0","id":5,"method":"auth"})
@@ -1848,13 +1941,56 @@ mod tests {
             assert_eq!(out[0]["id"], 5, "{first}");
             assert_eq!(out[0]["error"]["code"], AUTH_FAILED_CODE, "{first}");
             assert_eq!(out[0]["error"]["data"]["reason"], "auth_failed", "{first}");
-            assert!(!raw.contains(TOKEN) && !raw.contains(wrong), "{raw}");
+            assert!(!raw.contains(TOKEN), "{raw}");
+            assert!(
+                !raw.contains("server_proof"),
+                "no server proof on a refusal: {raw}"
+            );
             assert_eq!(probe.started.load(Ordering::SeqCst), 0, "{first}");
             tokio::time::timeout(Duration::from_secs(5), h)
                 .await
                 .unwrap()
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_proof_replayed_from_an_earlier_connection_is_refused() {
+        // A client proof valid for one connection's greeting...
+        let first_nonce = [0x11; 32];
+        let captured = auth_line_for(1, TOKEN, &first_nonce);
+        let (mut client, server) = tokio::io::duplex(4096);
+        let probe = Arc::new(Probe::default());
+        let _h = spawn_gate(
+            server,
+            Arc::clone(&probe),
+            gated_with(PREAUTH_TIMEOUT, first_nonce),
+        );
+        read_greeting(&mut client, &first_nonce).await;
+        client.write_all(captured.as_bytes()).await.unwrap();
+        let out = read_lines(&mut client, 1).await;
+        assert_eq!(out[0]["result"]["authenticated"], true, "{out:?}");
+
+        // ...is useless on the next, which greets with a fresh nonce.
+        let (mut client, server) = tokio::io::duplex(4096);
+        let h = spawn_gate(
+            server,
+            Arc::clone(&probe),
+            gated_with(PREAUTH_TIMEOUT, [0x22; 32]),
+        );
+        client.write_all(captured.as_bytes()).await.unwrap();
+        client
+            .write_all(line(2, "health_check", false).as_bytes())
+            .await
+            .unwrap();
+        let (out, _) = read_until_closed(&mut client).await;
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0]["error"]["code"], AUTH_FAILED_CODE, "{out:?}");
+        assert_eq!(probe.started.load(Ordering::SeqCst), 0, "nothing ran");
+        tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1875,12 +2011,8 @@ mod tests {
                 Value::Null,
             ),
             (
-                format!(
-                    "{}\n",
-                    serde_json::json!({"jsonrpc":"2.0","id":"a","method":"AUTH",
-                                       "params":{"token":TOKEN}})
-                ),
-                serde_json::json!("a"),
+                auth_line(3, TOKEN).replace("\"auth\"", "\"AUTH\""),
+                serde_json::json!(3),
             ),
         ] {
             let (mut client, server) = tokio::io::duplex(4096);
@@ -1919,12 +2051,13 @@ mod tests {
 
     #[tokio::test]
     async fn silence_and_non_utf8_close_without_a_response() {
-        // Silent past the (test) pre-auth timeout.
+        // Silent past the (test) pre-auth timeout: only the greeting was written.
         let (mut client, server) = tokio::io::duplex(4096);
         let probe = Arc::new(Probe::default());
         let h = spawn_gated(server, Arc::clone(&probe), Duration::from_millis(50));
-        let (out, _) = read_until_closed(&mut client).await;
+        let (out, raw) = read_until_closed(&mut client).await;
         assert!(out.is_empty(), "{out:?}");
+        assert!(raw.contains(crate::tcp_auth::CHALLENGE_METHOD), "{raw}");
         tokio::time::timeout(Duration::from_secs(5), h)
             .await
             .unwrap()
@@ -1948,15 +2081,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_peer_that_never_reads_cannot_stall_the_greeting_past_the_bound() {
+        // A 1-byte pipe the client never reads: the greeting write blocks, and the pre-auth
+        // time bound still closes the connection.
+        let (_client, server) = tokio::io::duplex(1);
+        let h = spawn_gated(
+            server,
+            Arc::new(Probe::default()),
+            Duration::from_millis(50),
+        );
+        tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .expect("bounded")
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn a_second_auth_is_a_no_op_and_the_connection_keeps_serving() {
         let (mut client, server) = tokio::io::duplex(4096);
         let probe = Arc::new(Probe::default());
         let _h = spawn_gated(server, Arc::clone(&probe), PREAUTH_TIMEOUT);
+        read_greeting(&mut client, &SERVER_NONCE).await;
         client
             .write_all(auth_line(1, TOKEN).as_bytes())
             .await
             .unwrap();
-        // Even a wrong token on a second auth is a no-op: it never de-authenticates.
+        // Even a wrong proof on a second auth is a no-op: it never de-authenticates.
         client
             .write_all(auth_line(2, "wrong-wrong-wrong-wrong-wrong-wrong-wrong").as_bytes())
             .await
@@ -1990,7 +2140,7 @@ mod tests {
             .await
             .unwrap();
         let out = read_lines(&mut client, 2).await;
-        assert_eq!(out[0]["id"], 4);
+        assert_eq!(out[0]["id"], 4, "no greeting on the socket: {out:?}");
         assert_eq!(out[0]["result"]["authenticated"], true);
         assert_eq!(out[1]["result"]["method"], "health_check");
         assert_eq!(
@@ -2006,17 +2156,8 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(4096);
         let mut gate = gated(PREAUTH_TIMEOUT);
         gate.permit = Some(Arc::clone(&sem).try_acquire_owned().unwrap());
-        let _h = tokio::spawn(serve_connection(
-            server,
-            CancellationToken::new(),
-            fake(Arc::new(Probe::default()), 0, 0),
-            Arc::new(Notify::new()),
-            HEARTBEAT_INTERVAL,
-            FRAME_WRITE_TIMEOUT,
-            always_gone(),
-            TEST_LIMIT,
-            Some(gate),
-        ));
+        let _h = spawn_gate(server, Arc::new(Probe::default()), gate);
+        read_greeting(&mut client, &SERVER_NONCE).await;
         assert_eq!(sem.available_permits(), 0);
         client
             .write_all(auth_line(1, TOKEN).as_bytes())
@@ -2031,12 +2172,14 @@ mod tests {
     }
 
     #[test]
-    fn expected_token_matches_only_the_exact_token_and_debug_is_redacted() {
+    fn expected_token_verifies_only_the_right_proof_and_debug_is_redacted() {
         let t = ExpectedToken::from_token(TOKEN);
-        assert!(t.matches(TOKEN));
-        assert!(!t.matches(""));
-        assert!(!t.matches(&TOKEN[..TOKEN.len() - 1]));
-        assert!(!t.matches(&format!("{TOKEN}x")));
+        let good = crate::tcp_auth::client_proof(TOKEN.as_bytes(), &SERVER_NONCE, &CLIENT_NONCE);
+        assert!(t.verify_client(&SERVER_NONCE, &CLIENT_NONCE, &good));
+        assert!(!t.verify_client(&[8; 32], &CLIENT_NONCE, &good));
+        assert!(!t.verify_client(&SERVER_NONCE, &[8; 32], &good));
+        let other = crate::tcp_auth::client_proof(b"other", &SERVER_NONCE, &CLIENT_NONCE);
+        assert!(!t.verify_client(&SERVER_NONCE, &CLIENT_NONCE, &other));
         assert_eq!(format!("{t:?}"), "ExpectedToken(..)");
     }
 

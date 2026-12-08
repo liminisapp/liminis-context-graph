@@ -189,47 +189,98 @@ impl AttachedBackend {
             };
         let _ = stream.set_nodelay(true);
         let mut conn: Conn = BufReader::new(Box::new(stream));
+        // Mutual challenge-response (ADR-1042): the token never crosses the connection, and no
+        // request is forwarded until the peer has proved it holds the token too. A process that
+        // squats the port while the daemon is down learns nothing and is told nothing.
+        let not_lcg = |why: &str| {
+            format!(
+                "endpoint tcp://{addr} is not the lcg service holding the token in {shown} \
+                 ({why}); neither the token nor any request was sent to it. Check --connect, and that the daemon is running \
+                 with --listen-tcp {addr} and this token file"
+            )
+        };
+        let timed_out = |phase: &str| {
+            format!(
+                "authentication to attached service at 'tcp://{addr}' timed out after {}ms \
+                 waiting for the {phase} (token file {shown})",
+                call_timeout.as_millis()
+            )
+        };
+        let greeting = Self::read_line_within(&mut conn, call_timeout)
+            .await
+            .map_err(|()| timed_out("greeting"))?;
+        let server_nonce = greeting
+            .as_ref()
+            .filter(|g| {
+                g.get("method").and_then(Value::as_str) == Some(crate::tcp_auth::CHALLENGE_METHOD)
+            })
+            .and_then(|g| g.pointer("/params/server_nonce"))
+            .and_then(Value::as_str)
+            .and_then(crate::tcp_auth::from_hex_32)
+            .ok_or_else(|| not_lcg("no valid auth_challenge greeting"))?;
+        let client_nonce = crate::tcp::random_nonce()
+            .map_err(|e| format!("failed to connect to attached service at 'tcp://{addr}': {e}"))?;
+        let proof = crate::tcp_auth::client_proof(token.as_bytes(), &server_nonce, &client_nonce);
+        let want_server =
+            crate::tcp_auth::server_proof(token.as_bytes(), &client_nonce, &server_nonce);
+        drop(token);
         let auth = json!({
             "jsonrpc": "2.0", "id": 0, "method": crate::connection::AUTH_METHOD,
-            "params": {"token": token},
+            "params": {
+                "client_nonce": crate::tcp_auth::to_hex(&client_nonce),
+                "proof": crate::tcp_auth::to_hex(&proof),
+            },
         });
-        drop(token);
         Self::write_request(&mut conn, &auth.to_string())
             .await
             .map_err(|e| {
                 format!("authentication to attached service at 'tcp://{addr}' failed: {e}")
             })?;
-        let mut line = String::new();
-        let read = tokio::time::timeout(call_timeout, conn.read_line(&mut line)).await;
-        let reply: Option<Value> = match read {
-            Err(_) => {
-                return Err(format!(
-                    "authentication to attached service at 'tcp://{addr}' timed out after {}ms \
-                     (token file {shown})",
-                    call_timeout.as_millis()
-                ))
-            }
-            Ok(Ok(0)) | Ok(Err(_)) => None,
-            Ok(Ok(_)) => serde_json::from_str(line.trim()).ok(),
-        };
+        let reply = Self::read_line_within(&mut conn, call_timeout)
+            .await
+            .map_err(|()| timed_out("auth reply"))?;
         let Some(reply) = reply else {
             return Err(format!(
                 "attached service at 'tcp://{addr}' closed the connection during authentication \
                  (token file {shown})"
             ));
         };
-        if reply.pointer("/result/authenticated") == Some(&Value::Bool(true)) {
-            return Ok(conn);
+        if reply.pointer("/error/code").and_then(Value::as_i64)
+            == Some(i64::from(crate::connection::AUTH_FAILED_CODE))
+        {
+            return Err(format!(
+                "authentication to attached service at 'tcp://{addr}' failed (auth_failed): the \
+                 daemon rejected the proof made with the token in {shown}. Point \
+                 --tcp-token-file (or LCG_TCP_TOKEN_FILE) at the daemon's token file; after a \
+                 rotation the daemon must be restarted"
+            ));
         }
-        let reason = reply
-            .pointer("/error/data/reason")
-            .and_then(Value::as_str)
-            .unwrap_or("unexpected reply");
-        Err(format!(
-            "authentication to attached service at 'tcp://{addr}' failed ({reason}): the daemon \
-             rejected the token in {shown}. Point --tcp-token-file (or LCG_TCP_TOKEN_FILE) at the \
-             daemon's token file; after a rotation the daemon must be restarted"
-        ))
+        let server_ok = reply.pointer("/result/authenticated") == Some(&Value::Bool(true))
+            && reply
+                .pointer("/result/server_proof")
+                .and_then(Value::as_str)
+                .and_then(crate::tcp_auth::from_hex_32)
+                .is_some_and(|p| crate::tcp_auth::ct_eq(&p, &want_server));
+        if server_ok {
+            Ok(conn)
+        } else {
+            Err(not_lcg("its server proof is missing or wrong"))
+        }
+    }
+
+    /// Reads one JSON line within `call_timeout`: `Err(())` on timeout, `Ok(None)` on EOF, a read
+    /// error or a line that is not JSON.
+    #[cfg(unix)]
+    async fn read_line_within(
+        conn: &mut Conn,
+        call_timeout: Duration,
+    ) -> Result<Option<Value>, ()> {
+        let mut line = String::new();
+        match tokio::time::timeout(call_timeout, conn.read_line(&mut line)).await {
+            Err(_) => Err(()),
+            Ok(Ok(0)) | Ok(Err(_)) => Ok(None),
+            Ok(Ok(_)) => Ok(serde_json::from_str::<Value>(line.trim()).ok()),
+        }
     }
 
     /// Writes and flushes one request line. A failure here is treated as safe to retry
@@ -517,14 +568,39 @@ mod tests {
         let h = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
             let mut r = BufReader::new(sock);
+            // The daemon's side of the handshake (ADR-1042), with a fixed server nonce.
+            let server_nonce = [0x5a; 32];
+            let greeting = crate::tcp_auth::challenge(&server_nonce);
+            r.get_mut()
+                .write_all(format!("{greeting}\n").as_bytes())
+                .await
+                .unwrap();
             let mut seen = Vec::new();
             let mut line = String::new();
             r.read_line(&mut line).await.unwrap();
             seen.push(line.clone());
             let v: Value = serde_json::from_str(line.trim()).unwrap();
-            let ok = v["method"] == "auth" && v["params"]["token"] == TOKEN;
+            let hex = |k: &str| {
+                v["params"][k]
+                    .as_str()
+                    .and_then(crate::tcp_auth::from_hex_32)
+            };
+            let client_nonce = hex("client_nonce");
+            let ok = v["method"] == "auth"
+                && client_nonce.zip(hex("proof")).is_some_and(|(n, p)| {
+                    crate::tcp_auth::ct_eq(
+                        &p,
+                        &crate::tcp_auth::client_proof(TOKEN.as_bytes(), &server_nonce, &n),
+                    )
+                });
             let reply = if ok {
-                json!({"jsonrpc":"2.0","id":v["id"],"result":{"authenticated":true}})
+                let proof = crate::tcp_auth::server_proof(
+                    TOKEN.as_bytes(),
+                    &client_nonce.unwrap(),
+                    &server_nonce,
+                );
+                json!({"jsonrpc":"2.0","id":v["id"],"result":{"authenticated":true,
+                       "server_proof": crate::tcp_auth::to_hex(&proof)}})
             } else {
                 json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32009,
                        "message":"authentication failed","data":{"reason":"auth_failed"}}})
@@ -567,6 +643,10 @@ mod tests {
         assert_eq!(v["result"]["method"], "knowledge_status", "{v}");
         let seen = h.await.unwrap();
         assert!(seen[0].contains("\"auth\""), "{seen:?}");
+        assert!(
+            !seen[0].contains(TOKEN),
+            "the token crossed the wire: {seen:?}"
+        );
         assert!(seen[1].contains("knowledge_status"), "{seen:?}");
     }
 
