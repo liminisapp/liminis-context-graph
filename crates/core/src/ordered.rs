@@ -694,138 +694,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn commits_in_list_order_regardless_of_completion_order() {
-        let rig = Rig::new();
-        // Later units finish first.
-        let jobs = arcs(vec![
-            rig.job(0, &[400, 300], doc("a")),
-            rig.job(1, &[200, 100], doc("b")),
-        ]);
-        let out = run(jobs, 4, CancellationToken::new(), |_, _| {}).await;
-        assert!(out.iter().all(ItemOutcome::is_ok));
-        assert_eq!(
-            commits(&rig),
-            [
-                "commit0.0",
-                "commit0.1",
-                "finish0",
-                "commit1.0",
-                "commit1.1",
-                "finish1"
-            ]
-        );
-        assert_eq!(rig.peak.load(Ordering::SeqCst), 4);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn n1_is_strictly_serial() {
-        let rig = Rig::new();
-        let jobs = arcs(vec![
-            rig.job(0, &[10, 10], doc("a")),
-            rig.job(1, &[10], doc("b")),
-        ]);
-        let out = run(jobs, 1, CancellationToken::new(), |_, _| {}).await;
-        assert!(out.iter().all(ItemOutcome::is_ok));
-        assert_eq!(rig.peak.load(Ordering::SeqCst), 1);
-        // job 1 is planned only after job 0 finished
-        let log = rig.log.lock().unwrap().clone();
-        let p1 = log.iter().position(|l| l == "plan1").unwrap();
-        let f0 = log.iter().position(|l| l == "finish0").unwrap();
-        assert!(p1 > f0, "{log:?}");
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn slots_bound_the_window() {
-        let rig = Rig::new();
-        let jobs = arcs(vec![rig.job(0, &[50; 8], doc("a"))]);
-        let out = run(jobs, 3, CancellationToken::new(), |_, _| {}).await;
-        assert!(out[0].is_ok());
-        assert_eq!(rig.peak.load(Ordering::SeqCst), 3);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn earliest_unit_error_wins_and_later_same_doc_job_is_blocked() {
-        let rig = Rig::new();
-        let mut j0 = rig.job(0, &[300, 10, 10], doc("a"));
-        j0.fail_extract = Some(0); // unit 0 fails late; unit 1 (earlier finish) also fails
-        let mut j0b = j0;
-        j0b.fail_extract = Some(0);
-        let j1 = rig.job(1, &[10], doc("a")); // same doc → blocked
-        let j2 = rig.job(2, &[10], doc("b")); // unrelated → runs
-        let j3 = rig.job(3, &[10], doc("a")); // transitively blocked
-        let out = run(
-            arcs(vec![j0b, j1, j2, j3]),
-            4,
-            CancellationToken::new(),
-            |_, _| {},
-        )
-        .await;
-        assert!(matches!(&out[0], ItemOutcome::Err(e) if e.to_string().contains("extract 0.0")));
-        assert!(matches!(out[1], ItemOutcome::Blocked { by: 0 }));
-        assert!(out[2].is_ok());
-        assert!(matches!(out[3], ItemOutcome::Blocked { by: 0 }));
-        let c = commits(&rig);
-        assert!(!c
-            .iter()
-            .any(|l| l.starts_with("commit0.") || l == "commit1.0"));
-        assert!(c.contains(&"finish2".to_string()));
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn commit_failure_fails_job_and_keeps_earlier_commits() {
-        let rig = Rig::new();
-        let mut j0 = rig.job(0, &[10, 10, 10], doc("a"));
-        j0.fail_commit = Some(1);
-        let j1 = rig.job(1, &[10], doc("b"));
-        let out = run(arcs(vec![j0, j1]), 2, CancellationToken::new(), |_, _| {}).await;
-        assert!(matches!(&out[0], ItemOutcome::Err(e) if e.to_string().contains("commit 0.1")));
-        assert!(out[1].is_ok());
-        let c = commits(&rig);
-        assert!(c.contains(&"commit0.0".to_string()));
-        assert!(!c.contains(&"commit0.2".to_string()));
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn chunks_with_distinct_ids_do_not_conflict() {
-        let a = JobKeys {
-            chunk: Some(("g".into(), "n#0".into())),
-            chunk_doc: Some(("g".into(), "n".into())),
-            ..Default::default()
-        };
-        let b = JobKeys {
-            chunk: Some(("g".into(), "n#1".into())),
-            chunk_doc: Some(("g".into(), "n".into())),
-            ..Default::default()
-        };
-        assert!(!a.conflicts(&b));
-        assert!(a.conflicts(&a.clone()));
-        assert!(a.conflicts(&doc("n")));
-        assert!(!a.conflicts(&doc("m")));
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn cancel_stops_extractions_and_commits_nothing_more() {
-        let rig = Rig::new();
-        let jobs = arcs(vec![rig.job(0, &[1000, 1000, 1000], doc("a"))]);
-        let cancel = CancellationToken::new();
-        let c2 = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            c2.cancel();
-        });
-        let out = run(jobs, 3, cancel, |_, _| {}).await;
-        assert!(matches!(out[0], ItemOutcome::Err(Error::Cancelled)));
-        assert!(commits(&rig).is_empty());
-    }
-
     /// One unit whose commit cancels the run (as a deadline firing mid-commit would) and then
     /// completes: the write is in, only the finish is left.
     struct CancelledDuringCommit {
@@ -888,6 +756,140 @@ mod tests {
                 (false, ItemOutcome::Err(Error::Cancelled)) => {}
                 (r, o) => panic!("read_only_finish={r}: unexpected outcome {o:?}"),
             }
+        }
+    }
+
+    /// Tests that need tokio's paused clock (`start_paused`), grouped so `scripts/cargo-test-all.sh
+    /// --only=paused` selects exactly them with the `::paused_time::` filter (#1058).
+    #[cfg(feature = "paused-time-tests")]
+    mod paused_time {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn commits_in_list_order_regardless_of_completion_order() {
+            let rig = Rig::new();
+            // Later units finish first.
+            let jobs = arcs(vec![
+                rig.job(0, &[400, 300], doc("a")),
+                rig.job(1, &[200, 100], doc("b")),
+            ]);
+            let out = run(jobs, 4, CancellationToken::new(), |_, _| {}).await;
+            assert!(out.iter().all(ItemOutcome::is_ok));
+            assert_eq!(
+                commits(&rig),
+                [
+                    "commit0.0",
+                    "commit0.1",
+                    "finish0",
+                    "commit1.0",
+                    "commit1.1",
+                    "finish1"
+                ]
+            );
+            assert_eq!(rig.peak.load(Ordering::SeqCst), 4);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn n1_is_strictly_serial() {
+            let rig = Rig::new();
+            let jobs = arcs(vec![
+                rig.job(0, &[10, 10], doc("a")),
+                rig.job(1, &[10], doc("b")),
+            ]);
+            let out = run(jobs, 1, CancellationToken::new(), |_, _| {}).await;
+            assert!(out.iter().all(ItemOutcome::is_ok));
+            assert_eq!(rig.peak.load(Ordering::SeqCst), 1);
+            // job 1 is planned only after job 0 finished
+            let log = rig.log.lock().unwrap().clone();
+            let p1 = log.iter().position(|l| l == "plan1").unwrap();
+            let f0 = log.iter().position(|l| l == "finish0").unwrap();
+            assert!(p1 > f0, "{log:?}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn slots_bound_the_window() {
+            let rig = Rig::new();
+            let jobs = arcs(vec![rig.job(0, &[50; 8], doc("a"))]);
+            let out = run(jobs, 3, CancellationToken::new(), |_, _| {}).await;
+            assert!(out[0].is_ok());
+            assert_eq!(rig.peak.load(Ordering::SeqCst), 3);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn earliest_unit_error_wins_and_later_same_doc_job_is_blocked() {
+            let rig = Rig::new();
+            let mut j0 = rig.job(0, &[300, 10, 10], doc("a"));
+            j0.fail_extract = Some(0); // unit 0 fails late; unit 1 (earlier finish) also fails
+            let mut j0b = j0;
+            j0b.fail_extract = Some(0);
+            let j1 = rig.job(1, &[10], doc("a")); // same doc → blocked
+            let j2 = rig.job(2, &[10], doc("b")); // unrelated → runs
+            let j3 = rig.job(3, &[10], doc("a")); // transitively blocked
+            let out = run(
+                arcs(vec![j0b, j1, j2, j3]),
+                4,
+                CancellationToken::new(),
+                |_, _| {},
+            )
+            .await;
+            assert!(
+                matches!(&out[0], ItemOutcome::Err(e) if e.to_string().contains("extract 0.0"))
+            );
+            assert!(matches!(out[1], ItemOutcome::Blocked { by: 0 }));
+            assert!(out[2].is_ok());
+            assert!(matches!(out[3], ItemOutcome::Blocked { by: 0 }));
+            let c = commits(&rig);
+            assert!(!c
+                .iter()
+                .any(|l| l.starts_with("commit0.") || l == "commit1.0"));
+            assert!(c.contains(&"finish2".to_string()));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn commit_failure_fails_job_and_keeps_earlier_commits() {
+            let rig = Rig::new();
+            let mut j0 = rig.job(0, &[10, 10, 10], doc("a"));
+            j0.fail_commit = Some(1);
+            let j1 = rig.job(1, &[10], doc("b"));
+            let out = run(arcs(vec![j0, j1]), 2, CancellationToken::new(), |_, _| {}).await;
+            assert!(matches!(&out[0], ItemOutcome::Err(e) if e.to_string().contains("commit 0.1")));
+            assert!(out[1].is_ok());
+            let c = commits(&rig);
+            assert!(c.contains(&"commit0.0".to_string()));
+            assert!(!c.contains(&"commit0.2".to_string()));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn chunks_with_distinct_ids_do_not_conflict() {
+            let a = JobKeys {
+                chunk: Some(("g".into(), "n#0".into())),
+                chunk_doc: Some(("g".into(), "n".into())),
+                ..Default::default()
+            };
+            let b = JobKeys {
+                chunk: Some(("g".into(), "n#1".into())),
+                chunk_doc: Some(("g".into(), "n".into())),
+                ..Default::default()
+            };
+            assert!(!a.conflicts(&b));
+            assert!(a.conflicts(&a.clone()));
+            assert!(a.conflicts(&doc("n")));
+            assert!(!a.conflicts(&doc("m")));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn cancel_stops_extractions_and_commits_nothing_more() {
+            let rig = Rig::new();
+            let jobs = arcs(vec![rig.job(0, &[1000, 1000, 1000], doc("a"))]);
+            let cancel = CancellationToken::new();
+            let c2 = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                c2.cancel();
+            });
+            let out = run(jobs, 3, cancel, |_, _| {}).await;
+            assert!(matches!(out[0], ItemOutcome::Err(Error::Cancelled)));
+            assert!(commits(&rig).is_empty());
         }
     }
 }

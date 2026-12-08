@@ -231,72 +231,6 @@ mod tests {
         assert!(!d.token().is_cancelled());
     }
 
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn timer_cancels_child_and_classifies_as_deadline() {
-        let parent = CancellationToken::new();
-        let d = RequestDeadline::start(parent.clone(), Some(100));
-        assert!(!d.token().is_cancelled());
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(d.token().is_cancelled());
-        assert!(
-            !parent.is_cancelled(),
-            "the deadline must not cancel the parent"
-        );
-        assert!(d.exceeded());
-        match d.classify(Error::Cancelled, "awaiting_write_lock", false) {
-            Error::DeadlineExceeded {
-                phase, document, ..
-            } => {
-                assert_eq!(phase, "awaiting_write_lock");
-                assert!(!document);
-            }
-            other => panic!("expected DeadlineExceeded, got {other:?}"),
-        }
-        // Other errors pass through untouched.
-        assert!(matches!(
-            d.classify(Error::Ipc("x".into()), "extract", false),
-            Error::Ipc(_)
-        ));
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn parent_cancel_wins_over_deadline() {
-        let parent = CancellationToken::new();
-        let d = RequestDeadline::start(parent.clone(), Some(100));
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        parent.cancel();
-        assert!(matches!(
-            d.classify(Error::Cancelled, "extract", false),
-            Error::Cancelled
-        ));
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn parent_cancel_before_deadline_is_not_a_deadline() {
-        let parent = CancellationToken::new();
-        let d = RequestDeadline::start(parent.clone(), Some(10_000));
-        parent.cancel();
-        assert!(d.token().is_cancelled());
-        assert!(matches!(
-            d.classify(Error::Cancelled, "extract", false),
-            Error::Cancelled
-        ));
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn dropping_aborts_the_timer() {
-        let parent = CancellationToken::new();
-        let d = RequestDeadline::start(parent, Some(100));
-        let token = d.token();
-        drop(d);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!token.is_cancelled(), "a dropped deadline must not fire");
-    }
-
     #[test]
     fn unit_counts_cell_tracks_the_plan_and_each_extraction() {
         let c = UnitCountsCell::new();
@@ -318,5 +252,74 @@ mod tests {
         let c2 = c.clone();
         c2.set("extract");
         assert_eq!(c.get(), "extract");
+    }
+
+    /// Tests that need tokio's paused clock (`start_paused`), grouped so `scripts/cargo-test-all.sh
+    /// --only=paused` selects exactly them with the `::paused_time::` filter (#1058).
+    #[cfg(feature = "paused-time-tests")]
+    mod paused_time {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn timer_cancels_child_and_classifies_as_deadline() {
+            let parent = CancellationToken::new();
+            let d = RequestDeadline::start(parent.clone(), Some(100));
+            assert!(!d.token().is_cancelled());
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(d.token().is_cancelled());
+            assert!(
+                !parent.is_cancelled(),
+                "the deadline must not cancel the parent"
+            );
+            assert!(d.exceeded());
+            match d.classify(Error::Cancelled, "awaiting_write_lock", false) {
+                Error::DeadlineExceeded {
+                    phase, document, ..
+                } => {
+                    assert_eq!(phase, "awaiting_write_lock");
+                    assert!(!document);
+                }
+                other => panic!("expected DeadlineExceeded, got {other:?}"),
+            }
+            // Other errors pass through untouched.
+            assert!(matches!(
+                d.classify(Error::Ipc("x".into()), "extract", false),
+                Error::Ipc(_)
+            ));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn parent_cancel_wins_over_deadline() {
+            let parent = CancellationToken::new();
+            let d = RequestDeadline::start(parent.clone(), Some(100));
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            parent.cancel();
+            assert!(matches!(
+                d.classify(Error::Cancelled, "extract", false),
+                Error::Cancelled
+            ));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn parent_cancel_before_deadline_is_not_a_deadline() {
+            let parent = CancellationToken::new();
+            let d = RequestDeadline::start(parent.clone(), Some(10_000));
+            parent.cancel();
+            assert!(d.token().is_cancelled());
+            assert!(matches!(
+                d.classify(Error::Cancelled, "extract", false),
+                Error::Cancelled
+            ));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn dropping_aborts_the_timer() {
+            let parent = CancellationToken::new();
+            let d = RequestDeadline::start(parent, Some(100));
+            let token = d.token();
+            drop(d);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!token.is_cancelled(), "a dropped deadline must not fire");
+        }
     }
 }
