@@ -1,5 +1,5 @@
-//! `lcg-eval` — extraction-quality eval harness CLI entry point. See `README.md`'s
-//! "Extraction-quality eval harness" section for usage and cost implications, and
+//! `lcg-eval` — extraction-quality eval harness CLI entry point. See
+//! `docs/testing-and-evaluation.md`'s "Extraction-quality eval harness" section for usage and cost implications, and
 //! `lcg_eval::cli::usage()` for the flag reference.
 
 use std::sync::Arc;
@@ -281,7 +281,8 @@ async fn run(cli: Args) -> Result<(), String> {
             }
             None => {
                 eprintln!(
-                    "lcg-eval: ANTHROPIC_API_KEY not set — skipping pairwise judging \
+                    "lcg-eval: no judge provider configured (ANTHROPIC_API_KEY, \
+                     ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL) — skipping pairwise judging \
                      (--judge-mode {})",
                     judge_mode_label(cli.judge_mode)
                 );

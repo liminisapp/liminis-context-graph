@@ -396,6 +396,7 @@ async fn handle(
         "knowledge_list_entities" => handle_list_entities(req, state).await,
         "knowledge_list_relationships" => handle_list_relationships(req, state).await,
         "knowledge_get_entity_neighbors" => handle_get_entity_neighbors(req, state).await,
+        "knowledge_entity_context" => entity_context::handle(req, state).await,
         "knowledge_get_ontology" => handle_get_ontology(req, state).await,
         "knowledge_walk" => handle_walk(req, state).await,
         "knowledge_get_entities_by_source" => handle_get_entities_by_source(req, state).await,
@@ -1444,6 +1445,22 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
 
 mod batch;
 mod chunk_ingest;
+mod entity_context;
+
+/// Runs `knowledge_entity_context` synchronously on `conn` against an explicit reply `ceiling`,
+/// bypassing the dispatcher (issue #1041). A test seam: the integration tests call it on their
+/// own thread to read the thread-local query counter ([`crate::db::query_count`]) around one
+/// whole call, which the async handler (it runs on a blocking-pool thread) does not allow.
+#[doc(hidden)]
+pub fn entity_context_blocking(
+    conn: &crate::db::Conn<'_>,
+    params: &Value,
+    ceiling: usize,
+) -> Result<Value, Error> {
+    let p = entity_context::Params::parse(params)?;
+    let outcome = entity_context::build(conn, &p)?;
+    entity_context::assemble(&outcome, ceiling)
+}
 mod paged_reads;
 
 async fn handle_knowledge_process_chunk(

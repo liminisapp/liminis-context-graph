@@ -50,6 +50,7 @@ mod edge_provenance;
 mod embedder_instructions;
 mod endpoint_duplicate_tie;
 mod entity_aliases;
+mod entity_context;
 mod entity_merge_consolidation;
 mod episode_origin;
 mod episodic_lookup_index;

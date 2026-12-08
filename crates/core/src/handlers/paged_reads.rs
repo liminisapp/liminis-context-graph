@@ -167,6 +167,8 @@ fn edge_pos(order: EdgeOrder, created_us: Option<i64>, uuid: &str) -> Value {
             v
         }
         EdgeOrder::UuidDesc => json!({"o": "uuid_desc", "u": uuid}),
+        // Internal window order of `knowledge_entity_context`; never reaches a cursor.
+        EdgeOrder::CreatedDesc => json!({"o": "created_desc", "u": uuid}),
     }
 }
 

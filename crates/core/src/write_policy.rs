@@ -183,6 +183,8 @@ pub const CLASSIFICATION: &[(&str, WriteClass)] = &[
     ("knowledge_list_entities", WriteClass::ReadOnly),
     ("knowledge_list_relationships", WriteClass::ReadOnly),
     ("knowledge_get_entity_neighbors", WriteClass::ReadOnly),
+    // One LLM-free composite read of an entity (issue #1041).
+    ("knowledge_entity_context", WriteClass::ReadOnly),
     // Read-only, caller-planned typed walk + its ontology menu (issue #820); no LLM, no WAL.
     ("knowledge_get_ontology", WriteClass::ReadOnly),
     ("knowledge_walk", WriteClass::ReadOnly),

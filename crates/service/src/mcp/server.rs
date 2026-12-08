@@ -168,8 +168,9 @@ impl<B: McpBackend> ServerHandler for LcgMcpServer<B> {
             ))
             .with_instructions(
                 "Native MCP-over-stdio transport for the liminis-context-graph knowledge graph. \
-                 Tool visibility is restricted by --scope; see the README's MCP section for the \
-                 cypher and admin scope footguns.",
+                 Tool visibility is restricted by --scope; see the 'MCP-over-stdio transport' \
+                 section of the IPC & MCP Reference (docs/ipc-mcp-reference.md) for the cypher and \
+                 admin scope footguns.",
             )
     }
 

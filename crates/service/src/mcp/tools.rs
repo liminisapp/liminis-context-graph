@@ -283,11 +283,11 @@ fn prune_orphans_prop() -> Value {
     })
 }
 
-/// The full, ordered registry — one entry per `knowledge_*` dispatch method (61 total),
+/// The full, ordered registry — one entry per `knowledge_*` dispatch method (62 total),
 /// matching FR-004's scope table exactly.
 pub fn registry() -> Vec<ToolSpec> {
     vec![
-        // ── read (22) ──────────────────────────────────────────────────────────────
+        // ── read (23) ──────────────────────────────────────────────────────────────
         ToolSpec {
             name: "knowledge_status",
             description: "Get knowledge graph status: entity/episode/relationship counts, \
@@ -996,6 +996,54 @@ pub fn registry() -> Vec<ToolSpec> {
                     })),
                     "required": ["entity_uuid"]
                 })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_entity_context",
+            description: "Everything the graph knows about ONE entity, in one LLM-free read \
+                           (issue #1041): replaces \"find the entity, scan episodes, match its \
+                           name against their text, call neighbors per seed\". Give `entity_uuid`, \
+                           or `name` (+ optional `kind`, resolved exactly as \
+                           `knowledge_resolve_entity`; `entity_uuid` wins when both are given); an \
+                           unknown entity, or one outside `group_ids`, is `found: false`, not an \
+                           error. Returns `entity` (capped mentions, `mention_count`, \
+                           `mentions_truncated`); `excerpts` (the newest LIVE episodes that \
+                           MENTION the entity, from stored mentions, never text matching: \
+                           `{episode_uuid, source_file, source_description, created_at, valid_at, \
+                           text, anchor}`, `text` at most `excerpt_chars` characters around the \
+                           entity's name when `anchor` is `mention`, else the leading text); \
+                           `facts` (its top edges, either direction, ranked believed first, then \
+                           `corroboration` descending, then newest; each with `belief`, `support`, \
+                           `corroboration` and its own `episodes` / `episode_source_descriptions`, \
+                           no endpoint mentions); and `neighbors` (the distinct entities at the \
+                           other end of the returned facts, each with `relation_types`). \
+                           `counts` gives `{total, returned, truncated}` per list; a cut list also \
+                           has a `next` hint naming the paged read that continues it \
+                           (`knowledge_get_episodes` with `entity_uuid`, \
+                           `knowledge_list_relationships` with `endpoint_uuid`). A reply over the \
+                           response-size ceiling is cut at item boundaries, never failed. \
+                           Belief is always on: `believed_only` defaults to true and `as_of` to \
+                           now; `as_of` also decides which episodes are live.",
+            scope: Scope::Read,
+            input_schema: || {
+                let mut props = with_belief(json!({
+                    "entity_uuid": {"type": "string", "description": "The entity to read. Wins over `name` when both are given."},
+                    "name": {"type": "string", "description": "Entity name, resolved exactly as `knowledge_resolve_entity` does (case-insensitive; ambiguous across kinds without `kind` is an error). Resolved in each of `group_ids` in order; with no `group_ids`, in the default group."},
+                    "kind": {"type": "string", "description": "Entity kind for `name` resolution; with it the lookup is exact and never ambiguous."},
+                    "group_ids": group_ids_prop(),
+                    "max_excerpts": {"type": "integer", "minimum": 0, "maximum": 50, "default": 10, "description": "Most excerpts returned (0 returns none and still reports the total). Above 50 is clamped to 50."},
+                    "max_facts": {"type": "integer", "minimum": 0, "maximum": 100, "default": 20, "description": "Most facts returned (0 returns none). Above 100 is clamped to 100."},
+                    "max_neighbors": {"type": "integer", "minimum": 0, "maximum": 100, "default": 20, "description": "Most neighbours returned (0 returns none). Above 100 is clamped to 100. Neighbours derive from the returned facts only."},
+                    "excerpt_chars": {"type": "integer", "minimum": 1, "maximum": 4000, "default": 400, "description": "Maximum characters of each excerpt `text`. Above 4000 is clamped to 4000; 0 is invalid params."},
+                    "mentions_limit": mentions_limit_prop()
+                }));
+                props["believed_only"]["description"] = json!(
+                    "Default true: drop edges the graph did not believe at `as_of`. False keeps them, annotated with `belief` and ranked last."
+                );
+                props["as_of"]["description"] = json!(
+                    "Evaluate belief and episode liveness as of this time (RFC 3339); default now. An episode ingested after it, or superseded by it, is not an excerpt."
+                );
+                json!({ "type": "object", "properties": props })
             },
         },
         ToolSpec {
@@ -2681,18 +2729,18 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn registry_has_61_unique_tools() {
+    fn registry_has_62_unique_tools() {
         let r = registry();
-        assert_eq!(r.len(), 61);
+        assert_eq!(r.len(), 62);
         let names: HashSet<&str> = r.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 61, "tool names must be unique");
+        assert_eq!(names.len(), 62, "tool names must be unique");
     }
 
     #[test]
     fn scope_bucket_sizes_match_fr_004_table() {
         let r = registry();
         let count = |s: Scope| r.iter().filter(|t| t.scope == s).count();
-        assert_eq!(count(Scope::Read), 22);
+        assert_eq!(count(Scope::Read), 23);
         assert_eq!(count(Scope::Write), 21);
         assert_eq!(count(Scope::Cypher), 1);
         assert_eq!(count(Scope::Admin), 17);

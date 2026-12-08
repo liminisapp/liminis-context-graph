@@ -176,6 +176,12 @@ fn unpageable() -> Vec<(&'static str, Value)> {
             json!({"name": "name-hub", "group_id": G}),
         ),
         ("knowledge_lint", json!({"group_id": G})),
+        // Composite read (#1041): cuts its own lists at item boundaries instead of failing, but
+        // returns no single `next_cursor`, so it is not "pageable" in this test's sense.
+        (
+            "knowledge_entity_context",
+            json!({"entity_uuid": "hub", "group_ids": [G]}),
+        ),
         ("knowledge_get_edges_by_uuids", json!({"uuids": uuids})),
         (
             "knowledge_get_correction_changes",
