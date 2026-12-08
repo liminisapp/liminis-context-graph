@@ -97,8 +97,9 @@ pub fn from_hex_32(s: &str) -> Option<[u8; 32]> {
         _ => None,
     };
     let mut out = [0u8; 32];
-    for (i, pair) in s.chunks_exact(2).enumerate() {
-        out[i] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    let (pairs, _) = s.as_chunks::<2>();
+    for (o, &[hi, lo]) in out.iter_mut().zip(pairs) {
+        *o = (nibble(hi)? << 4) | nibble(lo)?;
     }
     Some(out)
 }
