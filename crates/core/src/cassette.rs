@@ -169,7 +169,7 @@ pub struct CassetteRecord {
     /// SHA-256 hex digest of the canonical request value — see the module doc for scope.
     pub key: String,
     /// Which `Extractor` method produced this record: `"extract"`, `"classify_entities"`,
-    /// `"classify_relations"`, or `"consolidate_summary"`.
+    /// `"classify_relations"`, `"consolidate_summary"`, or `"judge_duplicates"`.
     pub call_type: String,
     pub provider: String,
     pub model: String,
