@@ -179,7 +179,8 @@ pub struct Report {
     pub pairwise: Option<Vec<PairwiseReportEntry>>,
 }
 
-/// FR-006: verifies a recorded cassette's record count equals `chunks_run - errors` for
+/// FR-006: verifies a recorded cassette's record count plus the writes the recorder skipped as
+/// repeated keys (`skipped_repeats`, #1010 FR-008) equals `chunks_run - errors` for
 /// `candidate` — a truncated capture means the report was scored against partial data. A
 /// high `error_rate` is a quality signal about the model, not a truncation signal, and this
 /// check never fails on it: it compares against the report's own accounting, never a
@@ -188,6 +189,7 @@ pub struct Report {
 pub fn validate_recorded_cassette(
     candidate: &CandidateReport,
     actual_record_count: usize,
+    skipped_repeats: usize,
 ) -> Result<(), String> {
     if candidate.errors > candidate.chunks_run {
         // `saturating_sub` alone would floor this at 0 and let a report with impossible
@@ -200,11 +202,11 @@ pub fn validate_recorded_cassette(
         ));
     }
     let expected = candidate.chunks_run - candidate.errors;
-    if actual_record_count != expected {
+    if actual_record_count + skipped_repeats != expected {
         return Err(format!(
-            "backend '{}': cassette holds {actual_record_count} record(s) but the report \
-             accounts for {expected} ({} run - {} errored) — the capture was truncated, so \
-             this report was scored against partial data",
+            "backend '{}': cassette holds {actual_record_count} record(s) (+ {skipped_repeats} \
+             skipped repeated-key write(s)) but the report accounts for {expected} ({} run - {} \
+             errored) — the capture was truncated, so this report was scored against partial data",
             candidate.backend_name, candidate.chunks_run, candidate.errors
         ));
     }
@@ -696,13 +698,13 @@ mod tests {
     #[test]
     fn exact_match_is_accepted() {
         let candidate = sample_candidate(10, 2);
-        assert!(validate_recorded_cassette(&candidate, 8).is_ok());
+        assert!(validate_recorded_cassette(&candidate, 8, 0).is_ok());
     }
 
     #[test]
     fn mismatch_is_rejected_and_named() {
         let candidate = sample_candidate(10, 2);
-        let err = validate_recorded_cassette(&candidate, 5).unwrap_err();
+        let err = validate_recorded_cassette(&candidate, 5, 0).unwrap_err();
         assert!(err.contains("baseline"));
         assert!(err.contains('5'));
         assert!(err.contains('8'));
@@ -710,11 +712,21 @@ mod tests {
     }
 
     #[test]
+    fn skipped_repeats_count_toward_the_expected_total() {
+        // #1010 FR-008: two identical chunks write one line plus one skipped repeat.
+        let candidate = sample_candidate(10, 2);
+        assert!(validate_recorded_cassette(&candidate, 6, 2).is_ok());
+        // A genuinely missing record still fails, skips or not.
+        let err = validate_recorded_cassette(&candidate, 5, 2).unwrap_err();
+        assert!(err.contains("truncated"), "{err}");
+    }
+
+    #[test]
     fn high_error_rate_alone_does_not_fail_the_check() {
         // The exact LIMIT=3 trap this check exists to avoid: a legitimate 33% error rate
         // must not be mistaken for truncation as long as the record count matches.
         let candidate = sample_candidate(3, 1);
-        assert!(validate_recorded_cassette(&candidate, 2).is_ok());
+        assert!(validate_recorded_cassette(&candidate, 2, 0).is_ok());
     }
 
     #[test]
@@ -725,9 +737,9 @@ mod tests {
         // whenever the cassette also happens to hold 0 records — accepting impossible
         // accounting instead of detecting it (CodeRabbit review findings on PR #280).
         let candidate = sample_candidate(2, 5);
-        let err = validate_recorded_cassette(&candidate, 0).unwrap_err();
+        let err = validate_recorded_cassette(&candidate, 0, 0).unwrap_err();
         assert!(err.contains("impossible"), "{err}");
-        let err = validate_recorded_cassette(&candidate, 2).unwrap_err();
+        let err = validate_recorded_cassette(&candidate, 2, 0).unwrap_err();
         assert!(err.contains("impossible"), "{err}");
     }
 
