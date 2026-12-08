@@ -315,6 +315,11 @@ while True:
   `job_not_found` (with `service_started_at`). Resubmit the **same** list: units that committed are
   adopted and unchanged documents are no-ops, so only unfinished work is redone. The same applies
   after `knowledge_job_cancel`.
+- **Cancel is not instant.** `knowledge_job_cancel` returns while the job is still `running` with
+  `cancel_requested: true`: a commit in flight has to finish first. The job holds the one-job slot
+  until it ends, so a `detach: true` call sent straight away is refused with `ingest_job_running`
+  naming the job you just cancelled. Poll `knowledge_job_status` until `state` is no longer
+  `running`, then resubmit.
 - **Finished jobs expire** after 1 hour or when 16 newer ones finish; read the result before then.
 - **Health.** While the job runs `health_check` is `busy` with `activity: "ingesting"` (and `ok` and
   `ready_for_reads` still `true`). Do not restart the service for it; `knowledge_status` shows the

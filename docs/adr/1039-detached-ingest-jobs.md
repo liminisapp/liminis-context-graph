@@ -86,7 +86,12 @@ Entries page with a cursor whose position is the next index and whose shape hash
 present while more entries exist or the job runs, so a poller keeps its place.
 
 `knowledge_job_cancel` is idempotent: on a finished job it returns the final state with
-`cancel_requested: false`. A cancel that races a run which then finishes every item leaves the job
+`cancel_requested: false`. Cancelling a running job does not free the one-job slot at once: the
+record stays `running` until `run_batch` returns, which waits for a commit in flight. A resubmit
+sent in that window gets `ingest_job_running` naming the cancelled job, so a client polls
+`knowledge_job_status` until the state leaves `running`. (Admitting a new job while a cancelled one
+is still committing would put two batches on the write path, which the one-job rule exists to
+prevent.) A cancel that races a run which then finishes every item leaves the job
 `completed`. It is classified `Exempt` for `--writable-groups` (it stops work whose groups were
 checked at submission and writes nothing); `knowledge_job_status` is `ReadOnly`. Both are allowed
 while the service is degraded (they do not touch the database).

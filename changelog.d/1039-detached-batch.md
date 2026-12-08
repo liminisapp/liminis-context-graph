@@ -23,7 +23,9 @@
     `cursor` / `next_cursor`) and, once finished, `success`, `duration_seconds` and
     `deadline_exceeded`.
   - `knowledge_job_cancel` (write) stops a running job as a disconnect stops a connected batch: a
-    commit in flight finishes, unstarted items are `not_run`.
+    commit in flight finishes, unstarted items are `not_run`. The job keeps the one-job slot until
+    that commit ends, so poll `knowledge_job_status` until `state` leaves `running` before
+    resubmitting.
   - One detached job runs per service; a second is refused (`-32000`, `reason: "ingest_job_running"`,
     the running `job_id`). Finished records are kept 1 hour, the last 16.
   - Jobs live in memory. After a restart the old id gives `job_not_found` with `service_started_at`;

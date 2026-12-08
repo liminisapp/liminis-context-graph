@@ -307,13 +307,25 @@ fn error_json(e: &Error) -> Value {
 
 /// A validated `knowledge_process_batch` request: everything both the connected and the detached
 /// (issue #1039, ADR-1039) paths need, checked before anything is started or registered.
-pub(super) struct BatchRequest {
+///
+/// The items are borrowed from the request for a connected run (the request outlives it, so no
+/// second copy of up to 1000 documents is held for the hours it can take) and copied once, by
+/// [`BatchRequest::into_owned`], for a detached run, whose `'static` task outlives the request.
+pub(super) struct BatchRequest<'a> {
     deadline_ms: Option<u64>,
     concurrency: usize,
-    items: Vec<Value>,
+    items: std::borrow::Cow<'a, [Value]>,
 }
 
-impl BatchRequest {
+impl<'a> BatchRequest<'a> {
+    fn into_owned(self) -> BatchRequest<'static> {
+        BatchRequest {
+            deadline_ms: self.deadline_ms,
+            concurrency: self.concurrency,
+            items: std::borrow::Cow::Owned(self.items.into_owned()),
+        }
+    }
+
     pub(super) fn total(&self) -> usize {
         self.items.len()
     }
@@ -325,13 +337,13 @@ impl BatchRequest {
 
 /// Validates the request-level params of `knowledge_process_batch`. Item-level problems are not
 /// request errors: they become per-item outcomes (see [`build_job`]).
-pub(super) fn parse_batch_request(p: &Value) -> Result<BatchRequest, Error> {
+pub(super) fn parse_batch_request(p: &Value) -> Result<BatchRequest<'_>, Error> {
     let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
     let concurrency = ordered::resolve_concurrency(parse_extraction_concurrency_param(
         &p["extraction_concurrency"],
     )?);
     let items = match &p["items"] {
-        Value::Array(a) if !a.is_empty() => a.clone(),
+        Value::Array(a) if !a.is_empty() => std::borrow::Cow::Borrowed(a.as_slice()),
         Value::Array(_) => return Err(Error::Ipc("items must not be empty".to_string())),
         _ => {
             return Err(Error::Ipc(
@@ -401,7 +413,7 @@ fn entry_json(
 /// outcome (an item can reach its outcome before an earlier one does: a later item that fails
 /// validation, or is blocked, never waits for a commit).
 pub(super) async fn run_batch(
-    req: &BatchRequest,
+    req: &BatchRequest<'_>,
     state: Arc<AppState>,
     parent: tokio_util::sync::CancellationToken,
     mut on_entry: impl FnMut(&Value),
@@ -482,7 +494,7 @@ pub(super) async fn handle_knowledge_process_batch(
         // `_progress_token` is ignored. Group policy and every validation above have already run
         // (`handle`, `parse_batch_request`), so no `job_id` exists for a refused request.
         let _ = progress_tx;
-        return start_detached(batch, state);
+        return start_detached(batch.into_owned(), state);
     }
     Ok(run_batch(&batch, state, cancel, |entry| {
         if let Some(tx) = &progress_tx {
@@ -506,7 +518,7 @@ pub(super) async fn handle_knowledge_process_batch(
 /// The job's token is a child of the service's shutdown token, never of the request's: a client
 /// disconnect (ADR-0861) cancels the request token and must not touch the job. The task writes
 /// each list-ordered entry into the registry and ends the job with the batch's own result body.
-fn start_detached(batch: BatchRequest, state: Arc<AppState>) -> Result<Value, Error> {
+fn start_detached(batch: BatchRequest<'static>, state: Arc<AppState>) -> Result<Value, Error> {
     let total = batch.total();
     let (job_id, token) =
         state

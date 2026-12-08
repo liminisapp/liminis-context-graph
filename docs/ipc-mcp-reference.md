@@ -1946,7 +1946,11 @@ Poll cheaply by passing the last `next_cursor`: only new entries come back.
 param `job_id`) cancels as a disconnect does for a connected batch: a commit in flight finishes,
 started but uncommitted items end as errors, unstarted items are `not_run`, nothing half-committed
 is left and committed items stay. It returns `{job_id, state, cancel_requested}` and is idempotent:
-on a finished job it returns the final `state` with `cancel_requested: false`.
+on a finished job it returns the final `state` with `cancel_requested: false`. Cancelling is not
+instant: the reply on a running job is `state: "running"`, `cancel_requested: true`, and the job
+keeps the one-job slot until a commit in flight has finished. A `detach: true` call sent in that
+window is refused with `ingest_job_running` naming the cancelled job, so poll `knowledge_job_status`
+until `state` is not `running` before resubmitting.
 
 **Errors.**
 
