@@ -602,12 +602,20 @@ pub(super) async fn handle_knowledge_job_status(
     }
     // The page is cut at an entry boundary when it would pass the reply-size ceiling (#1034).
     let overhead = crate::read_guard::serialized_len(&body, usize::MAX).unwrap_or(0) + 400;
-    // Bodies are copied here, after the registry lock was released.
-    let page: Vec<Value> = snap.entries.iter().map(|e| (**e).clone()).collect();
-    let fit = crate::read_guard::fit_prefix("knowledge_job_status", &page, overhead)?;
+    // The page is sized on the shared entries; only the ones that fit are copied, after the
+    // registry lock was released.
+    let fit = crate::read_guard::fit_prefix_iter(
+        "knowledge_job_status",
+        snap.entries.iter().map(|e| &**e),
+        overhead,
+    )?;
     let next = start + fit.count;
-    let mut entries = page;
-    entries.truncate(fit.count);
+    let entries: Vec<Value> = snap
+        .entries
+        .iter()
+        .take(fit.count)
+        .map(|e| (**e).clone())
+        .collect();
     body["items"] = Value::Array(entries);
     if next < snap.released || snap.state == crate::ingest_job::JobState::Running {
         body["next_cursor"] = json!(rp::encode_cursor(
