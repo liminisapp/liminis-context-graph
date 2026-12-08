@@ -332,6 +332,187 @@ pub struct EntityNeighborsResult {
     pub truncated: Option<bool>,
 }
 
+// ── knowledge_entity_context ─────────────────────────────────────────────────────────────────
+
+/// One excerpt of `knowledge_entity_context`: a live episode that mentions the entity.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextExcerpt {
+    /// The mentioning episode.
+    pub episode_uuid: String,
+    /// The episode's source file, or `null` for an episode with none recorded.
+    pub source_file: Nullable<String>,
+    /// The episode's `source_description`.
+    pub source_description: SourceDescription,
+    /// The episode's `created_at`.
+    pub created_at: ZonelessTimestamp,
+    /// The episode's `valid_at`.
+    pub valid_at: ZonelessTimestamp,
+    /// At most `excerpt_chars` characters: the passage around the entity's name (or an alias)
+    /// when `anchor` is `mention`, else the episode's leading text. The whole text when the
+    /// episode is no longer than `excerpt_chars`.
+    pub text: String,
+    /// `mention`: `text` is positioned on the first occurrence of the entity's name or an alias.
+    /// `start`: no occurrence was found, `text` is the leading text. Attribution never depends
+    /// on it: the stored mention decides which episodes are listed.
+    pub anchor: String,
+}
+
+/// One fact of `knowledge_entity_context`: an edge incident to the entity, with its own
+/// provenance and belief, `support` and `corroboration`, and no endpoint mentions.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextFact {
+    /// Edge UUID.
+    pub uuid: String,
+    /// The edge's stored name (`RelatesToNode_.name`).
+    pub name: String,
+    /// UUID of the source entity.
+    pub source_node_uuid: String,
+    /// UUID of the target entity.
+    pub target_node_uuid: String,
+    /// Group the edge belongs to.
+    pub group_id: String,
+    /// The fact text.
+    pub fact: String,
+    /// Database `TIMESTAMP` the edge was created at (caller-supplied event time).
+    pub created_at: ZonelessTimestamp,
+    /// Service-clock time the edge was first written (issue #673), zone-less like `created_at`;
+    /// the empty string for a row written before the column existed.
+    pub ingested_at: String,
+    /// When the fact became true in the world, or `null` when unknown.
+    pub valid_at: Nullable<ZonelessTimestamp>,
+    /// When the fact stopped being true, or `null` while it still holds.
+    pub invalid_at: Nullable<ZonelessTimestamp>,
+    /// JSON object serialized as a string.
+    pub attributes: String,
+    /// The canonical relation type, or `null` for an unclassified edge.
+    pub relation_type: Nullable<String>,
+    /// The producing episode(s): the fact's own provenance. Omitted when the edge has none.
+    /// Endpoint mentions (`episode_uuids`, `source_descriptions`) are never part of a fact here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episodes: Option<Vec<String>>,
+    /// `source_description` of each episode in `episodes`, index-aligned with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_source_descriptions: Option<Vec<String>>,
+    /// `assertion` or `cross_group` for a fact with no producing episode; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warrant: Option<String>,
+    /// `text` or `reference_time`; omitted when not applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_at_source: Option<String>,
+    /// Belief annotation; always present on this read.
+    pub belief: GraphBelief,
+    /// Distinct supporting documents per origin, as `knowledge_find_relationships` reports them.
+    pub support: super::find::Support,
+    /// Distinct corroborating documents (primary plus external).
+    pub corroboration: u64,
+}
+
+/// One neighbour of `knowledge_entity_context`: the entity at the other end of one or more of the
+/// returned facts, with capped mentions.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextNeighbor {
+    #[serde(flatten)]
+    pub entity: GraphEntity,
+    /// Every relation type that links it to the focus entity among the returned facts
+    /// (the fact's `relation_type`, else its `name`), sorted and de-duplicated.
+    pub relation_types: Vec<String>,
+}
+
+/// `{total, returned, truncated}` of one list.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextCount {
+    /// How many items exist. For `facts`, a lower bound when `facts_window_exceeded`.
+    pub total: u64,
+    /// How many the list holds.
+    pub returned: u64,
+    /// `true` when the list holds fewer items than exist (always `true` for `facts` when
+    /// `facts_window_exceeded`).
+    pub truncated: bool,
+}
+
+/// The per-list counts of `knowledge_entity_context`.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextCounts {
+    pub excerpts: ContextCount,
+    pub facts: ContextCount,
+    pub neighbors: ContextCount,
+}
+
+/// A continuation hint: the existing read to call, and its params.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextNextHint {
+    /// `knowledge_get_episodes` (excerpts), `knowledge_list_relationships` (facts) or
+    /// `knowledge_get_entity_neighbors` (neighbours).
+    pub method: String,
+    /// The params to call it with. The excerpts hint carries a `cursor` that continues after the
+    /// last returned excerpt; the others restart their own paged read (de-duplicate by `uuid`).
+    pub params: Value,
+}
+
+/// Hints for the lists that were cut; a key is present exactly when that list is `truncated`.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextNext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpts: Option<ContextNextHint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<ContextNextHint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neighbors: Option<ContextNextHint>,
+}
+
+/// The effective limits of the call, after clamping.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct ContextLimits {
+    pub max_excerpts: u64,
+    pub max_facts: u64,
+    pub max_neighbors: u64,
+    pub excerpt_chars: u64,
+    pub mentions_limit: u64,
+}
+
+/// Result of `knowledge_entity_context`. `found: false` (an unresolved name, an unknown uuid, an
+/// entity outside `group_ids`) carries `entity: null` and empty lists.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct EntityContextResult {
+    /// Whether the entity was found.
+    pub found: bool,
+    /// The focus entity with capped mentions (`mention_count` counts every mentioning episode,
+    /// superseded included, as on the other entity reads); `null` when not found.
+    pub entity: Nullable<GraphEntity>,
+    /// The newest live mentioning episodes, newest first.
+    pub excerpts: Vec<ContextExcerpt>,
+    /// The entity's top facts (either direction), ranked by belief, then `corroboration`
+    /// descending, then `created_at` descending, then `uuid` descending.
+    pub facts: Vec<ContextFact>,
+    /// The distinct entities at the other end of the returned facts.
+    pub neighbors: Vec<ContextNeighbor>,
+    /// Total, returned and cut flag of each list.
+    pub counts: ContextCounts,
+    /// `true` when any list was cut.
+    pub truncated: bool,
+    /// Continuation hints for the cut lists.
+    pub next: ContextNext,
+    /// The effective limits. Omitted only when the reply had to be squeezed to its minimum form
+    /// by the response-size ceiling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ContextLimits>,
+    /// The instant belief and liveness were evaluated at (`as_of`, default now).
+    pub as_of: OffsetTimestamp,
+    /// Present (`true`) only when the entity has more than 500 incident edges: facts were ranked
+    /// over the newest 500, and `counts.facts.total` is a lower bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts_window_exceeded: Option<bool>,
+}
+
 // ── knowledge_resolve_entity ─────────────────────────────────────────────────────────────────
 
 fn const_true(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -942,6 +1123,14 @@ pub(super) fn schemas() -> Vec<(&'static str, Value)> {
                 "knowledge_get_entity_neighbors",
                 "Result of knowledge_get_entity_neighbors: an entity's incident facts and its \
                  neighbouring entities.",
+            ),
+        ),
+        (
+            "knowledge_entity_context",
+            schema_of::<EntityContextResult>(
+                "knowledge_entity_context",
+                "Result of knowledge_entity_context: an entity, its newest live excerpts, top \
+                 facts and neighbours in one read, or `found: false`.",
             ),
         ),
         (

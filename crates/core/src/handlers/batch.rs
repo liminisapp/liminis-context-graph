@@ -60,7 +60,7 @@ impl OrderedJob for ChunkJob {
         Box::pin(async move {
             let _ = self.started.set(Instant::now());
             // Registered as in flight for its chunk like `knowledge_process_chunk` (ADR-0858).
-            // The batch does not take part in `chunk_join` (ADR-0914): its items are distinct
+            // The batch does not take part in `chunk_join_inflight` (ADR-0914): its items are distinct
             // requests and same-chunk ones are serialised by the engine.
             let (guard, alone) = self
                 .state

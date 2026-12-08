@@ -15,6 +15,7 @@ pub mod mock;
 pub mod plans;
 pub mod prompts;
 pub mod report;
+pub mod rescore;
 pub mod runner;
 pub mod scorer;
 
@@ -437,6 +438,25 @@ pub async fn run_cli(args: &[String]) -> i32 {
         Ok(Mode::Help) => {
             println!("{}", cli::usage());
             return 0;
+        }
+        Ok(Mode::Rescore(path)) => {
+            return match std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))
+                .and_then(|t| {
+                    serde_json::from_str::<Value>(&t)
+                        .map_err(|e| format!("{} is not JSON: {e}", path.display()))
+                })
+                .and_then(|v| rescore::rescore(&v))
+            {
+                Ok(md) => {
+                    println!("{md}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("lcg-eval graph-qa: {e}");
+                    EXIT_FAILED
+                }
+            };
         }
         Ok(Mode::Run(a)) => *a,
         Err(e) => {

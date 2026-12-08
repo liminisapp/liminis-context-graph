@@ -341,6 +341,7 @@ impl Report<'_> {
                 "provider": m.provider,
                 "planner_prompt_version": super::prompts::PLANNER_PROMPT_VERSION,
                 "reader_prompt_version": super::prompts::READER_PROMPT_VERSION,
+                "scorer_version": super::scorer::SCORER_VERSION,
                 "plans_file": m.plans_file, "plans_model": m.plans_model,
                 "plans_ontology": m.plans_ontology, "k": m.k,
                 "bootstrap": {"method": "paired percentile bootstrap over questions",
@@ -357,7 +358,7 @@ impl Report<'_> {
         let _ = writeln!(o, "# Graph question answering (graph-qa)\n");
         let _ = writeln!(
             o,
-            "Workspace `{}` ({}; ontology hash `{}`{}), {} questions from `{}`, k = {}.\n",
+            "Workspace `{}` ({}; ontology hash `{}`{}), {} questions from `{}`, k = {}. Scorer `{}`.\n",
             m.workspace,
             m.workspace_kind,
             m.ontology_hash,
@@ -367,11 +368,12 @@ impl Report<'_> {
                 .unwrap_or_default(),
             self.questions.len(),
             m.questions_file,
-            m.k
+            m.k,
+            super::scorer::SCORER_VERSION
         );
         let _ = writeln!(
             o,
-            "> One reader prompt for every runner. Scores: single answer = first answer matches; list and join = set F1; history = exact in-order match. **E13** is the 129-question E13 set; **all** adds the inverse family. `[lo, hi]` intervals are {:.0}% paired percentile bootstrap intervals over questions ({} resamples, base seed {}); an interval that includes zero is not distinguishable from noise.\n",
+            "> One reader prompt for every runner. Scores: single answer = first answer matches; list and join = set F1 over a one-to-one match of answers to gold (each answer credited to at most one gold answer, whole-token matching; scores are not comparable with reports from another scorer version); history = exact in-order match. **E13** is the 129-question E13 set; **all** adds the inverse family. `[lo, hi]` intervals are {:.0}% paired percentile bootstrap intervals over questions ({} resamples, base seed {}); an interval that includes zero is not distinguishable from noise.\n",
             LEVEL * 100.0,
             m.resamples,
             m.seed
@@ -610,7 +612,8 @@ impl Report<'_> {
         }
         let _ = writeln!(
             o,
-            "- Planner: {} (prompt {}); reader: {} (prompt {}); provider: {}",
+            "- Scorer: {}; planner: {} (prompt {}); reader: {} (prompt {}); provider: {}",
+            super::scorer::SCORER_VERSION,
             m.planner_model,
             super::prompts::PLANNER_PROMPT_VERSION,
             m.reader_model,

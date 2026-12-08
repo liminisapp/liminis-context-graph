@@ -381,10 +381,37 @@ mod tests {
         assert_eq!(plan.backends[0].coverage_shortfall, None);
     }
 
+    /// Two lines with key `a` and different responses: real corruption (#1010).
+    fn write_conflicting_dup_cassette(dir: &tempfile::TempDir) -> String {
+        let path = dir.path().join("dup.jsonl");
+        let line = |resp: &str| {
+            format!(
+                "{{\"key\": \"a\", \"call_type\": \"extract\", \"provider\": \"mock\", \
+                 \"model\": \"m\", \"timestamp\": \"2026-01-01T00:00:00Z\", \"request\": {{}}, \
+                 \"response\": {resp}}}\n"
+            )
+        };
+        std::fs::write(&path, format!("{}{}", line("{}"), line("{\"x\": 1}"))).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn exact_duplicate_cassette_is_not_a_guard_violation() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = write_cassette(&dir, "dup.jsonl", &["a", "a"]);
+        let plan = resolve_args(&["--backend", &format!("x=cassette:path={p}")], 1);
+        assert!(
+            plan.guard_violations.is_empty(),
+            "{:?}",
+            plan.guard_violations
+        );
+        assert_eq!(plan.backends[0].cassette_record_count, Some(1));
+    }
+
     #[test]
     fn duplicate_key_cassette_is_a_guard_violation_naming_duplication() {
         let dir = tempfile::TempDir::new().unwrap();
-        let p = write_cassette(&dir, "dup.jsonl", &["a", "a"]);
+        let p = write_conflicting_dup_cassette(&dir);
         let plan = resolve_args(&["--backend", &format!("x=cassette:path={p}")], 2);
         assert_eq!(plan.guard_violations.len(), 1);
         assert!(plan.guard_violations[0].contains("duplicate"));
@@ -417,7 +444,7 @@ mod tests {
     #[test]
     fn render_names_would_abort_guards() {
         let dir = tempfile::TempDir::new().unwrap();
-        let p = write_cassette(&dir, "dup.jsonl", &["a", "a"]);
+        let p = write_conflicting_dup_cassette(&dir);
         let plan = resolve_args(&["--backend", &format!("x=cassette:path={p}")], 2);
         let out = render(&plan);
         assert!(out.contains("WOULD ABORT"));

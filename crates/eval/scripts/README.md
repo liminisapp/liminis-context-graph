@@ -40,8 +40,8 @@ by accident.
 `DRY_RUN=1` no longer previews the conditions that would abort a real run (identical
 cassettes, a corrupt or duplicate-keyed cassette) — those guards now live in `lcg-eval`
 itself (#279), which enforces them identically on `--dry-run` and a real invocation, before
-any outbound call. Run `lcg-eval --dry-run --backend ...` directly (see the top-level
-README's "Extraction-quality eval harness" section) to preview them without spending
+any outbound call. Run `lcg-eval --dry-run --backend ...` directly (see
+`docs/testing-and-evaluation.md`'s "Extraction-quality eval harness" section) to preview them without spending
 anything; `06`'s own `DRY_RUN=1` is purely about the shell's own resume/mode-looping
 decisions now.
 
@@ -104,8 +104,9 @@ cassette. Use `mlx-community/Qwen3.6-27B-4bit`.
 
 **Cassettes append, they never truncate** (pinned by
 `writer_appends_without_truncating_across_multiple_opens`). Re-running without moving
-the old file silently produces duplicate entries. `03` and `04` move any existing
-cassette aside automatically.
+the old file silently produces duplicate entries. `03` moves any existing cassette aside
+automatically, and `04` does the same for the candidate cassette it records (its baseline
+and qwen cassettes are inputs and are never moved).
 
 **Judge scoring is key-gated, so capture and scoring are separable.** With
 `ANTHROPIC_API_KEY` unset, `lcg-eval` skips LLM-as-judge entirely
@@ -171,9 +172,10 @@ caught thinking mode before a 15-hour capture, and it **exits nonzero** if reaso
 tokens are present or the projected runtime exceeds `LCG_EVAL_MAX_CHUNK_S` (default 60s
 per chunk, against an April baseline of ~11s).
 
-**A reachable port is not a healthy server.** `03` and `04` re-verify the served model id
-and that thinking is off, rather than trusting that `01` was the thing that started what
-is listening. An operator pointing `03` at a server left over from a reboot or an earlier
+**A reachable port is not a healthy server.** `03` (and `06` when it plans a live qwen
+leg) re-verify the served model id and that thinking is off, rather than trusting that
+`01` was the thing that started what is listening. `04` does not: its qwen leg replays
+03's cassette and needs no server. An operator pointing `03` at a server left over from a reboot or an earlier
 session would otherwise repeat the 15-hour thinking-mode capture — the check has to live
 at the point of use, not only at the point of starting the server.
 

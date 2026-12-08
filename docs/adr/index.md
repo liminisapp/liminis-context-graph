@@ -201,6 +201,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0907](0907-graph-gold-skeleton-plus-prose-overlay.md) | Graph-Question Gold Is the Skeleton Plus a Prose Overlay; Optional Answers Are Score-Neutral | 2026-11-23 |
 | [0914](0914-process-deadline-and-inflight-join.md) | `process_chunk` / `process_document` Deadline (`deadline_ms`), and Joining a Duplicate In-flight Resubmit | 2026-11-25 |
 | [0914](0914-declined-pipelining-on-one-connection.md) | Pipelining Several Requests on One Connection — Declined | 2026-11-25 |
+| [0915](0915-graph-qa-one-to-one-answer-matching.md) | graph-qa Scores Match Answers to Gold One to One, on Whole Tokens (Scorer v2) | 2026-12-07 |
 | [0936](0936-classify-truncation-recovery.md) | Classification Truncation Recovery and Per-Batch Failure Isolation | 2026-11-29 |
 | [0937](0937-publish-params-and-result-schemas-for-every-method.md) | Params, Result and Progress-Frame Schemas for Every Method; Unknown-Param Reporting; Method-Not-Found Before the Degraded Guard | 2026-11-30 |
 | [0945](0945-consolidated-integration-test-binaries.md) | Consolidated Integration-Test Binaries (one `it` binary per crate) | 2026-11-30 |
@@ -220,6 +221,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [1021](1021-one-feature-set-for-release-and-test-builds.md) | One Feature Set for the Release and Test Builds, and Post-Test Checks in Parallel | 2026-12-07 |
 | [1033](1033-lean-edge-and-entity-reads.md) | Lean Edge and Entity Reads: Opt-In Endpoint Mentions, Capped Entity Mentions, `fields` | 2026-12-04 |
 | [1034](1034-read-paging-and-response-size-guard.md) | Read Paging and a Reply-Size Guard | 2026-12-05 |
+| [1041](1041-entity-context-read.md) | `knowledge_entity_context`: One LLM-Free Read of an Entity | 2026-12-07 |
 
 ## Historical numbering
 
