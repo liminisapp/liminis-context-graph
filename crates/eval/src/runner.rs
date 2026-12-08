@@ -233,10 +233,10 @@ impl TelemetrySink for CountingSink {
                     _ => {}
                 }
             }
-            TelemetryEvent::StructuredOutputRepair { repair, .. } => {
-                if repair == "decoded_string_array" {
-                    self.counts.lock().unwrap().decoded_string_array += 1;
-                }
+            TelemetryEvent::StructuredOutputRepair { repair, .. }
+                if repair == "decoded_string_array" =>
+            {
+                self.counts.lock().unwrap().decoded_string_array += 1;
             }
             TelemetryEvent::ExtractionTruncated {
                 retry_succeeded, ..
