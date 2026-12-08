@@ -1032,7 +1032,9 @@ regenerate and record the new hash together.
 **Scoring optional answers.** For `set` questions, a returned answer that equals an optional
 answer after normalising case, punctuation and spacing (and matches no gold answer) is dropped
 before precision, and recall is over `answers` alone. So an optional answer neither raises nor
-lowers the score, whether the run returns it, omits it or repeats it. Optional answers match by
+lowers the score, whether the run returns it, omits it or repeats it. (A returned answer that matches
+a gold value but loses the one-to-one assignment to another answer is a surplus duplicate and counts
+against precision, as gold takes precedence.) Optional answers match by
 equality, not containment: a fragment of one ("Routing") or a longer string containing it is a wrong
 answer and counts against precision. `single` and `ordered` scoring ignore `optional_answers`. The
 per-question graph-qa report rows carry `optional_answers` where there are some, so an extra answer
@@ -1114,14 +1116,28 @@ Every runner's context goes to one reader prompt, ported word for word from the 
 v5 (`e13-plan-v5`). Both versions are recorded in the report. Identical prompts are sent once, so
 the same context always gets the same answer.
 
-Scoring is the probe's `score()`. Answers are normalised first: lowercased, runs of characters
-other than letters, digits, `%`, `$` and `.` become a space, and spaces and dots are stripped from
-the ends. An answer matches a gold value when it contains it, or when the answer has 3 or more
-characters and the gold contains the answer.
+Scoring started as the probe's `score()` and has been **scorer v2** since #915 (ADR-0915); the report
+header and `meta.scorer_version` name it (`graph-qa-score-v2`). Reports without one are scorer v1,
+and scores from the two are not comparable. Answers are normalised first: lowercased, runs of
+characters other than letters, digits, `%`, `$` and `.` become a space, and spaces and dots are
+stripped from the ends. The result is split on spaces into tokens, and one leading article (a, an,
+the) is dropped. An answer matches a gold value when the two token sequences are equal or one is a
+contiguous run of whole tokens of the other. So case, punctuation, spacing, articles and a trailing
+descriptor ("Noor Okafor, VP of Engineering") are tolerated, while a mid-word fragment ("edar" for
+"Cedar Core"), `99.0` for `99.0%` and `99.9 %` for `99.9%` are not. An empty answer never matches.
+(Scorer v1 matched when the answer contained the gold, or the answer had 3 or more characters and
+the gold contained it.)
 
 - `single`: 1 when the first answer matches, else 0.
-- `set` (lists, joins, many-valued inverses): set F1.
+- `set` (lists, joins, many-valued inverses): set F1 over a **one-to-one** match: each answer is
+  credited against at most one gold value and each gold value at most once (a maximum bipartite
+  matching, so the score does not depend on order). A repeated answer can re-claim only a gold value
+  it equals outright. Precision is matched answers over returned answers, recall is matched gold
+  values over gold values. One generic answer ("Core") against five "X Core" values scores 1/3, not 1.
 - `ordered` (history): 1 only for the same number of values, each matching in order.
+
+`lcg-eval graph-qa --rescore <graph-qa.json>` re-scores a recorded report offline with the current
+scorer and prints old, new and delta per runner.
 
 ### Plans files and caching
 
