@@ -360,7 +360,8 @@ fn create_in_place(path: &Path, token: &str) -> std::io::Result<()> {
     written
 }
 
-/// Reads the token an attached MCP helper sends (FR-020). Checks the format only: the daemon owns
+/// Reads the token an attached MCP helper keys its handshake proofs with (FR-020); the token
+/// itself is never sent. Checks the format only: the daemon owns
 /// the mode and owner checks, and the file may live in a location (an App Group container) whose
 /// ownership the helper cannot judge. Errors name the path, never the contents.
 pub fn read_token_for_client(path: &Path) -> Result<String, String> {

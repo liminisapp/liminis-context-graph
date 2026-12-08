@@ -165,8 +165,10 @@ OPTIONS:
                                an already-running service instead of opening the database.
     --connect tcp://<IP>:<PORT>
                                (MCP only) Attached mode over the daemon's loopback TCP listener
-                               (--listen-tcp), authenticating with the token in --tcp-token-file
-                               (or LCG_TCP_TOKEN_FILE), which is required. Loopback IPs only.
+                               (--listen-tcp). It completes the challenge-response handshake with
+                               the token in --tcp-token-file (or LCG_TCP_TOKEN_FILE), which is
+                               required, and checks the daemon's proof before forwarding
+                               anything; the token is never sent. Loopback IPs only.
     --allow-remote-close       (MCP attached mode only) Allow knowledge_close to shut down the
                                remote service. No effect in standalone mode.
     --connect-eager            (MCP attached mode only) Dial --connect's socket at startup and
@@ -185,14 +187,18 @@ OPTIONS:
                                (127.0.0.0/8 or [::1]; port 0 picks a free one), for clients that
                                cannot open the Unix socket, such as sandboxed macOS apps. Also
                                settable via LCG_LISTEN_TCP; the flag wins. Off by default. Every
-                               TCP connection must first send an auth request carrying the token
-                               from the token file. Writes <socket>.tcp.json (address, port,
+                               TCP connection must first complete a challenge-response handshake:
+                               the server greets with auth_challenge (a server nonce), and the
+                               client replies with auth carrying a client nonce and an HMAC proof
+                               made with the token from the token file; the token itself is never
+                               sent. Writes <socket>.tcp.json (address, port,
                                token-file path; never the token). Not supported on Windows; not
                                valid with --mcp-stdio.
     --tcp-token-file <PATH>    Token file for --listen-tcp (default: beside the socket,
                                .lcg/service.token; also LCG_TCP_TOKEN_FILE). Created 0600 if
                                absent; a file readable by other users is refused. With
-                               --mcp-stdio --connect tcp://…, the token file the helper sends.
+                               --mcp-stdio --connect tcp://…, the token file the helper
+                               authenticates with (the token itself is never sent).
     --embedder test            TEST ONLY: use the built-in deterministic, offline embedder (a
                                hashed bag of words) — no sidecar, network or credentials.
                                Dimension: LCG_EMBEDDING_DIM, else 768. Never inferred from the
