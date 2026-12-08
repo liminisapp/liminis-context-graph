@@ -91,10 +91,12 @@ Why this handshake:
   is unambiguous.
 - **No replay.** The server greets every connection with a fresh nonce, so a proof captured from
   one connection is useless on the next.
-- **The squatter learns nothing.** It gets a client nonce and a proof bound to its own nonce,
-  and neither yields the token.
-- **The client authenticates the server.** A client that checks `server_proof` sends no request
-  to a peer that does not hold the token.
+- **The squatter learns nothing about the token.** It gets a client nonce and a proof bound to
+  its own nonce, and neither yields the token.
+- **The client authenticates the server, but not the endpoint.** A client that checks
+  `server_proof` sends no request to a peer that cannot get a proof from the token holder. The
+  proofs do not bind the address or port, though, so a peer that *relays* the handshake to the
+  real daemon passes the check (see "Port squatting" under the threat model).
 - **One protocol only.** The plain `{"token": …}` form is refused (`-32009`) rather than kept
   alongside: nothing used the listener yet, so there was nothing to stay compatible with.
 - **HMAC is hand-written on `sha2`.** It is the standard RFC 2104 construction, about 15 lines,
@@ -262,7 +264,7 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
 - **Browsers:** a page can send `POST / HTTP/1.1` to `127.0.0.1:<port>` (directly or by DNS
   rebinding) but cannot read the token file, and the first line must be a JSON `auth` request
   carrying it, so the request is refused before anything runs.
-- **Port squatting (closed by the handshake):** while the daemon is down, any local process can
+- **Port squatting (token exposure closed; relay open):** while the daemon is down, any local process can
   bind the same loopback port. With the mutual challenge-response (section 2), a client that
   connects to it sends neither the token nor any request. The client gets no valid
   `server_proof`, so it fails with "endpoint … is not the lcg service holding the token". The
@@ -274,9 +276,20 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
   "no request reaches a squatter" half; the token itself is safe either way. The first version
   of this PR sent the token in clear on the `auth` line and recorded this as an accepted limit
   (Pruefer [1]); the maintainer chose to fix it before merge.
+
+  **Relay (open, Pruefer review of PR #1049).** The proofs bind the token, the labels and both
+  nonces, not the endpoint. If the real daemon is listening on a different address or port from
+  the one the client dials, a squatter can relay the handshake to it. Both proofs then check out,
+  and the squatter can read, alter and inject requests on that session; the token is still never
+  exposed. The realistic trigger is a port-`0` daemon that crashed and restarted on a new port,
+  with a client still dialling the old port from a stale endpoint file. A fixed port prevents it,
+  because the restarted daemon cannot bind a squatted port and fails to start (FR-006). The fix,
+  binding the daemon's bound `address:port` into both HMAC inputs, changes the FR-011 formula
+  and is awaiting the maintainer's decision.
 - **Traffic after the handshake** is neither encrypted nor MAC'd. The handshake authenticates the
-  peer, not each message. Seeing or altering loopback traffic needs privileges that also read the
-  token file, so per-message protection would add no defence.
+  peer, not each message. Apart from the relay case above, seeing or altering loopback traffic
+  needs privileges that also read the token file, so per-message protection would add no
+  defence.
 - **Exhaustion:** unauthenticated connections are bounded in time, line size and number (above).
   The 64-slot cap is one pool, so any local process can hold every slot with idle connections and
   lock all other TCP clients out (`auth_backlog`) for as long as it keeps reopening them. This is

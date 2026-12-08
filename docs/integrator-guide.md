@@ -142,8 +142,11 @@ liminis-context-graph --listen-tcp 127.0.0.1:44100 \
   `.lcg/service.tcp.json` beside the socket, which a sandboxed app usually cannot read; that form
   suits non-sandboxed clients.) A known port is safe to squat on only in a limited way: the
   handshake below never sends the token, and the client checks the server's proof before sending
-  any request. So a process that binds the port while the daemon is down learns nothing, though
-  it can make connections fail until the daemon is back. Run the daemon under a supervisor that
+  any request. So a process that binds the port while the daemon is down learns nothing about
+  the token, though it can make connections fail until the daemon is back. A fixed port also
+  stops a squatter relaying your session to the real daemon, since a restarted daemon cannot bind
+  a squatted port; with port `0`, re-read the endpoint file before every dial (see the threat
+  model). Run the daemon under a supervisor that
   restarts it at once. See [the threat model](operations.md#loopback-tcp-listener-threat-model).
 - The **token file** must be somewhere the app may read. Two ways:
   - Put it inside a location the app already has access to, such as an **App Group container**

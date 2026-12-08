@@ -79,8 +79,10 @@ off nothing is bound and no file is created.
   `token_file` is absolute. The file is removed on a graceful shutdown (and kept if a newer
   instance has rewritten it); a crash can leave it stale, so treat it as a hint: a stale port gives
   connection-refused, or, if another process now owns it, a peer that cannot prove it holds the
-  token. That peer learns nothing from the handshake below, and a client that checks the server's
-  proof sends it no request (see
+  token. That peer learns nothing about the token from the handshake below. A client that checks
+  the server's proof sends it no request, unless it relays the handshake to the real service
+  listening elsewhere, which the proofs do not detect: re-read the endpoint file before every
+  dial rather than reusing an old port (see
   [the threat model](operations.md#loopback-tcp-listener-threat-model)). It is unrelated to
   Windows' `.lcg/service.endpoint`, which holds a pipe name. While one instance is live (its pid
   is running and its port answers), a second instance with the same socket path refuses to start,

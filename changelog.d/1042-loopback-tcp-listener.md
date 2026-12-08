@@ -48,8 +48,10 @@
   apply to TCP clients. There is no TLS (loopback only) and one token per service. A browser's
   request to the port (including through DNS rebinding) is refused before anything runs, because
   the first line must be a JSON `auth` request with a proof made from the token. The token never
-  crosses the connection: a process that binds the port while the service is down learns nothing,
-  and the attached helper sends it no request. Proofs are compared in constant time, and the token
+  crosses the connection: a process that binds the port while the service is down learns nothing
+  about the token. Known limit: the proofs do not bind the port, so such a process could relay a
+  client's session to the service restarted on another port (a port-`0` service after a crash);
+  use a fixed port, or re-read the endpoint file before every dial. Proofs are compared in constant time, and the token
   is never logged, returned or written to the endpoint file. To rotate it, stop the service, delete
   or replace the token file, and restart. Known limit: any local process can occupy the 64
   pre-authentication slots and lock TCP clients out (the socket is unaffected). Refusals are

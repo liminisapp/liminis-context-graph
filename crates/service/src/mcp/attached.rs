@@ -202,7 +202,9 @@ impl AttachedBackend {
         let mut conn: Conn = BufReader::new(Box::new(stream));
         // Mutual challenge-response (ADR-1042): the token never crosses the connection, and no
         // request is forwarded until the peer has proved it holds the token too. A process that
-        // squats the port while the daemon is down learns nothing and is told nothing.
+        // squats the port while the daemon is down learns nothing about the token. The proofs do
+        // not bind the endpoint, so a squatter relaying to the daemon on another port is not
+        // detected (ADR-1042, threat model).
         let not_lcg = |why: &str| {
             format!(
                 "endpoint tcp://{addr} is not the lcg service holding the token in {shown} \
