@@ -30,6 +30,6 @@
     resubmit the same batch (committed units are adopted, unchanged documents are no-ops).
   - Over `--connect` `detach` is forwarded to the daemon; a standalone `--mcp-stdio` process refuses
     it (`-32602`) because it exits with its client.
-  - New MCP tools `knowledge_job_status` and `knowledge_job_cancel` (63 in total); published params
+  - New MCP tools `knowledge_job_status` and `knowledge_job_cancel` (64 in total); published params
     and result schemas for both, and `knowledge_process_batch`'s result schema becomes a union with
     the `{job_id, total}` reply. See [ADR-1039](docs/adr/1039-detached-ingest-jobs.md).
