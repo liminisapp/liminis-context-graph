@@ -2807,7 +2807,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn registry_has_62_unique_tools() {
+    fn registry_has_unique_tools() {
         let r = registry();
         assert_eq!(r.len(), 64);
         let names: HashSet<&str> = r.iter().map(|t| t.name).collect();
