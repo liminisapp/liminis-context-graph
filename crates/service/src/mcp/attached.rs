@@ -222,7 +222,18 @@ impl AttachedBackend {
         let greeting = match Self::read_line_within(&mut conn, call_timeout).await {
             HandshakeLine::TimedOut => return Err(timed_out("greeting")),
             HandshakeLine::Json(v) => Some(v),
-            HandshakeLine::Closed | HandshakeLine::Invalid => None,
+            HandshakeLine::Invalid => None,
+            // The daemon drops a connection at accept when all pre-auth slots are taken
+            // (`auth_backlog`), and a restarting one may close before greeting. Neither means the
+            // peer is not lcg, so this is not reported as such.
+            HandshakeLine::Closed => {
+                return Err(format!(
+                    "attached service at 'tcp://{addr}' closed the connection before sending its \
+                     auth_challenge greeting (token file {shown}); the listener may be at its \
+                     pre-authentication limit (logged as auth_backlog) or restarting. Nothing was \
+                     sent to it; retry shortly"
+                ))
+            }
         };
         let server_nonce = greeting
             .as_ref()
@@ -692,6 +703,33 @@ mod tests {
         assert!(msg.contains(&format!("tcp://{addr}")), "{msg}");
         assert!(!msg.contains(wrong) && !msg.contains(TOKEN), "{msg}");
         assert!(started.elapsed() < Duration::from_secs(2), "must not hang");
+    }
+
+    /// A listener that accepts and closes at once, as the daemon does when its pre-auth slots are
+    /// full (`auth_backlog`), is reported as a closed connection worth retrying, not as "not the
+    /// lcg service".
+    #[tokio::test]
+    async fn tcp_close_before_the_greeting_is_not_reported_as_a_foreign_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            drop(s);
+        });
+        let token_file = token_file(dir.path(), TOKEN);
+        let backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+            addr,
+            token_file: token_file.clone(),
+        });
+        let resp = backend.call("knowledge_status", json!({}), None).await;
+        let v = serde_json::to_value(&resp).unwrap();
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("before sending its auth_challenge"), "{msg}");
+        assert!(msg.contains("auth_backlog"), "{msg}");
+        assert!(!msg.contains("is not the lcg service"), "{msg}");
+        assert!(msg.contains(&token_file.display().to_string()), "{msg}");
+        assert!(!msg.contains(TOKEN), "{msg}");
     }
 
     /// A squatter that streams bytes with no newline, after an optional valid greeting, and holds

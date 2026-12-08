@@ -176,8 +176,13 @@ The name and the `transport` field keep it distinct from Windows' `service.endpo
 name). Written atomically (temporary file + `rename`) after the bind. An RAII guard in the socket
 arm removes it on every graceful exit — SIGTERM/SIGINT, `knowledge_close`, a startup-signal exit, an
 error return — but only while it still records this process's `pid`, so a later instance's file is
-never deleted. A crash leaves it stale; clients treat it as a hint (a stale port yields
-connection-refused, or `auth_failed` from whatever owns the port now). **Not relocatable**: FR-017
+never deleted. A crash leaves it stale; clients treat it as a hint. A stale port yields
+connection-refused, or, if another process owns it now, a peer that cannot produce a valid
+`server_proof`, so a client that checks it closes without sending a request (the bundled helper
+reports "is not the lcg service holding the token"). `auth_failed` comes only from a real daemon
+rejecting a proof. The exception is a peer that relays the handshake to the real daemon listening
+elsewhere, which the proofs do not detect (see "Port squatting" under the threat model).
+**Not relocatable**: FR-017
 puts it beside the socket, and a sandboxed app is better served by a fixed port plus a token file
 it can read, which needs no endpoint file. A configurable endpoint path is deferred.
 
