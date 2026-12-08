@@ -315,7 +315,9 @@ impl IngestJobs {
     }
 
     /// Ends a job with the batch's final result body. `completed` unless cancellation was
-    /// requested (or shutdown fired) and the run did not finish every item.
+    /// requested (or shutdown fired) and at least one item was stopped (`not_run`, or interrupted by
+    /// the cancel): an item that errored or was blocked for its own reason still ran, so a cancel
+    /// that lands after the last item does not change the state from `completed`.
     pub fn finish(&self, job_id: &str, body: &Value) {
         let mut inner = self.lock();
         let Some(j) = inner.jobs.get_mut(job_id) else {
@@ -333,7 +335,17 @@ impl IngestJobs {
             fields["deadline_exceeded"] = json!(true);
         }
         j.final_fields = Some(fields);
-        j.state = if j.cancel.is_cancelled() && !success {
+        // Stopped means an item never started (`not_run`) or was interrupted mid-extraction
+        // (an `operation cancelled` error). An item that errored or was blocked for its own reason
+        // still ran, so it does not make a late cancel `cancelled`.
+        let cancelled_msg = Error::Cancelled.to_string();
+        let stopped = body["counts"]["not_run"].as_u64().unwrap_or(0) > 0
+            || j.items.iter().any(|e| {
+                e["status"] == "not_run"
+                    || (e["status"] == "error"
+                        && e["error"]["message"].as_str() == Some(cancelled_msg.as_str()))
+            });
+        j.state = if j.cancel.is_cancelled() && stopped {
             JobState::Cancelled
         } else {
             JobState::Completed
@@ -597,7 +609,7 @@ mod tests {
         assert_eq!(c.state, JobState::Running);
         assert!(token.is_cancelled());
         assert!(jobs.cancel(&id).unwrap().cancel_requested, "twice is fine");
-        jobs.finish(&id, &json!({"success": false, "duration_seconds": 0.1}));
+        jobs.finish(&id, &unfinished_body());
         let c = jobs.cancel(&id).unwrap();
         assert!(!c.cancel_requested);
         assert_eq!(c.state, JobState::Cancelled);
@@ -617,13 +629,63 @@ mod tests {
     }
 
     #[test]
+    fn cancel_after_the_last_item_with_an_earlier_failure_stays_completed() {
+        // Every item ran (one of them errored), so nothing is left to resubmit: not `cancelled`.
+        let jobs = IngestJobs::default();
+        let (id, _) = jobs.start(2, 1, &CancellationToken::new()).unwrap();
+        jobs.cancel(&id).unwrap();
+        jobs.finish(
+            &id,
+            &json!({
+                "success": false, "duration_seconds": 0.1,
+                "counts": {"total": 2, "ok": 1, "error": 1, "blocked": 0, "not_run": 0},
+            }),
+        );
+        assert_eq!(
+            jobs.snapshot(&id, 0, None).unwrap().state,
+            JobState::Completed
+        );
+    }
+
+    #[test]
+    fn cancel_that_interrupted_an_item_is_cancelled() {
+        let jobs = IngestJobs::default();
+        let (id, _) = jobs.start(1, 1, &CancellationToken::new()).unwrap();
+        jobs.push_entry(
+            &id,
+            &json!({"index": 0, "kind": "document", "status": "error",
+                    "error": {"code": -32000, "message": Error::Cancelled.to_string()}}),
+        );
+        jobs.cancel(&id).unwrap();
+        jobs.finish(
+            &id,
+            &json!({
+                "success": false, "duration_seconds": 0.1,
+                "counts": {"total": 1, "ok": 0, "error": 1, "blocked": 0, "not_run": 0},
+            }),
+        );
+        assert_eq!(
+            jobs.snapshot(&id, 0, None).unwrap().state,
+            JobState::Cancelled
+        );
+    }
+
+    /// A final body whose run was stopped before every item started.
+    fn unfinished_body() -> Value {
+        json!({
+            "success": false, "duration_seconds": 0.1,
+            "counts": {"total": 2, "ok": 1, "error": 0, "blocked": 0, "not_run": 1},
+        })
+    }
+
+    #[test]
     fn shutdown_token_cascades_to_the_job() {
         let jobs = IngestJobs::default();
         let root = CancellationToken::new();
         let (id, token) = jobs.start(2, 1, &root).unwrap();
         root.cancel();
         assert!(token.is_cancelled());
-        jobs.finish(&id, &json!({"success": false, "duration_seconds": 0.1}));
+        jobs.finish(&id, &unfinished_body());
         assert_eq!(
             jobs.snapshot(&id, 0, None).unwrap().state,
             JobState::Cancelled
