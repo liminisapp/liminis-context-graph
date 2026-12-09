@@ -182,6 +182,10 @@ jobs:
       - name: test-build-reuse guard self-test
         run: scripts/test-assert-test-build-reused.sh
 
+      # #1058: the guard that makes a skipped paused-time test fail the `paused-time` job.
+      - name: paused-time coverage guard self-test
+        run: scripts/test-assert-paused-time-coverage.sh
+
       # #1021 / ADR-1021: the shipped binary must never carry tokio's `test-util` (paused-time
       # clock control). `-e normal,build,features` leaves dev-dependency edges out of the tree,
       # so this is the release feature set, not the test one.
@@ -464,14 +468,16 @@ jobs:
       # step locate each target's compiled executable path (cargo hashes the filename,
       # e.g. `real_corpus_e2e-<hash>`, so the path isn't guessable ahead of time).
       #
-      # #1021: scripts/cargo-test-all.sh is the one definition of "the suite" (two cargo
-      # invocations; see ADR-1021), shared with the `test` job and the local pre-commit gate.
-      # Invocation 1 reuses everything `cargo build --release` built; invocation 2 compiles
-      # the paused-time tests (tokio `test-util`) in a deliberately bounded second pass.
+      # #1021: scripts/cargo-test-all.sh is the one definition of "the suite", shared with the
+      # `test` job, the `paused-time` job and the local pre-commit gate. `--only=suite` is the
+      # release-feature-set invocation, which reuses everything `cargo build --release` built.
+      # The paused-time tests (tokio `test-util`) are NOT compiled here (#1058): their
+      # recompile of tokio's closure and lcg-core's lib sat on the critical path, so they build
+      # and run in the parallel `paused-time` job instead, which needs nothing from this one.
       - name: cargo test --release --no-run (compile e2e + all other test binaries)
         env:
           CARGO_TEST_ALL_JSON_DIR: /tmp/cargo-test-json
-        run: scripts/cargo-test-all.sh --release --no-run --message-format=json
+        run: scripts/cargo-test-all.sh --only=suite --release --no-run --message-format=json
 
       # #1021 / FR-005, FR-006, FR-009: the test compile must build ONLY test targets. Any
       # dependency, workspace lib or bin that `cargo build --release` already built and that
@@ -483,19 +489,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo tree --workspace -e normal,build --prefix none --format '{p}' > /tmp/release-pkgs.txt
-          # Invocation 1 (everything, release features): strictly no recompilation of any
-          # release-set crate. Only test targets and dev-only crates (criterion, jsonschema,
-          # tempfile, ...) may compile.
+          # The only invocation here (everything, release features): strictly no recompilation
+          # of any release-set crate. Only test targets and dev-only crates (criterion,
+          # jsonschema, tempfile, ...) may compile. The paused-time invocations run in the
+          # `paused-time` job (#1058) and never touch this tree.
           scripts/assert-test-build-reused.sh /tmp/cargo-test-json/invocation-1.json /tmp/release-pkgs.txt
-          # Invocation 2 (paused-time tests, `-p lcg-core --features paused-time-tests`): it
-          # turns on tokio/test-util on purpose, and selecting only lcg-core also narrows cargo's
-          # feature resolution (syn/visit-mut, tokio/full, serde/rc come only from lcg-service and
-          # lcg-eval), so third-party crates and lcg-core's lib may compile again. What must not:
-          # lcg-service and lcg-eval, which this invocation does not select, so the shipped service
-          # binary stays untouched (the sha256 check below also covers it).
-          grep -vE '^(lcg-service|lcg-eval) ' /tmp/release-pkgs.txt > /tmp/inv2-allow.txt
-          scripts/assert-test-build-reused.sh /tmp/cargo-test-json/invocation-2.json /tmp/release-pkgs.txt \
-            --allow /tmp/inv2-allow.txt
 
       - name: Assert the shipped binary is byte-identical after the test compile (#1021)
         run: |
@@ -585,10 +583,103 @@ jobs:
           # `lbug-extension-bundle` above (ADR-0559).
           include-hidden-files: true
 
+  # #1058 / ADR-1021: the paused-time tests (25 `start_paused` lib unit tests + `extractor_retry`),
+  # which need tokio's `test-util`. They used to be compiled by `build-release` as a second cargo
+  # invocation; that recompiled tokio's closure and lcg-core's lib-test target with the feature
+  # on the critical path every downstream job waits on, and reran all ~1,4xx lib tests besides.
+  # Now they build and run HERE, in parallel with `build-release`:
+  #   - it needs only `changes` and `lint`, not the release artifact: a different feature set
+  #     reuses nothing from `target/release`, so a cold build loses nothing (and ADR-0341's "only
+  #     build-release builds" is deliberately relaxed for this one job, see that ADR);
+  #   - debug profile, as the local gate runs it: a cold release compile of the closure plus the
+  #     lbug glue would risk this job outlasting `build-release`. Paused clocks behave the same in
+  #     either profile;
+  #   - `scripts/cargo-test-all.sh --only=paused` runs ONLY the `::paused_time::` lib tests and
+  #     the `extractor_retry` target, and `scripts/assert-paused-time-coverage.sh` fails the job
+  #     if what ran differs from what the source declares, so a new paused test cannot be
+  #     silently skipped.
+  # `test (ubuntu-latest)` (the required check) `needs` this job, so a failure here deterministically
+  # blocks the PR without adding a required check name (FR-011). If this job finishes before
+  # `build-release`, as expected, `test` is not delayed at all.
+  paused-time:
+    name: paused-time tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    needs: [changes, lint]
+    # Same fail-safe as build-release: a failed classifier counts as "code changed", and the
+    # docs-only fast path (ADR-0322) skips this job along with the rest of the Rust suite. The
+    # e2e_only manual dispatch skips it, as it skips `test`.
+    if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.lint.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.e2e_only)"
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # A cold, throwaway debug build: skip incremental state and debuginfo to keep it short.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # .cargo/config.toml forces PKG_CONFIG_PATH at `.openssl-rpath/lib/pkgconfig`, which this
+      # script creates; lcg-core links lbug and therefore OpenSSL, so the test binaries need it.
+      - name: Stage @rpath OpenSSL (lbug links OpenSSL externally; see ADR-0550)
+        run: bash scripts/stage-openssl-rpath.sh
+
+      # Prefetch the pinned prebuilt liblbug with retries instead of letting lbug's build.rs make
+      # its single no-retry attempt (ADR-0690), so a second job fetching it adds no flake surface.
+      # The cache is this job's own, keyed like release.yml's. The script exports
+      # LBUG_PREBUILT_CACHE_DIR via $GITHUB_ENV, which build.rs honours.
+      - name: Read LBUG_VERSION for the prebuilt cache key
+        id: lbug-ver
+        run: |
+          v="$(sed -n 's/^LBUG_VERSION[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' .cargo/config.toml | head -n1)"
+          [ -n "$v" ] || { echo "could not parse LBUG_VERSION from .cargo/config.toml" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prebuilt liblbug from cache
+        uses: actions/cache@v6
+        with:
+          key: lbug-prebuilt-${{ runner.os }}-x86_64-unknown-linux-gnu-${{ steps.lbug-ver.outputs.version }}
+          path: ${{ runner.temp }}/lbug-prebuilt
+
+      - name: Fetch pinned prebuilt liblbug (with retries)
+        run: bash scripts/fetch-lbug-prebuilt.sh x86_64-unknown-linux-gnu "${{ runner.temp }}/lbug-prebuilt"
+
+      # Compile alone, so the table in ADR-1021 can report build and run time separately.
+      # `--only=paused` builds exactly what it will run: the lcg-core lib tests and extractor_retry
+      # with `paused-time-tests`. It selects neither lcg-service nor lcg-eval.
+      - name: cargo test --no-run, paused-time feature set
+        run: scripts/cargo-test-all.sh --only=paused --no-run
+
+      - name: cargo test, paused-time tests only
+        run: scripts/cargo-test-all.sh --only=paused 2>&1 | tee /tmp/paused.log
+
+      # Prints the ran/declared counts (FR-004) and fails if a paused-time test exists that the
+      # `::paused_time::` filter or the extractor_retry target did not run. Self-tested in `lint`.
+      - name: Assert every paused-time test ran
+        run: scripts/assert-paused-time-coverage.sh /tmp/paused.log
+
+      # #640 fail-fast, as in `test`: see that job's step for the semantics.
+      - name: Fail fast - cancel the run
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "::error::fail-fast: job '${{ github.job }}' failed, cancelling the run"
+          gh run cancel "$GITHUB_RUN_ID" || echo "::warning::fail-fast: could not cancel the run (read-only token or already cancelling)"
+
   test:
     name: test (ubuntu-latest)
     runs-on: ubuntu-latest
-    needs: [changes, build-release]
+    needs: [changes, build-release, paused-time]
+    # #1058: `paused-time` is a dependency so a failure there blocks this required check
+    # deterministically, whichever job finishes first; it normally finishes before build-release.
     # The `needs.build-release.result == 'success'` clause restates the implicit default
     # ("only run if build-release succeeded") that a custom `if:` would otherwise drop —
     # without it, `test` could attempt to run after a real `build-release` failure.
@@ -597,7 +688,7 @@ jobs:
     # skip `test`. The final clause implements the `e2e_only` workflow_dispatch input
     # (#341): a manual "e2e only" run still needs `build-release` (the e2e jobs depend
     # on it) but skips this job's own release-verification/clippy/bench tail.
-    if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.build-release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.e2e_only)"
+    if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') && needs.build-release.result == 'success' && needs.paused-time.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.e2e_only)"
     permissions:
       contents: read
       actions: write
@@ -690,7 +781,7 @@ jobs:
         # (changed file with both mtimes, changed env var, ...). assert-no-compiling.sh prints
         # those if the guard trips, so an intermittent recompile explains itself on the run where
         # it happens. (#764 tried CARGO_LOG=...fingerprint=info; cargo 1.100 logged nothing.)
-        run: scripts/cargo-test-all.sh --release -v 2>&1 | tee /tmp/build.log
+        run: scripts/cargo-test-all.sh --only=suite --release -v 2>&1 | tee /tmp/build.log
 
       # Issue #500 FR-006/SC-004: regression guard for leaked, orphaned liminis-context-graph
       # processes. crates/service/tests/ spawns the built binary as a subprocess in many
@@ -722,12 +813,10 @@ jobs:
       # and the space — so it never matched, and it reported "full cache hit" on a run that
       # rebuilt all ~233 crates. The script strips ANSI and anchors on the line start.
       #
-      # #1021: this still covers BOTH cargo-test-all.sh invocations, with no allow-list. The
-      # paused-time pass (invocation 2) does recompile tokio's closure and lcg-core's lib, but
-      # build-release already ran it (`scripts/cargo-test-all.sh --release --no-run`) and its
-      # outputs sit in the restored artifact under their own metadata hashes, next to
-      # invocation 1's. Here it is fresh like everything else; a `Compiling` line from either
-      # pass means the restore failed.
+      # #1021 / #1058: this covers the suite pass (`--only=suite`) with no allow-list. The
+      # paused-time pass is not part of it: it needs a different feature set (tokio `test-util`)
+      # and runs in the parallel `paused-time` job, so nothing for it sits in the restored
+      # artifact and nothing for it is expected here. A `Compiling` line means the restore failed.
       - name: Assert no workspace code recompiled after restoring build-release's output (FR-006)
         run: scripts/assert-no-compiling.sh /tmp/build.log
 

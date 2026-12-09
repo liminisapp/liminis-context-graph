@@ -2,7 +2,7 @@
 
 **Status**: Accepted
 **Date**: 2026-12-07
-**Issue**: #1021 (amends [ADR-0341](0341-build-release-artifacts-once.md) and
+**Issue**: #1021, amended by #1058 (amends [ADR-0341](0341-build-release-artifacts-once.md) and
 [ADR-0945](0945-consolidated-integration-test-binaries.md); keeps
 [ADR-0640](0640-ci-cheap-checks-first-and-fail-fast.md)'s fail-fast and
 [ADR-0322](0322-ci-docs-only-fast-path.md)'s docs-only fast path)
@@ -46,13 +46,13 @@ The critical path of a CI run on `main` was ~25 minutes (run 47268926737): `buil
      which moved out of `it` into a standalone binary with `required-features`. `extractor_retry`'s
      stub server helpers moved to `tests/it/extractor_stub.rs`, shared with `extractor_retry_graph`.
    - `scripts/cargo-test-all.sh` is the one definition of the suite: invocation 1
-     `cargo test --workspace` (release features, reuses `cargo build --release`) and invocation 2
-     `cargo test -p lcg-core --features paused-time-tests --lib --test extractor_retry`, a bounded second
-     pass that recompiles lcg-core's lib and the crates whose features differ under that narrower package
+     `cargo test --workspace` (release features, reuses `cargo build --release`) and a second,
+     paused-time pass (invocations 2 and 3 since #1058, see "Amendment" below) that recompiles lcg-core's lib and the crates whose features differ under that narrower package
      selection (tokio's reverse-dependency closure, plus `syn`, `serde` and friends, because
      lcg-service/lcg-eval enable features such as `syn/visit-mut` and `serde/rc` that `-p lcg-core`
      does not), and selects neither lcg-service nor lcg-eval. The `--timings` report decides whether to
-     resolve it as `--workspace` instead. `build-release`, `test` and the local pre-commit gate all call it.
+     resolve it as `--workspace` instead. `build-release`, `test`, the `paused-time` job and the local
+     pre-commit gate all call it.
    - `build-release` normalises `target/release` mtimes between `cargo build --release` and the test
      compile (the same stamp `test` and the e2e jobs apply after restoring the artifact). Found on the
      first CI run: lbug's build script declares `rerun-if-changed` on the prebuilt-bundle directory it
@@ -65,8 +65,9 @@ The critical path of a CI run on `main` was ~25 minutes (run 47268926737): `buil
      compile and fails, naming the packages, on any non-fresh `compiler-artifact` that is not a test,
      bench or example target and whose package is in the release set
      (`cargo tree -e normal,build`). A log grep for `Compiling` cannot do this: cargo prints
-     `Compiling lcg-core` for legitimate test units. Invocation 2 allows every release-set crate except
-     lcg-service and lcg-eval, which it does not select. The R-003 bench compile in `post-test-checks` runs the same guard. Self-tested in `lint`.
+     `Compiling lcg-core` for legitimate test units. (As first shipped, invocation 2 was checked too, with
+     every release-set crate allowed except lcg-service and lcg-eval; since #1058 it does not run in
+     `build-release`, so only invocation 1 is.) The R-003 bench compile in `post-test-checks` runs the same guard. Self-tested in `lint`.
    - `lint` asserts that `cargo tree -e normal,build,features` contains no `test-util`.
    - `build-release` logs `sha256sum target/release/liminis-context-graph` after `cargo build
      --release` and after the test compile and fails if they differ; the value is a job output and each
@@ -96,10 +97,80 @@ The critical path of a CI run on `main` was ~25 minutes (run 47268926737): `buil
 - Adding a dev-dependency that changes a shared dependency's features fails `build-release`'s guard,
   naming the crate; the fix is to pin the same features in a normal dependency or isolate the
   dev-dependency.
-- The second invocation is not free: the saving is smaller than "no double compile at all".
+- The second pass is not free: the saving is smaller than "no double compile at all". As first shipped
+  it sat in `build-release` and made the critical path longer, not shorter; see the amendment.
 
 ## Not done
 
 - No `Swatinem/rust-cache` or sccache (ADR-0341 holds: `build-release` is the only builder).
 - Folding the remaining standalone lcg-core binaries into `it` is deferred; the `--timings` numbers
   are in the PR.
+
+## Amendment (#1058): the paused-time pass moves off the critical path
+
+PR #1048 delivered the safety half of this ADR (the shipped binary is the tested binary, no `test-util`
+in the release tree) but not the speed half. Its second invocation recompiled tokio's closure and
+lcg-core's lib-test target with `paused-time-tests` **inside `build-release`**, the job every
+downstream job waits on, and then reran all ~1,4xx lib tests although only 25 plus `extractor_retry`
+need the feature.
+
+1. **`build-release` compiles only the release feature set.** It runs `scripts/cargo-test-all.sh
+   --only=suite --release --no-run`; the recompile guard (invocation 1 only), the sha256 check and the
+   `lint` `test-util` guard are unchanged. `test` runs `--only=suite` too, so its `assert-no-compiling`
+   check no longer has a second pass whose outputs would have to ride in the artifact.
+2. **A parallel `paused-time tests (ubuntu-latest)` job** `needs: [changes, lint]`, takes nothing from
+   `build-release`, and runs `--only=paused`: a cold debug build of the paused feature set, then the
+   tests. A different feature set reuses nothing from `target/release`, so a fresh job loses nothing
+   by not restoring it (this is the one deliberate exception to ADR-0341's "only `build-release`
+   builds"). It stages OpenSSL (ADR-0550) and prefetches the lbug prebuilt with retries (ADR-0690),
+   so a second job downloading it adds no flake surface.
+3. **Only the paused tests run.** `--only=paused` is two invocations, because cargo forwards a test
+   filter to every selected binary and would filter `extractor_retry` out: the lib with the filter
+   `::paused_time::`, then `--test extractor_retry`. The 25 unit tests moved into a
+   `#[cfg(feature = "paused-time-tests")] mod paused_time` inside each of the four `mod tests`
+   (`consolidation`, `deadline`, `llm_retry`, `ordered`); the per-test `cfg` lines went. A name prefix
+   was rejected because it renames 25 tests without making the grouping structural; an integration-test
+   target is impossible because the tests use private items through `super::*`.
+4. **A paused test cannot be silently skipped.** `scripts/assert-paused-time-coverage.sh` (self-tested in
+   `lint`) compares the job's log with the source: the lib's `running N tests` must equal the number of
+   `#[tokio::test(... start_paused ...)]` attributes in `crates/core/src`, `extractor_retry`'s must equal
+   its test attributes, every `#[cfg(feature = "paused-time-tests")]` attribute must guard
+   `mod paused_time`, and zero-test or missing binaries fail. It prints both numbers, so the counts are
+   in the job log. A `start_paused` test in an always-compiled target (`tests/it/`) already fails to
+   compile without `test-util`.
+5. **`test (ubuntu-latest)` `needs` the new job** and requires its success in its `if:`. The required
+   check keeps its name, a failure in the paused job deterministically stops it from passing whichever
+   job finishes first, and the paused job's fail-fast step (ADR-0640) cancels the run. No new required
+   check and no branch-protection change. The job only has to finish before `build-release` (~11-13
+   min), not before `test`, to add nothing to the critical path.
+6. **The local gate is unchanged in scope and shorter.** No `--only` runs everything, and the paused
+   lib pass no longer reruns the other lib tests.
+
+### Measurements
+
+Baselines are the three `main` runs before #1048 (47752717140, 47472967154, 47447700995). Step times
+for the baselines are from the issue; job times are from `gh run view`. "Critical path" is the sum of
+the dependent jobs' own durations (`lint` + `build-release` + `test`), so runner-queue gaps between
+jobs (6m51 between `build-release` and `test` in run 47771695613) are reported separately and do not
+count. "Build + test compile" is the steps-only figure the issue's "about 11 minutes" refers to;
+`build-release` job wall time also includes caches, staging, the extension bundle and uploads.
+
+| | `main`, pre-#1048 (3 runs) | PR #1048 (47771695613) | this change |
+|---|---|---|---|
+| `cargo build --release` | 2m38 to 2m54 | 3m17 | 2m42 |
+| test compile (`--no-run`, in `build-release`) | 7m35 to 8m08 | 10m35 | 5m57 |
+| build + test compile | about 10m13 to 11m02 | 13m52 | 8m39 |
+| `build-release` job wall time | 12m36, 12m49, 13m05 | 16m29 | 10m44 |
+| `test` job | 9m53 to 12m58 (`cargo test` step 4m50 to 6m43) | 9m07 (`cargo test` step 8m15) | 7m33 (`cargo test` step 6m13) |
+| `paused-time` job (compile / run) | n/a | n/a | 1m03 / 3s (job 1m26) |
+| `release-build` artifact size | expired | expired | 1.15 GiB (1,236,685,600 bytes) |
+| critical path (`lint` + `build-release` + `test`) | 25m56 (47752717140), 24m57 (47472967154), 23m23 (47447700995) | 25m59 | 18m43 |
+| push to last required job (queue gaps included) | 23m51, 25m21, 26m26 | 33m17 | 19m29 |
+
+The "this change" column is from this PR's CI run 48169146810 (head `82cb9d6`). Step times are from the
+job logs' step start and end timestamps, and job times from `gh run view`. `lint` took 26s in that run
+(22s, 17s, 25s on the three baselines and 23s on 47771695613), which is included in the critical-path
+row. "Push to last required job" is the run's creation to the end of its last job, `test`. The
+`paused-time` job finished 9m18 before `build-release` did, so `test`'s `needs` edge on it added no wait.
+The `release-build` artifact sizes for the four earlier runs are "expired": the artifact listing
+(`gh api repos/<owner>/<repo>/actions/runs/<id>/artifacts`) is empty for each of them.
