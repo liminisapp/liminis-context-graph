@@ -2616,41 +2616,84 @@ impl<'db> Conn<'db> {
     }
 
     /// Every live (not superseded) episode of `(group_id, doc_id)` with the columns the
-    /// document-mode baseline needs (issue #785).
+    /// document-mode baseline needs (issue #785), plus the doc-less chunk-mode episodes that
+    /// belong to the document by exact source identity (issue #1055, ADR-1055).
+    ///
+    /// The second set is the mode-transition fallback: live, chunk-eligible episodes of the same
+    /// group with no `doc_id` whose stored `source_file` is byte-equal to `doc_id`, or — for
+    /// legacy rows with no stored `source_file` — that the #853 legacy rule attributes to it
+    /// ([`crate::source_identity::episode_matches_source`], the rule `knowledge_delete_by_source`
+    /// uses). Never a prefix or substring match; rows with any `doc_id` and document-mode rows
+    /// are never taken. Each uuid appears once.
     pub fn document_baseline_episodes(
         &self,
         group_id: &str,
         doc_id: &str,
     ) -> Result<Vec<crate::document::diff::BaselineEpisode>, Error> {
+        const COLUMNS: &str = "ep.uuid, ep.name, ep.write_path, ep.revision_id, \
+             ep.revision_committed_at, ep.heading_path, ep.chunk_hash, ep.byte_start, ep.content";
+        let live_at = ingested_at_or_now("");
         let rows = self.query_params(
-            "MATCH (ep:Episodic) WHERE ep.group_id = $gid AND ep.doc_id = $doc_id \
-             AND (ep.superseded_at IS NULL \
-                  OR (ep.supersession_reason = 'document_removed' AND ep.superseded_at > $live_at)) \
-             RETURN ep.uuid, ep.name, ep.write_path, ep.revision_id, ep.revision_committed_at, \
-             ep.heading_path, ep.chunk_hash, ep.byte_start, ep.content",
+            &format!(
+                "MATCH (ep:Episodic) WHERE ep.group_id = $gid AND ep.doc_id = $doc_id \
+                 AND (ep.superseded_at IS NULL \
+                      OR (ep.supersession_reason = 'document_removed' \
+                          AND ep.superseded_at > $live_at)) \
+                 RETURN {COLUMNS}"
+            ),
             serde_json::json!({
                 "gid": group_id,
                 "doc_id": doc_id,
-                "live_at": ingested_at_or_now(""),
+                "live_at": live_at,
             }),
         )?;
-        Ok(rows
-            .into_iter()
-            .map(|r| crate::document::diff::BaselineEpisode {
-                uuid: value_as_string(&r[0]),
-                name: value_as_string(&r[1]),
-                write_path: value_as_optional_string(&r[2]),
-                revision_id: value_as_optional_string(&r[3]),
-                revision_committed_at_us: match &r[4] {
-                    lbug::Value::Null(_) => None,
-                    other => Some(value_as_timestamp_micros(other)),
-                },
-                heading_path: value_as_str_list(&r[5]),
-                chunk_hash: value_as_optional_string(&r[6]),
-                byte_start: value_as_optional_i64(&r[7]),
-                content: value_as_string(&r[8]),
-            })
-            .collect())
+        let mut episodes: Vec<crate::document::diff::BaselineEpisode> =
+            rows.iter().map(|r| baseline_episode_from_row(r)).collect();
+
+        // Mode-transition fallback. An empty `doc_id` never matches anything.
+        if !doc_id.is_empty() {
+            let rows = self.query_params(
+                &format!(
+                    "MATCH (ep:Episodic) WHERE ep.group_id = $gid \
+                     AND (ep.doc_id IS NULL OR ep.doc_id = '') \
+                     AND (ep.write_path IS NULL OR ep.write_path = '' OR ep.write_path = 'chunk') \
+                     AND (ep.superseded_at IS NULL \
+                          OR (ep.supersession_reason = 'document_removed' \
+                              AND ep.superseded_at > $live_at)) \
+                     AND (ep.source_file = $src \
+                          OR ((ep.source_file IS NULL OR ep.source_file = '') \
+                              AND (ep.source_description = $src \
+                                   OR ep.source_description STARTS WITH $prefix))) \
+                     RETURN {COLUMNS}, ep.source_file, ep.source_description"
+                ),
+                serde_json::json!({
+                    "gid": group_id,
+                    "src": doc_id,
+                    "prefix": format!("{doc_id}:"),
+                    "live_at": live_at,
+                }),
+            )?;
+            let mut seen: std::collections::HashSet<String> =
+                episodes.iter().map(|e| e.uuid.clone()).collect();
+            for row in &rows {
+                let source_file = value_as_optional_string(&row[9]);
+                let write_path = value_as_optional_string(&row[2]);
+                if !crate::source_identity::episode_matches_source(
+                    source_file.as_deref(),
+                    &value_as_string(&row[10]),
+                    &value_as_string(&row[1]),
+                    write_path.as_deref(),
+                    doc_id,
+                ) {
+                    continue;
+                }
+                let ep = baseline_episode_from_row(row);
+                if seen.insert(ep.uuid.clone()) {
+                    episodes.push(ep);
+                }
+            }
+        }
+        Ok(episodes)
     }
 
     /// The pending (uncommitted) document unit episodes of `(group_id, doc_id)` left by earlier
@@ -7472,6 +7515,25 @@ fn json_params_to_values(params: &serde_json::Value) -> Vec<(String, Value)> {
     map.iter()
         .map(|(k, v)| (k.clone(), json_value_for_param(k, v)))
         .collect()
+}
+
+/// Maps a `document_baseline_episodes` result row (the nine baseline columns) to a
+/// [`crate::document::diff::BaselineEpisode`].
+fn baseline_episode_from_row(r: &[lbug::Value]) -> crate::document::diff::BaselineEpisode {
+    crate::document::diff::BaselineEpisode {
+        uuid: value_as_string(&r[0]),
+        name: value_as_string(&r[1]),
+        write_path: value_as_optional_string(&r[2]),
+        revision_id: value_as_optional_string(&r[3]),
+        revision_committed_at_us: match &r[4] {
+            lbug::Value::Null(_) => None,
+            other => Some(value_as_timestamp_micros(other)),
+        },
+        heading_path: value_as_str_list(&r[5]),
+        chunk_hash: value_as_optional_string(&r[6]),
+        byte_start: value_as_optional_i64(&r[7]),
+        content: value_as_string(&r[8]),
+    }
 }
 
 /// Maps a `DocRevision` row (columns: uuid, group_id, doc_id, title, source_path, origin,

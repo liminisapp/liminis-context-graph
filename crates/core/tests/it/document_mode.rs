@@ -1264,6 +1264,371 @@ async fn first_document_ingest_supersedes_chunk_mode_episodes_of_the_doc() {
     assert!(!believed(&f.state).await.contains("Legacy paragraph."));
 }
 
+// ── #1055: mode-transition fallback for doc-less chunk-mode rows ────────────
+
+/// A chunk-mode row seeded straight into the database, for shapes the chunk handler cannot
+/// produce (legacy rows with no `source_file`, other groups, a stray `doc_id`).
+#[allow(clippy::too_many_arguments)]
+fn seed_row(
+    db: &Db,
+    uuid: &str,
+    group: &str,
+    name: &str,
+    source_description: &str,
+    source_file: Option<&str>,
+    doc_id: Option<&str>,
+    write_path: Option<&str>,
+) {
+    db.connect()
+        .unwrap()
+        .insert_episodic(&lcg_core::EpisodicRow {
+            uuid: uuid.into(),
+            name: name.into(),
+            group_id: group.into(),
+            created_at: "2026-01-01 00:00:00".into(),
+            source: "text".into(),
+            source_description: source_description.into(),
+            content: format!("seeded {uuid}"),
+            content_embedding: vec![0.0; DIM],
+            valid_at: "2026-01-01 00:00:00".into(),
+            attributes: "{}".into(),
+            source_file: source_file.map(str::to_string),
+            doc_id: doc_id.map(str::to_string),
+            write_path: write_path.map(str::to_string),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+async fn chunk_no_doc_id(
+    state: &Arc<AppState>,
+    text: &str,
+    chunk_id: &str,
+    source: &str,
+) -> String {
+    let c = call(
+        "knowledge_process_chunk",
+        json!({ "chunk_text": text, "chunk_id": chunk_id, "source_file": source, "group_id": G }),
+        state,
+    )
+    .await;
+    c["episode_uuid"].as_str().unwrap().to_string()
+}
+
+/// #1053 repro: chunk mode with a `source_file` and no `doc_id`, then a document whose `doc_id`
+/// equals that `source_file`. The chunk episode is superseded and reported, every revision.
+#[tokio::test]
+async fn first_document_ingest_adopts_docless_chunk_episodes_by_source_file() {
+    let f = fx();
+    let a = chunk_no_doc_id(
+        &f.state,
+        "Legacy paragraph one.",
+        "legacy::A::0",
+        "notes/legacy.md",
+    )
+    .await;
+    let b = chunk_no_doc_id(
+        &f.state,
+        "Legacy paragraph two.",
+        "legacy::A::1",
+        "notes/legacy.md",
+    )
+    .await;
+    let r = ingest(&f.state, "notes/legacy.md", NOTE).await;
+    let mut expect = vec![a.clone(), b.clone()];
+    expect.sort();
+    assert_eq!(
+        uuids(&r["mode_transition_superseded_episode_uuids"]),
+        expect
+    );
+    let eps = episodes(&f.state).await;
+    for u in [&a, &b] {
+        assert_eq!(eps[u]["supersession_reason"], "revision");
+    }
+    let facts = believed(&f.state).await;
+    assert!(!facts.contains("Legacy paragraph one."));
+
+    // A straggler written later in chunk mode, still without a doc_id, is adopted by the next
+    // revision (every revision, not only the first). An already-superseded row is not re-listed.
+    let c = chunk_no_doc_id(
+        &f.state,
+        "Late straggler.",
+        "legacy::A::2",
+        "notes/legacy.md",
+    )
+    .await;
+    let r2 = ingest(&f.state, "notes/legacy.md", NOTE).await;
+    assert_eq!(
+        uuids(&r2["mode_transition_superseded_episode_uuids"]),
+        vec![c.clone()]
+    );
+    let r3 = ingest(&f.state, "notes/legacy.md", NOTE).await;
+    assert!(uuids(&r3["mode_transition_superseded_episode_uuids"]).is_empty());
+}
+
+/// A row matching by both `doc_id` and `source_file` is reported once.
+#[tokio::test]
+async fn adoption_by_doc_id_and_source_file_lists_a_row_once() {
+    let f = fx();
+    let c = call(
+        "knowledge_process_chunk",
+        json!({
+            "chunk_text": "Both ways.", "chunk_id": "n::A::0",
+            "source_file": "note-1", "group_id": G, "doc_id": "note-1",
+        }),
+        &f.state,
+    )
+    .await;
+    let u = c["episode_uuid"].as_str().unwrap().to_string();
+    let r = ingest(&f.state, "note-1", NOTE).await;
+    assert_eq!(
+        uuids(&r["mode_transition_superseded_episode_uuids"]),
+        vec![u]
+    );
+}
+
+/// Legacy rows (no stored `source_file`) are adopted only where the #853 legacy rule attributes
+/// them to the document.
+#[tokio::test]
+async fn first_document_ingest_adopts_legacy_rows_by_the_legacy_rule() {
+    let f = fx();
+    let d = "notes/legacy.md";
+    // Attributed by the rule: composed `{source}:{name}` description on a chunk row.
+    seed_row(
+        &f.db,
+        "l-chunk",
+        G,
+        "c1",
+        "notes/legacy.md:c1",
+        None,
+        None,
+        Some("chunk"),
+    );
+    seed_row(
+        &f.db,
+        "l-null",
+        G,
+        "c2",
+        "notes/legacy.md:c2",
+        None,
+        None,
+        None,
+    );
+    // Declined or not attributed to this document.
+    seed_row(
+        &f.db,
+        "l-bare",
+        G,
+        "c3",
+        "notes/legacy.md",
+        None,
+        None,
+        Some("chunk"),
+    );
+    seed_row(
+        &f.db,
+        "l-other",
+        G,
+        "c4",
+        "notes/other.md:c4",
+        None,
+        None,
+        Some("chunk"),
+    );
+    seed_row(
+        &f.db,
+        "l-prefix",
+        G,
+        "c5",
+        "notes/legacy.md.bak:c5",
+        None,
+        None,
+        Some("chunk"),
+    );
+    seed_row(
+        &f.db,
+        "l-port",
+        G,
+        "8443",
+        "notes/legacy.md:8443:c6",
+        None,
+        None,
+        Some("chunk"),
+    );
+    // Never chunk-eligible.
+    seed_row(
+        &f.db,
+        "l-episode",
+        G,
+        "c7",
+        "notes/legacy.md:c7",
+        None,
+        None,
+        Some("episode"),
+    );
+    seed_row(
+        &f.db,
+        "l-docmode",
+        G,
+        "c8",
+        "notes/legacy.md:c8",
+        None,
+        None,
+        Some("document"),
+    );
+    let r = ingest(&f.state, d, NOTE).await;
+    let mut got = uuids(&r["mode_transition_superseded_episode_uuids"]);
+    got.sort();
+    assert_eq!(got, vec!["l-chunk".to_string(), "l-null".to_string()]);
+    let eps = episodes(&f.state).await;
+    for u in [
+        "l-bare",
+        "l-other",
+        "l-prefix",
+        "l-port",
+        "l-episode",
+        "l-docmode",
+    ] {
+        assert!(
+            eps[u]
+                .get("supersession_reason")
+                .is_none_or(|v| v.is_null()),
+            "{u} adopted: {}",
+            eps[u]
+        );
+    }
+}
+
+/// Safety bound: nothing that is not exactly this document's doc-less chunk-mode row is adopted.
+#[tokio::test]
+async fn docless_fallback_never_adopts_unrelated_rows() {
+    let f = fx();
+    let d = "notes/legacy.md";
+    // Different doc_id, even with a matching source_file.
+    seed_row(
+        &f.db,
+        "x-docid",
+        G,
+        "n1",
+        "notes/legacy.md:n1",
+        Some(d),
+        Some("other-doc"),
+        Some("chunk"),
+    );
+    // Prefix / substring-only source_file.
+    seed_row(
+        &f.db,
+        "x-bak",
+        G,
+        "n2",
+        "notes/legacy.md.bak:n2",
+        Some("notes/legacy.md.bak"),
+        None,
+        Some("chunk"),
+    );
+    seed_row(
+        &f.db,
+        "x-dir",
+        G,
+        "n3",
+        "notes/:n3",
+        Some("notes/"),
+        None,
+        Some("chunk"),
+    );
+    seed_row(
+        &f.db,
+        "x-sub",
+        G,
+        "n4",
+        "x/notes/legacy.md:n4",
+        Some("x/notes/legacy.md"),
+        None,
+        Some("chunk"),
+    );
+    // Matching source_file in another group.
+    seed_row(
+        &f.db,
+        "x-group",
+        "other-group",
+        "n5",
+        "notes/legacy.md:n5",
+        Some(d),
+        None,
+        Some("chunk"),
+    );
+    // A document-mode row of another document whose source_file equals this doc_id.
+    seed_row(
+        &f.db,
+        "x-docmode",
+        G,
+        "n6",
+        "notes/legacy.md:n6",
+        Some(d),
+        None,
+        Some("document"),
+    );
+    // The one that should be adopted, so the test cannot pass vacuously.
+    seed_row(
+        &f.db,
+        "ok",
+        G,
+        "n7",
+        "notes/legacy.md:n7",
+        Some(d),
+        None,
+        Some("chunk"),
+    );
+    let r = ingest(&f.state, d, NOTE).await;
+    assert_eq!(
+        uuids(&r["mode_transition_superseded_episode_uuids"]),
+        vec!["ok".to_string()]
+    );
+    let conn = f.db.connect().unwrap();
+    let ids: Vec<String> = ["x-docid", "x-bak", "x-dir", "x-sub", "x-group", "x-docmode"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let sup = conn.get_episode_supersession(&ids).unwrap();
+    for u in &ids {
+        assert!(sup[u].superseded_at_us.is_none(), "{u} was superseded");
+    }
+}
+
+/// A document with no chunk-mode rows is unaffected: empty transition list.
+#[tokio::test]
+async fn document_without_chunk_rows_has_empty_transition_list() {
+    let f = fx();
+    let r = ingest(&f.state, "note-1", NOTE).await;
+    assert!(uuids(&r["mode_transition_superseded_episode_uuids"]).is_empty());
+    assert_eq!(classes(&r), vec!["added"; 5]);
+    let r2 = ingest(&f.state, "note-1", NOTE).await;
+    assert!(uuids(&r2["mode_transition_superseded_episode_uuids"]).is_empty());
+}
+
+/// Replaying the WAL reproduces the supersession of adopted doc-less rows.
+#[tokio::test]
+async fn wal_replay_reproduces_docless_adoption() {
+    let f = fx();
+    let a = chunk_no_doc_id(
+        &f.state,
+        "Legacy paragraph one.",
+        "legacy::A::0",
+        "notes/legacy.md",
+    )
+    .await;
+    let r = ingest(&f.state, "notes/legacy.md", NOTE).await;
+    assert_eq!(
+        uuids(&r["mode_transition_superseded_episode_uuids"]),
+        vec![a.clone()]
+    );
+    let snap = snapshot(&f.db);
+    let (s2, db2, _d2, _) = replayed(f.wal.path()).await;
+    assert_eq!(snapshot(&db2), snap);
+    let eps = episodes(&s2).await;
+    assert_eq!(eps[&a]["supersession_reason"], "revision");
+}
+
 /// US6 AC3, SC-008: chunk mode is unchanged — no revision fields on the read or the row, and a
 /// chunk-mode revise by name never touches a document-mode episode that happens to share it.
 #[tokio::test]
