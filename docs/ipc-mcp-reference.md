@@ -79,10 +79,11 @@ off nothing is bound and no file is created.
   `token_file` is absolute. The file is removed on a graceful shutdown (and kept if a newer
   instance has rewritten it); a crash can leave it stale, so treat it as a hint: a stale port gives
   connection-refused, or, if another process now owns it, a peer that cannot prove it holds the
-  token. That peer learns nothing about the token from the handshake below. A client that checks
-  the server's proof sends it no request, unless it relays the handshake to the real service
-  listening elsewhere, which the proofs do not detect: re-read the endpoint file before every
-  dial rather than reusing an old port (see
+  token. That peer learns nothing about the token from the handshake below, and cannot complete
+  it: a client that checks the server's proof sends it no request. Because both proofs cover the
+  port, this holds even if the peer relays the handshake to the real service on its new port; the
+  service refuses a proof made for the old port with `auth_failed`. Still, re-read the endpoint
+  file before every dial rather than reusing an old port (see
   [the threat model](operations.md#loopback-tcp-listener-threat-model)). It is unrelated to
   Windows' `.lcg/service.endpoint`, which holds a pipe name. While one instance is live (its pid
   is running and its port answers), a second instance with the same socket path refuses to start,
@@ -91,9 +92,9 @@ off nothing is bound and no file is created.
   second start shows up once in the live instance's refusal log (usually as `closed_before_auth`).
 
 **Authenticating (mutual challenge-response).** The token never crosses the connection. Each side
-proves it holds the token with HMAC-SHA256 over two fresh nonces, so a client can tell the real
-service from a process that took over its port, and a captured proof is useless on a later
-connection.
+proves it holds the token with HMAC-SHA256 over the service's port and two fresh nonces, so a
+client can tell the real service from a process that took over its port (even one relaying to
+the service on another port), and a captured proof is useless on a later connection.
 
 1. **Greeting.** On accept, the server sends a notification carrying a fresh random 32-byte nonce:
 
@@ -109,7 +110,7 @@ connection.
     "params": {"client_nonce": "<64 hex chars>", "proof": "<64 hex chars>"}}
    ```
 
-   `proof = HMAC-SHA256(key = token, msg = "lcg-tcp-client" || server_nonce || client_nonce)`.
+   `proof = HMAC-SHA256(key = token, msg = "lcg-tcp-client" || port || server_nonce || client_nonce)`.
 
 3. **Server proof.** The server checks the proof in constant time, then replies:
 
@@ -117,7 +118,11 @@ connection.
    {"jsonrpc": "2.0", "id": 1, "result": {"authenticated": true, "server_proof": "<64 hex chars>"}}
    ```
 
-   `server_proof = HMAC-SHA256(key = token, msg = "lcg-tcp-server" || client_nonce || server_nonce)`.
+   `server_proof = HMAC-SHA256(key = token, msg = "lcg-tcp-server" || port || client_nonce || server_nonce)`.
+
+   `port` is the service's TCP port as 2 bytes, big-endian (port 44100 is `ac 44`). The client
+   uses **the port it dialled**; the server uses **its own bound port**, never the client's. A
+   proof made for any other port is refused with `auth_failed`.
 
 4. **Client check.** The client checks `server_proof` in constant time **before sending any
    request**. If the greeting is missing or malformed, or `server_proof` is missing or wrong, the
@@ -179,8 +184,10 @@ import hashlib, hmac, json, secrets, socket
 ep = json.load(open(".lcg/service.tcp.json"))
 key = open(ep["token_file"]).read().rstrip().encode()
 
+port = ep["port"].to_bytes(2, "big")  # the port dialled, bound into both proofs
+
 def mac(label, a, b):
-    return hmac.new(key, label + a + b, hashlib.sha256).digest()
+    return hmac.new(key, label + port + a + b, hashlib.sha256).digest()
 
 with socket.create_connection((ep["address"], ep["port"])) as s:
     f = s.makefile("rw")

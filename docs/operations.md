@@ -363,26 +363,25 @@ hand-made `socat` bridge such apps needed. Turning it on changes who can reach t
 - **The token never crosses the connection, and clients authenticate the service.** The
   handshake is a mutual challenge-response (see
   [IPC reference: Loopback TCP](ipc-mcp-reference.md#loopback-tcp-issue-1042)). The server sends a
-  fresh nonce. The client answers with an HMAC-SHA256 of both nonces keyed with the token. The
-  server answers with its own HMAC, which the client checks before sending any request. So:
-  - **A port squatter cannot learn the token, but it can relay a session.** While the service is
+  fresh nonce. The client answers with an HMAC-SHA256, keyed with the token, of the port it
+  dialled and both nonces. The server answers with its own HMAC over its own bound port and both
+  nonces, which the client checks before sending any request. So:
+  - **A port squatter cannot learn the token or relay a session.** While the service is
     not running (stopped, crashed, or not yet started), any local process can bind its loopback
     port. On its own, a squatter cannot produce a valid server proof, so a client that connects
     to it sends neither the token nor any request, and fails with "endpoint … is not the lcg
     service holding the token". What it sees, a client nonce and a proof bound to its own nonce,
     cannot be turned into the token or replayed, since the service greets every connection with a
-    fresh nonce. **However, the proofs bind the token and both nonces, not the address or port the
-    client dialled.** If the real service is reachable somewhere else, a squatter can relay the
-    handshake to it: the client's proof check passes, and the squatter can then read, alter and
-    inject requests on that session. The token itself is still never exposed. This needs the
-    service to be listening on a different address or port from the one the client dials. The
-    usual case is a port-`0` service that crashed and was restarted on a new port, while a client
-    still dials the old port from a stale endpoint file (the file is readable by other users, so
-    the squatter can find the new port too). To avoid it:
-    - prefer a **fixed port**. While a squatter holds it, a restarted service cannot bind it and
-      fails to start (FR-006), so there is nothing to relay to;
-    - with port `0`, re-read the endpoint file before every dial, check that its `pid` is running,
-      and don't keep dialling a port after the endpoint file has changed or disappeared.
+    fresh nonce. **Both proofs also cover the port.** The client uses the port it dialled, the
+    service its own bound port. So a squatter that relays the handshake to the real service on
+    another port fails: the service refuses the client's proof (`auth_failed`), and a proof from
+    the service would not match the port the client dialled. The usual way this would arise is a
+    port-`0` service that crashed and was restarted on a new port, while a client still dials the
+    old port from a stale endpoint file; that client now gets an authentication failure, not a
+    relayed session. **Residual:** only the port is bound, not the address. A relay on the same
+    port at another loopback address (a stale file naming `127.0.0.2:P` while the service now
+    listens on `127.0.0.1:P`) is not detected. A fixed address and port, as recommended for
+    sandboxed apps, rules this out; with port `0`, re-read the endpoint file before every dial.
   - **What remains.** A squatter can still make a client fail to connect while it holds the port.
     It can also observe that a client tried to connect. A fixed port or a stale endpoint file
     makes the port easy to find, so running the service under a supervisor that restarts it at
@@ -391,12 +390,13 @@ hand-made `socat` bridge such apps needed. Turning it on changes who can reach t
     in memory for its lifetime (never logged, never sent). Anyone who can read the daemon's
     memory can already read its token file.
   - **Requests after the handshake are not encrypted or MAC'd.** The handshake authenticates the
-    peer at connect time, not each message. Apart from the relay case above, only a process that
+    peer at connect time, not each message. Apart from the residual relay case above, only a process that
     can read loopback traffic or the service's memory could see or alter later traffic, and such
     a process can already read the token file.
   - **Clients must check the server proof.** The bundled attached helper (`--connect tcp://…`)
     does. A hand-written client that skips the check also sends its *requests* to a squatter that
-    is not relaying; it still never sends the token.
+    answers by itself; it still never sends the token. A client that proves for a port other than
+    the one it dialled loses the relay protection.
 - **Unauthenticated connections are bounded, which lets a local process block the listener.**
   Before authenticating, a connection may send one line of at most 4096 bytes, within 10 seconds,
   and at most 64 connections may be waiting at once (more are closed at accept and logged as

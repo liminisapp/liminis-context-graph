@@ -212,7 +212,7 @@ fn authenticated_tcp_client_gets_the_socket_surface_and_others_are_refused() {
     // A proof made with the wrong token.
     let wrong = "f".repeat(64);
     let mut c = TcpClient::connect(ep.addr).unwrap();
-    let (params, _) = common::tcp::auth_params(&wrong, &c.server_nonce);
+    let (params, _) = common::tcp::auth_params(&wrong, c.port, &c.server_nonce);
     c.send(1, "auth", params);
     c.send(
         99,
@@ -223,6 +223,17 @@ fn authenticated_tcp_client_gets_the_socket_surface_and_others_are_refused() {
     assert_eq!(out.len(), 1, "{out:?}");
     assert_eq!(out[0]["error"]["code"], -32009);
     assert_eq!(out[0]["error"]["data"]["reason"], "auth_failed");
+
+    // The right token, proved for another port, as a client that dialled a relay on that port
+    // would: refused, because the daemon checks against its own bound port (ADR-1042).
+    let mut c = TcpClient::connect(ep.addr).unwrap();
+    let (params, _) = common::tcp::auth_params(&token, c.port.wrapping_add(1), &c.server_nonce);
+    c.send(1, "auth", params);
+    c.send(2, "health_check", json!({}));
+    let out = c.read_until_closed();
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], -32009, "{out:?}");
+    assert!(out[0]["result"]["server_proof"].is_null(), "{out:?}");
 
     // The old plain-token form is refused, even with the right token.
     let out = refused(
@@ -237,7 +248,7 @@ fn authenticated_tcp_client_gets_the_socket_surface_and_others_are_refused() {
 
     // A proof captured from one connection is refused on the next (fresh server nonce).
     let mut first = TcpClient::connect(ep.addr).unwrap();
-    let (captured, _) = common::tcp::auth_params(&token, &first.server_nonce);
+    let (captured, _) = common::tcp::auth_params(&token, first.port, &first.server_nonce);
     assert_eq!(
         first.call(1, "auth", captured.clone())["result"]["authenticated"],
         true

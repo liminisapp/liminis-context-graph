@@ -143,10 +143,10 @@ liminis-context-graph --listen-tcp 127.0.0.1:44100 \
   suits non-sandboxed clients.) A known port is safe to squat on only in a limited way: the
   handshake below never sends the token, and the client checks the server's proof before sending
   any request. So a process that binds the port while the daemon is down learns nothing about
-  the token, though it can make connections fail until the daemon is back. A fixed port also
-  stops a squatter relaying your session to the real daemon, since a restarted daemon cannot bind
-  a squatted port; with port `0`, re-read the endpoint file before every dial (see the threat
-  model). Run the daemon under a supervisor that
+  the token, though it can make connections fail until the daemon is back. Both proofs cover the
+  port, so a squatter cannot relay your session to the daemon on another port either; with port
+  `0`, still re-read the endpoint file before every dial (see the threat model). Run the daemon
+  under a supervisor that
   restarts it at once. See [the threat model](operations.md#loopback-tcp-listener-threat-model).
 - The **token file** must be somewhere the app may read. Two ways:
   - Put it inside a location the app already has access to, such as an **App Group container**
@@ -171,22 +171,26 @@ connection (wire format:
 
 1. Read the server's `auth_challenge` greeting and its `server_nonce`.
 2. Send `auth` with a fresh random `client_nonce` and
-   `proof = HMAC-SHA256(token, "lcg-tcp-client" || server_nonce || client_nonce)`.
+   `proof = HMAC-SHA256(token, "lcg-tcp-client" || port || server_nonce || client_nonce)`.
 3. Check the reply's `server_proof` against
-   `HMAC-SHA256(token, "lcg-tcp-server" || client_nonce || server_nonce)` **before sending
+   `HMAC-SHA256(token, "lcg-tcp-server" || port || client_nonce || server_nonce)` **before sending
    anything else**. If it is missing or wrong, the peer is not the service: close the connection.
 
-The key is the token file's contents with the trailing newline removed. The nonces are hashed as
-raw bytes, after the ASCII label. Detect support with the `tcp_listener` feature of
+The key is the token file's contents with the trailing newline removed. `port` is the port you
+dialled, as 2 bytes, big-endian (44100 is `ac 44`); it stops a squatter relaying your session to
+the daemon on another port. The port and the nonces are hashed as raw bytes, after the ASCII
+label. Detect support with the `tcp_listener` feature of
 `knowledge_capabilities` (asked after authenticating).
 
 ```python
 import hashlib, hmac, json, secrets, socket
 
 key = open(TOKEN_FILE).read().rstrip().encode()
-mac = lambda label, a, b: hmac.new(key, label + a + b, hashlib.sha256).digest()
+PORT = 44100
+port = PORT.to_bytes(2, "big")  # the port dialled, bound into both proofs
+mac = lambda label, a, b: hmac.new(key, label + port + a + b, hashlib.sha256).digest()
 
-s = socket.create_connection(("127.0.0.1", 44100))
+s = socket.create_connection(("127.0.0.1", PORT))
 f = s.makefile("rw", encoding="utf-8", newline="\n")
 greeting = json.loads(f.readline())          # {"method":"auth_challenge","params":{"server_nonce":…}}
 server_nonce = bytes.fromhex(greeting["params"]["server_nonce"])
@@ -211,8 +215,10 @@ import Foundation
 let token = try String(contentsOf: tokenURL, encoding: .utf8)
     .trimmingCharacters(in: .whitespacesAndNewlines)
 let key = SymmetricKey(data: Data(token.utf8))
+let port: UInt16 = 44100  // the port dialled, bound into both proofs
+let portBytes = Data([UInt8(port >> 8), UInt8(port & 0xff)])  // 2 bytes, big-endian
 func mac(_ label: String, _ a: Data, _ b: Data) -> Data {
-    Data(HMAC<SHA256>.authenticationCode(for: Data(label.utf8) + a + b, using: key))
+    Data(HMAC<SHA256>.authenticationCode(for: Data(label.utf8) + portBytes + a + b, using: key))
 }
 
 // After reading the greeting line and hex-decoding params.server_nonce into `serverNonce`:
@@ -223,7 +229,8 @@ let proof = mac("lcg-tcp-client", serverNonce, clientNonce)
 // Then, before sending any request, check the reply's result.server_proof (hex-decoded):
 guard let serverProof, serverProof.count == 32,
       HMAC<SHA256>.isValidAuthenticationCode(serverProof,  // constant time
-          authenticating: Data("lcg-tcp-server".utf8) + clientNonce + serverNonce, using: key)
+          authenticating: Data("lcg-tcp-server".utf8) + portBytes + clientNonce + serverNonce,
+          using: key)
 else { throw LCGError.notTheService }  // close the connection
 ```
 

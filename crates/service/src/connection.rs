@@ -35,15 +35,17 @@ impl ExpectedToken {
         Self(token.as_bytes().to_vec())
     }
 
-    /// Whether `proof` is the client proof for these nonces. Constant time: the expected proof
-    /// is always computed in full and compared without an early exit.
+    /// Whether `proof` is the client proof for this port and these nonces. `port` is the
+    /// listener's own bound port, never the peer's. Constant time: the expected proof is always
+    /// computed in full and compared without an early exit.
     pub fn verify_client(
         &self,
+        port: u16,
         server_nonce: &crate::tcp_auth::Nonce,
         client_nonce: &crate::tcp_auth::Nonce,
         proof: &crate::tcp_auth::Proof,
     ) -> bool {
-        let want = crate::tcp_auth::client_proof(&self.0, server_nonce, client_nonce);
+        let want = crate::tcp_auth::client_proof(&self.0, port, server_nonce, client_nonce);
         crate::tcp_auth::ct_eq(&want, proof)
     }
 
@@ -53,12 +55,14 @@ impl ExpectedToken {
         self.0 == token.as_bytes()
     }
 
+    /// The server proof for this port and these nonces; `port` as for [`Self::verify_client`].
     pub fn server_proof(
         &self,
+        port: u16,
         client_nonce: &crate::tcp_auth::Nonce,
         server_nonce: &crate::tcp_auth::Nonce,
     ) -> crate::tcp_auth::Proof {
-        crate::tcp_auth::server_proof(&self.0, client_nonce, server_nonce)
+        crate::tcp_auth::server_proof(&self.0, port, client_nonce, server_nonce)
     }
 }
 
@@ -102,6 +106,9 @@ pub struct AuthGate {
     pub peer: String,
     /// This connection's fresh random nonce, sent in the `auth_challenge` greeting.
     pub server_nonce: crate::tcp_auth::Nonce,
+    /// The listener's own bound port (the accepted stream's local port, never the peer's),
+    /// bound into both handshake proofs so a relay on another port fails them.
+    pub local_port: u16,
     /// [`PREAUTH_TIMEOUT`] in production; tests use a short one.
     pub timeout: std::time::Duration,
 }
@@ -329,9 +336,12 @@ where
     };
     let verified = match (hex_param("client_nonce"), hex_param("proof")) {
         (Some(client_nonce), Some(proof))
-            if gate
-                .expected
-                .verify_client(&gate.server_nonce, &client_nonce, &proof) =>
+            if gate.expected.verify_client(
+                gate.local_port,
+                &gate.server_nonce,
+                &client_nonce,
+                &proof,
+            ) =>
         {
             Some(client_nonce)
         }
@@ -343,7 +353,7 @@ where
     };
     let proof = gate
         .expected
-        .server_proof(&client_nonce, &gate.server_nonce);
+        .server_proof(gate.local_port, &client_nonce, &gate.server_nonce);
     write_value(
         writer,
         &serde_json::json!({
@@ -1911,6 +1921,8 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef-secret-token";
     const SERVER_NONCE: crate::tcp_auth::Nonce = [7; 32];
     const CLIENT_NONCE: crate::tcp_auth::Nonce = [9; 32];
+    /// The listener's bound port in these tests; proofs are bound to it.
+    const LOCAL_PORT: u16 = 44100;
 
     fn gated_with(timeout: Duration, server_nonce: crate::tcp_auth::Nonce) -> AuthGate {
         AuthGate {
@@ -1918,6 +1930,7 @@ mod tests {
             permit: None,
             peer: "127.0.0.1:5555".to_string(),
             server_nonce,
+            local_port: LOCAL_PORT,
             timeout,
         }
     }
@@ -1949,7 +1962,18 @@ mod tests {
 
     /// An `auth` line answering a greeting that carried `server_nonce`, proved with `token`.
     fn auth_line_for(id: u64, token: &str, server_nonce: &crate::tcp_auth::Nonce) -> String {
-        let proof = crate::tcp_auth::client_proof(token.as_bytes(), server_nonce, &CLIENT_NONCE);
+        auth_line_for_port(id, token, LOCAL_PORT, server_nonce)
+    }
+
+    /// As [`auth_line_for`], but proved for `port`, as a client that dialled `port` would.
+    fn auth_line_for_port(
+        id: u64,
+        token: &str,
+        port: u16,
+        server_nonce: &crate::tcp_auth::Nonce,
+    ) -> String {
+        let proof =
+            crate::tcp_auth::client_proof(token.as_bytes(), port, server_nonce, &CLIENT_NONCE);
         format!(
             "{}\n",
             serde_json::json!({"jsonrpc":"2.0","id":id,"method":"auth","params":{
@@ -2007,8 +2031,13 @@ mod tests {
         let out = read_lines(&mut client, 1).await;
         assert_eq!(out[0]["id"], 1);
         assert_eq!(out[0]["result"]["authenticated"], true);
-        // The server proves it holds the token too, bound to both nonces.
-        let want = crate::tcp_auth::server_proof(TOKEN.as_bytes(), &CLIENT_NONCE, &SERVER_NONCE);
+        // The server proves it holds the token too, bound to its own port and both nonces.
+        let want = crate::tcp_auth::server_proof(
+            TOKEN.as_bytes(),
+            LOCAL_PORT,
+            &CLIENT_NONCE,
+            &SERVER_NONCE,
+        );
         assert_eq!(
             out[0]["result"]["server_proof"],
             crate::tcp_auth::to_hex(&want)
@@ -2059,6 +2088,9 @@ mod tests {
         };
         for first in [
             auth_line(5, "ffffffffffffffffffffffffffffffff-wrong-token"),
+            // The right token, but proved for another port: what a client that dialled a relay
+            // on another port would send (#1042, ADR-1042).
+            auth_line_for_port(5, TOKEN, LOCAL_PORT + 1, &SERVER_NONCE),
             auth(serde_json::json!({"client_nonce": nonce, "proof": "00".repeat(32)})),
             auth(serde_json::json!({"client_nonce": nonce, "proof": ""})),
             auth(serde_json::json!({"client_nonce": nonce, "proof": 7})),
@@ -2320,12 +2352,18 @@ mod tests {
     #[test]
     fn expected_token_verifies_only_the_right_proof_and_debug_is_redacted() {
         let t = ExpectedToken::from_token(TOKEN);
-        let good = crate::tcp_auth::client_proof(TOKEN.as_bytes(), &SERVER_NONCE, &CLIENT_NONCE);
-        assert!(t.verify_client(&SERVER_NONCE, &CLIENT_NONCE, &good));
-        assert!(!t.verify_client(&[8; 32], &CLIENT_NONCE, &good));
-        assert!(!t.verify_client(&SERVER_NONCE, &[8; 32], &good));
-        let other = crate::tcp_auth::client_proof(b"other", &SERVER_NONCE, &CLIENT_NONCE);
-        assert!(!t.verify_client(&SERVER_NONCE, &CLIENT_NONCE, &other));
+        let p = LOCAL_PORT;
+        let good = crate::tcp_auth::client_proof(TOKEN.as_bytes(), p, &SERVER_NONCE, &CLIENT_NONCE);
+        assert!(t.verify_client(p, &SERVER_NONCE, &CLIENT_NONCE, &good));
+        assert!(!t.verify_client(p + 1, &SERVER_NONCE, &CLIENT_NONCE, &good));
+        assert!(!t.verify_client(p, &[8; 32], &CLIENT_NONCE, &good));
+        assert!(!t.verify_client(p, &SERVER_NONCE, &[8; 32], &good));
+        let other = crate::tcp_auth::client_proof(b"other", p, &SERVER_NONCE, &CLIENT_NONCE);
+        assert!(!t.verify_client(p, &SERVER_NONCE, &CLIENT_NONCE, &other));
+        assert_ne!(
+            t.server_proof(p, &CLIENT_NONCE, &SERVER_NONCE),
+            t.server_proof(p + 1, &CLIENT_NONCE, &SERVER_NONCE)
+        );
         assert_eq!(format!("{t:?}"), "ExpectedToken(..)");
     }
 

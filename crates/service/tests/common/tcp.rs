@@ -99,16 +99,18 @@ fn test_nonce() -> [u8; 32] {
     h.finalize().into()
 }
 
-/// `auth` params answering `server_nonce` with `token`, and the server proof to expect back.
-pub fn auth_params(token: &str, server_nonce: &[u8; 32]) -> (Value, [u8; 32]) {
+/// `auth` params answering `server_nonce` with `token`, proved for the daemon port `port` (the
+/// port the client dialled), and the server proof to expect back.
+pub fn auth_params(token: &str, port: u16, server_nonce: &[u8; 32]) -> (Value, [u8; 32]) {
     let client_nonce = test_nonce();
+    let port = port.to_be_bytes();
     let proof = hmac_sha256(
         token.as_bytes(),
-        &[b"lcg-tcp-client", server_nonce, &client_nonce],
+        &[b"lcg-tcp-client", &port, server_nonce, &client_nonce],
     );
     let server = hmac_sha256(
         token.as_bytes(),
-        &[b"lcg-tcp-server", &client_nonce, server_nonce],
+        &[b"lcg-tcp-server", &port, &client_nonce, server_nonce],
     );
     (
         json!({"client_nonce": hex(&client_nonce), "proof": hex(&proof)}),
@@ -121,6 +123,8 @@ pub struct TcpClient {
     pub writer: TcpStream,
     /// The nonce from the server's `auth_challenge` greeting, read by [`TcpClient::connect`].
     pub server_nonce: [u8; 32],
+    /// The port this client dialled; both handshake proofs are bound to it.
+    pub port: u16,
 }
 
 impl TcpClient {
@@ -143,6 +147,7 @@ impl TcpClient {
             reader,
             writer: stream,
             server_nonce,
+            port: addr.port(),
         })
     }
 
@@ -183,7 +188,7 @@ impl TcpClient {
     /// Answers the greeting with a proof made from `token`. On success the server's proof is
     /// checked, so every authenticated test also proves the server side of the handshake.
     pub fn authenticate(&mut self, id: u64, token: &str) -> Value {
-        let (params, want_server) = auth_params(token, &self.server_nonce);
+        let (params, want_server) = auth_params(token, self.port, &self.server_nonce);
         let v = self.call(id, "auth", params);
         if v["result"]["authenticated"] == true {
             assert_eq!(

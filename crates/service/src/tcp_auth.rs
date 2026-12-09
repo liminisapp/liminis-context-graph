@@ -1,21 +1,29 @@
 //! The loopback TCP listener's mutual challenge-response handshake (issue #1042, ADR-1042).
 //!
 //! The token never crosses the connection. Each side proves it holds the token with an
-//! HMAC-SHA256 over both connection nonces:
+//! HMAC-SHA256 over the daemon's TCP port and both connection nonces:
 //!
 //! 1. **Greeting.** On accept the server sends `auth_challenge` with a fresh 32-byte
 //!    `server_nonce`.
 //! 2. **Client proof.** The client answers with `auth`, carrying its own fresh 32-byte
 //!    `client_nonce` and
-//!    `proof = HMAC-SHA256(token, "lcg-tcp-client" || server_nonce || client_nonce)`.
+//!    `proof = HMAC-SHA256(token, "lcg-tcp-client" || port || server_nonce || client_nonce)`.
 //! 3. **Server proof.** The server checks the proof in constant time. On success it replies with
-//!    `server_proof = HMAC-SHA256(token, "lcg-tcp-server" || client_nonce || server_nonce)`.
+//!    `server_proof = HMAC-SHA256(token, "lcg-tcp-server" || port || client_nonce || server_nonce)`.
 //! 4. **Client check.** Before sending any request, the client checks `server_proof` in constant
 //!    time.
 //!
-//! Both nonces have a fixed length and the two labels differ, so the concatenation is
-//! unambiguous and neither side's proof can be reflected back as the other's. A fresh server
-//! nonce per connection means a client proof captured from one connection is useless on the next.
+//! `port` is the TCP port as 2 bytes, big-endian. **The client uses the port it dialled** (the
+//! one in the endpoint file); **the server uses its own bound local port**, never the peer's. So
+//! a relay that listens on port A and passes the handshake through to the daemon on port B fails
+//! both checks: the daemon rejects a client proof made for A, and the client rejects a server
+//! proof made for B. Without the port, such a relay (say, on the port of a stale endpoint file
+//! after the daemon restarted elsewhere) could sit in the middle of an authenticated session.
+//!
+//! The labels, the port and both nonces have fixed lengths and the two labels differ, so the
+//! concatenation is unambiguous and neither side's proof can be reflected back as the other's. A
+//! fresh server nonce per connection means a client proof captured from one connection is
+//! useless on the next.
 //!
 //! Nonces and proofs travel as lower-case hex. The HMAC key is the token's UTF-8 bytes, exactly
 //! as read from the token file, minus trailing whitespace.
@@ -61,14 +69,34 @@ pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Proof {
     outer.finalize().into()
 }
 
-/// The client's proof: `HMAC(token, CLIENT_LABEL || server_nonce || client_nonce)`.
-pub fn client_proof(token: &[u8], server_nonce: &Nonce, client_nonce: &Nonce) -> Proof {
-    hmac_sha256(token, &[CLIENT_LABEL, server_nonce, client_nonce])
+/// The client's proof: `HMAC(token, CLIENT_LABEL || port_be16 || server_nonce || client_nonce)`.
+///
+/// `port` is the daemon's TCP port: the one the client dialled, or the server's own bound port.
+pub fn client_proof(token: &[u8], port: u16, server_nonce: &Nonce, client_nonce: &Nonce) -> Proof {
+    hmac_sha256(
+        token,
+        &[
+            CLIENT_LABEL,
+            &port.to_be_bytes(),
+            server_nonce,
+            client_nonce,
+        ],
+    )
 }
 
-/// The server's proof: `HMAC(token, SERVER_LABEL || client_nonce || server_nonce)`.
-pub fn server_proof(token: &[u8], client_nonce: &Nonce, server_nonce: &Nonce) -> Proof {
-    hmac_sha256(token, &[SERVER_LABEL, client_nonce, server_nonce])
+/// The server's proof: `HMAC(token, SERVER_LABEL || port_be16 || client_nonce || server_nonce)`.
+///
+/// `port` is the daemon's TCP port, as for [`client_proof`].
+pub fn server_proof(token: &[u8], port: u16, client_nonce: &Nonce, server_nonce: &Nonce) -> Proof {
+    hmac_sha256(
+        token,
+        &[
+            SERVER_LABEL,
+            &port.to_be_bytes(),
+            client_nonce,
+            server_nonce,
+        ],
+    )
 }
 
 /// Constant-time equality of two 32-byte values: no early exit.
@@ -145,15 +173,51 @@ mod tests {
     #[test]
     fn the_two_proofs_differ_and_bind_both_nonces() {
         let (t, a, b) = (b"token-token-token-token-token-token", [1u8; 32], [2u8; 32]);
-        let c = client_proof(t, &a, &b);
-        assert_ne!(c, server_proof(t, &b, &a), "labels separate the directions");
-        assert_ne!(c, client_proof(t, &b, &a), "nonce order matters");
-        assert_ne!(c, client_proof(t, &a, &[3u8; 32]));
+        let c = client_proof(t, P, &a, &b);
         assert_ne!(
             c,
-            client_proof(b"other-token-other-token-other-tok", &a, &b)
+            server_proof(t, P, &b, &a),
+            "labels separate the directions"
         );
-        assert!(ct_eq(&c, &client_proof(t, &a, &b)));
+        assert_ne!(c, client_proof(t, P, &b, &a), "nonce order matters");
+        assert_ne!(c, client_proof(t, P, &a, &[3u8; 32]));
+        assert_ne!(
+            c,
+            client_proof(b"other-token-other-token-other-tok", P, &a, &b)
+        );
+        assert!(ct_eq(&c, &client_proof(t, P, &a, &b)));
+    }
+
+    const P: u16 = 44100;
+
+    /// A relay listening on one port and dialling the daemon on another fails both checks.
+    #[test]
+    fn a_proof_for_one_port_is_rejected_for_another_in_both_directions() {
+        let (t, sn, cn) = (b"token-token-token-token-token-token", [1u8; 32], [2u8; 32]);
+        let (relay, daemon) = (44100u16, 44101u16);
+        // Client -> server: the client proves for the port it dialled (the relay's); the daemon
+        // checks against its own bound port.
+        let sent = client_proof(t, relay, &sn, &cn);
+        assert!(!ct_eq(&sent, &client_proof(t, daemon, &sn, &cn)));
+        assert!(ct_eq(&sent, &client_proof(t, relay, &sn, &cn)));
+        // Server -> client: the daemon proves for its own port; the client checks against the
+        // port it dialled.
+        let returned = server_proof(t, daemon, &cn, &sn);
+        assert!(!ct_eq(&returned, &server_proof(t, relay, &cn, &sn)));
+        assert!(ct_eq(&returned, &server_proof(t, daemon, &cn, &sn)));
+        // The port is 2 bytes, big-endian, right after the label.
+        assert_ne!(
+            client_proof(t, 0x1234, &sn, &cn),
+            client_proof(t, 0x3412, &sn, &cn)
+        );
+        assert_eq!(
+            client_proof(t, 0x1234, &sn, &cn),
+            hmac_sha256(t, &[CLIENT_LABEL, &[0x12, 0x34], &sn, &cn])
+        );
+        assert_eq!(
+            server_proof(t, 0x1234, &cn, &sn),
+            hmac_sha256(t, &[SERVER_LABEL, &[0x12, 0x34], &cn, &sn])
+        );
     }
 
     #[test]

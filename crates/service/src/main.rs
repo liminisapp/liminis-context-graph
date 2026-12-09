@@ -1188,6 +1188,9 @@ struct TcpServe {
     expected: Arc<connection::ExpectedToken>,
     /// Caps connections awaiting authentication ([`connection::PREAUTH_MAX_CONNECTIONS`]).
     preauth: Arc<tokio::sync::Semaphore>,
+    /// The listener's own bound port (the real one when asked for port 0). Bound into both
+    /// handshake proofs, so a relay on another port fails them (ADR-1042).
+    port: u16,
 }
 
 /// Runs the Unix-socket JSON-RPC service (the pre-existing, default behavior). `listener` is
@@ -1260,6 +1263,8 @@ async fn run_socket_service(
                                     permit: Some(permit),
                                     peer: peer.to_string(),
                                     server_nonce,
+                                    // The daemon's own bound port, never the peer's.
+                                    local_port: t.port,
                                     timeout: connection::PREAUTH_TIMEOUT,
                                 };
                                 join_set.spawn(handle_connection(
@@ -1693,6 +1698,7 @@ fn bind_tcp(
             preauth: Arc::new(tokio::sync::Semaphore::new(
                 connection::PREAUTH_MAX_CONNECTIONS,
             )),
+            port: bound.port(),
         },
         bound,
         token_file,

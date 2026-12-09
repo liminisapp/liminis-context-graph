@@ -202,9 +202,9 @@ impl AttachedBackend {
         let mut conn: Conn = BufReader::new(Box::new(stream));
         // Mutual challenge-response (ADR-1042): the token never crosses the connection, and no
         // request is forwarded until the peer has proved it holds the token too. A process that
-        // squats the port while the daemon is down learns nothing about the token. The proofs do
-        // not bind the endpoint, so a squatter relaying to the daemon on another port is not
-        // detected (ADR-1042, threat model).
+        // squats the port while the daemon is down learns nothing about the token. Both proofs
+        // are bound to the port dialled here, which the daemon checks against its own bound
+        // port, so a squatter relaying to the daemon on another port fails the handshake too.
         let not_lcg = |why: &str| {
             format!(
                 "endpoint tcp://{addr} is not the lcg service holding the token in {shown} \
@@ -246,9 +246,12 @@ impl AttachedBackend {
             .ok_or_else(|| not_lcg("no valid auth_challenge greeting"))?;
         let client_nonce = crate::tcp::random_nonce()
             .map_err(|e| format!("failed to connect to attached service at 'tcp://{addr}': {e}"))?;
-        let proof = crate::tcp_auth::client_proof(token.as_bytes(), &server_nonce, &client_nonce);
+        // Bound to the port this client dialled (from --connect / the endpoint file).
+        let port = addr.port();
+        let proof =
+            crate::tcp_auth::client_proof(token.as_bytes(), port, &server_nonce, &client_nonce);
         let want_server =
-            crate::tcp_auth::server_proof(token.as_bytes(), &client_nonce, &server_nonce);
+            crate::tcp_auth::server_proof(token.as_bytes(), port, &client_nonce, &server_nonce);
         drop(token);
         let auth = json!({
             "jsonrpc": "2.0", "id": 0, "method": crate::connection::AUTH_METHOD,
@@ -596,8 +599,18 @@ mod tests {
     /// A stub daemon on loopback TCP: checks the first line is `auth` with `TOKEN`, then answers
     /// one request. Records every line it received.
     async fn tcp_stub() -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
+        tcp_stub_proving_for(None).await
+    }
+
+    /// As [`tcp_stub`], but its server proof is made for `prove_port` (its own bound port when
+    /// `None`). It always checks the client's proof against its own bound port.
+    async fn tcp_stub_proving_for(
+        prove_port: Option<u16>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let own_port = addr.port();
+        let prove_port = prove_port.unwrap_or(own_port);
         let h = tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
             let mut r = BufReader::new(sock);
@@ -623,12 +636,18 @@ mod tests {
                 && client_nonce.zip(hex("proof")).is_some_and(|(n, p)| {
                     crate::tcp_auth::ct_eq(
                         &p,
-                        &crate::tcp_auth::client_proof(TOKEN.as_bytes(), &server_nonce, &n),
+                        &crate::tcp_auth::client_proof(
+                            TOKEN.as_bytes(),
+                            own_port,
+                            &server_nonce,
+                            &n,
+                        ),
                     )
                 });
             let reply = if ok {
                 let proof = crate::tcp_auth::server_proof(
                     TOKEN.as_bytes(),
+                    prove_port,
                     &client_nonce.unwrap(),
                     &server_nonce,
                 );
@@ -646,7 +665,10 @@ mod tests {
                 return seen;
             }
             line.clear();
-            r.read_line(&mut line).await.unwrap();
+            // EOF: the client rejected the server proof and closed without a request.
+            if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return seen;
+            }
             seen.push(line.clone());
             let v: Value = serde_json::from_str(line.trim()).unwrap();
             let reply = json!({"jsonrpc":"2.0","id":v["id"],"result":{"method":v["method"]}});
@@ -681,6 +703,29 @@ mod tests {
             "the token crossed the wire: {seen:?}"
         );
         assert!(seen[1].contains("knowledge_status"), "{seen:?}");
+    }
+
+    /// The client half of the port binding (ADR-1042): a peer that holds the token but proves
+    /// for another port (as the daemon behind a relay would, for its own port) is not trusted,
+    /// and no request is forwarded to it.
+    #[tokio::test]
+    async fn tcp_target_rejects_a_server_proof_made_for_another_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_port = other.local_addr().unwrap().port();
+        let (addr, h) = tcp_stub_proving_for(Some(other_port)).await;
+        assert_ne!(addr.port(), other_port);
+        let token_file = token_file(dir.path(), TOKEN);
+        let backend = AttachedBackend::new_lazy(AttachTarget::Tcp { addr, token_file });
+        let resp = backend.call("knowledge_status", json!({}), None).await;
+        let v = serde_json::to_value(&resp).unwrap();
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("is not the lcg service"), "{msg}");
+        assert!(msg.contains("server proof"), "{msg}");
+        assert!(!msg.contains(TOKEN), "{msg}");
+        let seen = h.await.unwrap();
+        assert_eq!(seen.len(), 1, "only the auth line, no request: {seen:?}");
+        assert!(!seen[0].contains(TOKEN), "{seen:?}");
     }
 
     #[tokio::test]
