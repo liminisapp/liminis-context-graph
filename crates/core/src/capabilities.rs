@@ -49,6 +49,7 @@ pub const FEATURES: &[&str] = &[
     "chunk_progress",
     "chunk_supersede",
     "delete_orphan_prune",
+    "detached_batch",
     "document_max_bytes_env",
     "document_resume_partial",
     "edge_provenance_descriptions",

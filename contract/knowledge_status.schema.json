@@ -12,6 +12,17 @@
     }
   ],
   "definitions": {
+    "ActivityProgress": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RebuildProgress"
+        },
+        {
+          "$ref": "#/definitions/IngestProgress"
+        }
+      ],
+      "description": "Progress of the background job named by `activity`: a rebuild's or an ingest job's."
+    },
     "CassetteMisses": {
       "description": "Cassette misses by call type (issue #1006). Present only while the process replays a cassette.",
       "properties": {
@@ -218,6 +229,29 @@
       ],
       "type": "object"
     },
+    "IngestProgress": {
+      "description": "Progress of a running detached ingest job (issue #1039; only with `activity: \"ingesting\"`).",
+      "properties": {
+        "done": {
+          "description": "Items whose outcome has been released so far, in list order.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "elapsed_seconds": {
+          "type": "number"
+        },
+        "total": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total",
+        "elapsed_seconds"
+      ],
+      "type": "object"
+    },
     "OntologySummary": {
       "description": "Workspace-wide ontology state.",
       "properties": {
@@ -280,9 +314,40 @@
       ],
       "type": "object"
     },
+    "RebuildProgress": {
+      "description": "Progress of a running rebuild job (only on a `busy` result with `activity: \"rebuilding\"`).",
+      "properties": {
+        "elapsed_seconds": {
+          "type": "number"
+        },
+        "mutations_replayed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wal_files_processed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wal_files_total": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mutations_replayed",
+        "wal_files_processed",
+        "wal_files_total",
+        "elapsed_seconds"
+      ],
+      "type": "object"
+    },
     "StatusDegraded": {
       "description": "Database not open (ADR-0009): counts and WAL blocks are absent.",
       "properties": {
+        "activity": {
+          "description": "`rebuilding` or `ingesting`.",
+          "type": "string"
+        },
         "cassette_misses": {
           "$ref": "#/definitions/CassetteMisses"
         },
@@ -360,6 +425,9 @@
         "initializing": {
           "type": "boolean"
         },
+        "job_id": {
+          "type": "string"
+        },
         "name_index_fallback_scans": {
           "minimum": 0,
           "type": [
@@ -376,6 +444,9 @@
         },
         "ontology": {
           "$ref": "#/definitions/OntologySummary"
+        },
+        "progress": {
+          "$ref": "#/definitions/ActivityProgress"
         },
         "providers": {
           "$ref": "#/definitions/Providers"
@@ -435,6 +506,10 @@
     "StatusNotQueryable": {
       "description": "Database open but a core table is missing (ADR-0325): counts are `null`, never `0`.",
       "properties": {
+        "activity": {
+          "description": "`rebuilding` or `ingesting`.",
+          "type": "string"
+        },
         "cassette_misses": {
           "$ref": "#/definitions/CassetteMisses"
         },
@@ -533,6 +608,9 @@
         "initializing": {
           "type": "boolean"
         },
+        "job_id": {
+          "type": "string"
+        },
         "last_index_time": {
           "description": "Always `null` here (the graph is not queryable). Otherwise zone-less UTC.",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
@@ -550,6 +628,9 @@
         },
         "ontology": {
           "$ref": "#/definitions/OntologySummary"
+        },
+        "progress": {
+          "$ref": "#/definitions/ActivityProgress"
         },
         "providers": {
           "$ref": "#/definitions/Providers"
@@ -624,6 +705,10 @@
     "StatusQueryable": {
       "description": "Database open and every core table readable.",
       "properties": {
+        "activity": {
+          "description": "`rebuilding` or `ingesting`.",
+          "type": "string"
+        },
         "cassette_misses": {
           "$ref": "#/definitions/CassetteMisses"
         },
@@ -713,6 +798,9 @@
         "initializing": {
           "type": "boolean"
         },
+        "job_id": {
+          "type": "string"
+        },
         "last_index_time": {
           "description": "Newest episode's `created_at`, zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` on an empty graph.",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
@@ -734,6 +822,9 @@
         },
         "ontology": {
           "$ref": "#/definitions/OntologySummary"
+        },
+        "progress": {
+          "$ref": "#/definitions/ActivityProgress"
         },
         "providers": {
           "$ref": "#/definitions/Providers"

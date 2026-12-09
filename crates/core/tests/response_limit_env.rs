@@ -189,6 +189,8 @@ fn unpageable() -> Vec<(&'static str, Value)> {
         ),
         ("knowledge_get_affected_work", json!({"edge_uuid": "ed00"})),
         ("knowledge_rebuild_status", json!({"job_id": "none"})),
+        // Pages itself with a cursor and cuts at the ceiling (issue #1039); no job exists here.
+        ("knowledge_job_status", json!({"job_id": "none"})),
         (
             "knowledge_search_passages",
             json!({"query": "c", "group_ids": [G]}),

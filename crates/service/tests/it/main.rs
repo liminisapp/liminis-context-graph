@@ -8,6 +8,7 @@ mod chunk_disconnect;
 mod clean_shutdown;
 #[path = "../common/mod.rs"]
 mod common;
+mod detached_batch_disconnect;
 mod document_max_bytes_env;
 mod eager_index_build;
 mod embedder_auth;

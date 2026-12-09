@@ -279,6 +279,8 @@ pub const WALK_TAG: &str = "walk";
 pub const FIND_ENTITIES_TAG: &str = "find_entities";
 /// `knowledge_find_relationships`.
 pub const FIND_RELATIONSHIPS_TAG: &str = "find_relationships";
+/// `knowledge_job_status` (issue #1039): the entries of one detached ingest job.
+pub const JOB_STATUS_TAG: &str = "job_status";
 
 /// Largest page a paged-mode request may ask for; a larger `num_results` is clamped to it.
 pub const MAX_PAGE_SIZE: usize = 10_000;

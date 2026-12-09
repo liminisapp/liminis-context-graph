@@ -310,10 +310,16 @@ field of its own) before treating the service as ready.
 **`busy` is alive, not dead.** `health_check` never waits on the write lock: while a write is
 pending or in progress — above all a long `knowledge_rebuild_from_wal` — it answers immediately
 with `{"ok": true, "healthy": false, "state": "busy", "ready_for_reads": true,
-"activity": "rebuilding" | "writing"}`, and for a rebuild job also `job_id` and `progress`
-(mutations replayed, WAL files processed/total, elapsed seconds). Keep polling on `busy`;
+"activity": "rebuilding" | "ingesting" | "writing"}`, and for a rebuild job also `job_id` and
+`progress` (mutations replayed, WAL files processed/total, elapsed seconds). A detached ingest job
+(`knowledge_process_batch` with `detach: true`, #1039) reports `activity: "ingesting"` with its
+`job_id` and `progress` (`done`, `total`, `elapsed_seconds`) for the whole run, which can last
+hours, even while it is only extracting and the write lock is free; `knowledge_status` shows the
+same fields. Keep polling on `busy`;
 **do not restart the service** — a restart mid-rebuild
-discards the replay and starts it over, so on a large corpus the rebuild never completes (#612).
+discards the replay and starts it over, so on a large corpus the rebuild never completes (#612). A
+restart also loses a detached ingest job (its committed items stay; the host resubmits the same
+batch and sees `job_not_found` for the old id).
 Supervisor liveness probes should treat any response with `ok: true` as alive, gate write readiness
 on `healthy: true`, and gate read availability on `ready_for_reads: true` (which stays `true` while
 `busy`, because reads do not take the write lock). The four outcomes are: `busy` = alive, reads

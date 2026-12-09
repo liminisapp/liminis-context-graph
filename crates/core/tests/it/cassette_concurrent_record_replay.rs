@@ -78,6 +78,7 @@ fn make_state(db: Arc<Db>, extractor: Arc<dyn Extractor>) -> Arc<AppState> {
         wal_writers: Arc::new(Mutex::new(HashMap::new())),
         active_writes: Arc::new(AtomicUsize::new(0)),
         rebuild_jobs: Arc::new(Mutex::new(HashMap::new())),
+        ingest_jobs: Default::default(),
         workspace_root: None,
         indices_built: Arc::new(AtomicBool::new(false)),
         cancel_token: CancellationToken::new(),

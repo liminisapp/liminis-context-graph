@@ -118,11 +118,11 @@ If you time out on the client side instead, close the connection and retry on a 
   still safe: an identical resubmission is a no-op (`unchanged_noop`, issue #858) that returns the
   existing episode, and a changed one supersedes it as usual.
 
-## IPC methods (63)
+## IPC methods (65)
 
-The socket dispatch handles **63 methods**: 62 `knowledge_*` methods plus `health_check`.
+The socket dispatch handles **65 methods**: 64 `knowledge_*` methods plus `health_check`.
 `health_check` is the one method not prefixed `knowledge_*`, and it is the reason the IPC
-surface (63) and the MCP tool registry (62, below) differ by exactly one — `health_check` is
+surface (65) and the MCP tool registry (64, below) differ by exactly one — `health_check` is
 not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy` /
 `ready_for_reads` semantics they would otherwise look for are in the
 [Health check contract](#health-check-contract) below
@@ -132,8 +132,8 @@ not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy
 |----------|---------|
 | Health | `health_check` |
 | Capabilities | `knowledge_capabilities` |
-| Status | `knowledge_status`, `knowledge_rebuild_status` |
-| Ingestion | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_add_episode` |
+| Status | `knowledge_status`, `knowledge_rebuild_status`, `knowledge_job_status` |
+| Ingestion | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_job_cancel`, `knowledge_add_episode` |
 | Document chunking (read-only) | `knowledge_preview_chunks` |
 | Direct assertion | `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | Search | `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_search_passages`, `knowledge_query_cypher` |
@@ -252,7 +252,7 @@ during a rebuild and under any `--writable-groups` policy.
 ```json
 {"server_version": "0.24.2", "protocol_version": 1,
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
-              "chunk_progress", "chunk_supersede", "delete_orphan_prune",
+              "chunk_progress", "chunk_supersede", "delete_orphan_prune", "detached_batch",
               "document_max_bytes_env", "document_resume_partial", "edge_provenance_descriptions",
               "embedding_profiles",
               "entity_aliases", "entity_context", "entity_provenance", "episode_source_fields", "exact_source_match",
@@ -298,6 +298,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `chunk_progress` | #861 ([ADR-0861](adr/0861-process-chunk-progress-and-cancel-on-disconnect.md)) | `knowledge_process_chunk` streams `embed`, `extract` and `commit` progress frames when given a `_progress_token`. |
 | `chunk_supersede` | closest known origin: #785 ([ADR-0292](adr/0292-chunk-ingest-never-supersedes-unattributed-episodes.md)); seeded by #854 | Chunk ingest can supersede earlier episodes of the same document. |
 | `delete_orphan_prune` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_delete_by_source` and `knowledge_delete_chunk_episode` report `orphaned_entity_uuids`, `orphaned_entity_count`, `pruned_entity_count` and `pruned_edge_count`, and accept `prune_orphans: true`. |
+| `detached_batch` | #1039 ([ADR-1039](adr/1039-detached-ingest-jobs.md)) | `knowledge_process_batch` accepts `detach: true`: it validates the whole request, returns `{job_id, total}` at once and runs the batch in the background, so a disconnect does not cancel it. `knowledge_job_status` (read) and `knowledge_job_cancel` (write) read and stop the job; `health_check` and `knowledge_status` report a running ingest job. See [Detached batches](#detached-batches-issue-1039-feature-detached_batch). |
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
 | `document_resume_partial` | #998 ([ADR-0998](adr/0998-resume-partial-document-ingest.md)) | A `partial: true` `deadline_exceeded` from `knowledge_process_document` is resumable: resubmitting the same document adopts the units the abandoned attempt already extracted (no extractor call) and the commit reclaims the pending rows it did not adopt. The success result carries `units_adopted` and `units_reclaimed`; the `-32006` `error.data` carries `units_done` and `units_remaining`; the `chunked` progress frame carries `units_adopted`. Nullable `Episodic.extraction_fingerprint` column, no backfill. |
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
@@ -398,7 +399,13 @@ should use `ok` for liveness and `ready_for_reads` for read availability.
               "wal_files_total": 12, "elapsed_seconds": 91.4}}
 ```
 
-`progress` uses the same values as `knowledge_rebuild_status`. For any other writer the response
+`progress` uses the same values as `knowledge_rebuild_status`. While a **detached ingest job**
+([`knowledge_process_batch` with `detach: true`](#detached-batches-issue-1039-feature-detached_batch))
+runs, the state is `busy` with `activity: "ingesting"`, the job's `job_id`, and
+`progress: {"done": 212, "total": 1000, "elapsed_seconds": 842.7}` (`done` counts entries released in
+list order). It is reported even while the job is only extracting and the write lock is free. `ok`
+and `ready_for_reads` stay `true`, so a supervisor must not restart the service for it. If a rebuild
+and an ingest job both run, the one that started first is reported. For any other writer the response
 is `{"ok": true, "healthy": false, "state": "busy", "ready_for_reads": true, "activity": "writing"}`
 with no `job_id` or `progress`. The busy path never connects to or queries the database.
 
@@ -408,6 +415,10 @@ Every `health_check` response, in every state, also carries `server_version` and
 
 Notes:
 
+- `healthy: false` for the whole of a detached job (which can last hours) is deliberate and follows
+  ADR-0628/0855: the job is a writer. Pollers that gate on `healthy` before sending writes keep
+  waiting; liveness probes use `ok`. `knowledge_status` carries the same `activity`, `job_id` and
+  `progress` while a rebuild or ingest job runs, and none of them otherwise.
 - `busy` means "a write is pending **or** in progress": a writer queued behind readers also makes
   the lock unavailable, so an otherwise idle service can briefly report `busy`.
 - Batched passes ([ADR-0030](adr/0030-batched-write-lock-for-long-running-passes.md)) release the
@@ -710,8 +721,8 @@ union of all active scopes.
 
 | Scope | Methods |
 |-------|---------|
-| `read` | `knowledge_status`, `knowledge_capabilities`, `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_search_passages`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_entity_context`, `knowledge_get_ontology`, `knowledge_walk`, `knowledge_get_entities_by_source`, `knowledge_rebuild_status`, `knowledge_validate_corrections`, `knowledge_get_correction_changes`, `knowledge_get_affected_work`, `knowledge_lint`, `knowledge_preview_chunks` |
-| `write` | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_add_episode`, `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_mark_chunk_removed`, `knowledge_supersede_document`, `knowledge_move_document`, `knowledge_retire_document`, `knowledge_clear_all`, `knowledge_apply_corrections`, `knowledge_merge_entities`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reprocess_relation_types`, `knowledge_add_cross_group_edge`, `knowledge_assert_entity`, `knowledge_assert_relationship` |
+| `read` | `knowledge_status`, `knowledge_capabilities`, `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_search_passages`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_entity_context`, `knowledge_get_ontology`, `knowledge_walk`, `knowledge_get_entities_by_source`, `knowledge_rebuild_status`, `knowledge_job_status`, `knowledge_validate_corrections`, `knowledge_get_correction_changes`, `knowledge_get_affected_work`, `knowledge_lint`, `knowledge_preview_chunks` |
+| `write` | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_job_cancel`, `knowledge_add_episode`, `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_mark_chunk_removed`, `knowledge_supersede_document`, `knowledge_move_document`, `knowledge_retire_document`, `knowledge_clear_all`, `knowledge_apply_corrections`, `knowledge_merge_entities`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reprocess_relation_types`, `knowledge_add_cross_group_edge`, `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | `cypher` | `knowledge_query_cypher` |
 | `admin` | `knowledge_dump_wal`, `knowledge_strip_wal_embeddings`, `knowledge_prepare_checkpoint`, `knowledge_wal_mark_create`, `knowledge_wal_mark_list`, `knowledge_wal_mark_delete`, `knowledge_rebuild_from_wal`, `knowledge_recover`, `knowledge_recover_full`, `knowledge_close`, `knowledge_build_indices`, `knowledge_rebind_pointers`, `knowledge_delete_by_group`, `knowledge_backfill_summary_embeddings`, `knowledge_reembed_missing`, `knowledge_reload_ontology`, `knowledge_stamp_origin` |
 | `all` | every scope above (default) |
@@ -765,6 +776,7 @@ The check is made against the groups a call **actually changes**, not every grou
 | `knowledge_recover` | **while the database is degraded: exempt**, because a degraded database must stay recoverable ([ADR-0009](adr/0009-degraded-mode-startup-recovery.md)). **While it is healthy: every group present must be listed**, like `knowledge_clear_all`, because its strategies (`restore_from_backup`, `rebuild_from_workspace_wal`, `drop_lbug_wal`) replace or rewind every group's data |
 | `knowledge_recover_full` | exempt: a no-op on a healthy database, and on a degraded one it only restores previously accepted state |
 | `knowledge_strip_wal_embeddings`, `knowledge_build_indices`, `knowledge_prepare_checkpoint`, `knowledge_dump_wal`, `knowledge_wal_mark_*`, `knowledge_close` | exempt: they touch only WAL/checkpoint files, indices or process state, never group rows |
+| `knowledge_job_cancel` | exempt: it stops a detached job whose items' groups were checked when it was submitted, and writes nothing itself |
 
 A consequence worth knowing: purging or rebuilding a listed group is refused while a non-listed
 group still holds a pointer into it — list the owner too, or remove the pointer first.
@@ -1264,6 +1276,8 @@ each method already did. The classes:
 | `knowledge_get_correction_changes` | not applicable | addressed by episode uuid, not by group |
 | `knowledge_get_affected_work` | not applicable | addressed by edge uuid, not by group |
 | `knowledge_rebuild_status` | not applicable | addressed by `job_id` |
+| `knowledge_job_status` | not applicable | addressed by `job_id` (a detached ingest job, #1039) |
+| `knowledge_job_cancel` | not applicable | addressed by `job_id`; exempt from the group check (the job's items were checked at submission) |
 | `knowledge_search_passages` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
 | `knowledge_list_entities` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
 | `knowledge_list_relationships` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
@@ -1899,6 +1913,78 @@ the same document or `chunk_id` serial — ingest, `knowledge_supersede_document
 sidecar pools are 4, ADR-0039/0042); for an HTTP extraction endpoint use its own limit. A call at
 N does roughly N times the extraction work per second up to that limit, so the same `deadline_ms`
 covers about N times as many units; above the backend's capacity extra N only queues.
+
+### Detached batches (issue #1039, feature `detached_batch`)
+
+A connected `knowledge_process_batch` lives on its connection: a disconnect cancels it before commit
+([ADR-0861](adr/0861-process-chunk-progress-and-cancel-on-disconnect.md)), so the client holds one
+socket open for the whole run. With **`detach: true`** the call instead validates the whole request
+exactly as before (items, groups against `--writable-groups`, the 1,000-item and `deadline_ms`
+limits), returns `{"job_id": "ij-…", "total": N}` at once and runs the batch in the background. A
+disconnect does not cancel it. Without `detach` nothing changes. A refused request (bad items, a
+group outside `--writable-groups`, too many items) comes back as today's error and issues no
+`job_id`. A detached call does not stream: `_progress_token` is ignored.
+
+The job runs the same body as a connected batch (ingest, ordering and commit are unchanged), so the
+same list builds the same graph, and its final result equals the connected result.
+
+**`knowledge_job_status`** (read scope; params `job_id`, optional `cursor` and `num_results`):
+
+| Field | Meaning |
+|---|---|
+| `state` | `running`, `completed` (the run ended; items may still have failed, see `counts`, or hit the deadline), `cancelled` (stopped by `knowledge_job_cancel` or shutdown before every item finished) or `failed` (the job task itself died; `error` says so). |
+| `total`, `counts`, `extraction_concurrency` | As in the batch result. `counts` tallies every entry released so far, not just this page. |
+| `items` | Entries completed so far, in list order and in the batch result's shape. An entry appears once items `0..=index` all have an outcome, and never changes after that. |
+| `next_cursor` | Present while more entries are released than this page holds **or** the job still runs. Pass it as `cursor` to continue; entries are returned exactly once, in order. Absent once a finished job's last entry has been returned. |
+| `success`, `duration_seconds`, `deadline_exceeded` | Present once finished, with the connected result's meaning. |
+| `started_at`, `elapsed_seconds`, `cancel_requested` | Timing, and whether a cancel was asked for. |
+
+A page is cut at an entry boundary when it would pass `LCG_RESPONSE_MAX_BYTES`; use `next_cursor`.
+Poll cheaply by passing the last `next_cursor`: only new entries come back.
+
+**`knowledge_job_cancel`** (write scope, but it only stops work already authorised at submission;
+param `job_id`) cancels as a disconnect does for a connected batch: a commit in flight finishes,
+started but uncommitted items end as errors, unstarted items are `not_run`, nothing half-committed
+is left and committed items stay. It returns `{job_id, state, cancel_requested}` and is idempotent:
+on a finished job it returns the final `state` with `cancel_requested: false`. Cancelling is not
+instant: the reply on a running job is `state: "running"`, `cancel_requested: true`, and the job
+keeps the one-job slot until a commit in flight has finished. A `detach: true` call sent in that
+window is refused with `ingest_job_running` naming the cancelled job, so poll `knowledge_job_status`
+until `state` is not `running` before resubmitting.
+
+**Errors.**
+
+| Condition | Error |
+|---|---|
+| A detached job is already running | `-32000`, `data: {"reason": "ingest_job_running", "job_id": "<running id>"}` |
+| `job_id` malformed, never issued, or expired from the retention window | `-32602` (`invalid_params`) |
+| `job_id` issued by an earlier service process (the job was lost to a restart) | `-32000`, `data: {"reason": "job_not_found", "job_id", "service_started_at"}`: resubmit the batch |
+| `cursor` malformed, or minted for another job | `-32602`, `data.reason: "invalid_cursor"` |
+
+**Limits and lifetime.**
+
+- At most **one running detached job per service**, not per group: commits serialise on one write
+  lock and one embedded database whatever the group, one batch can span groups, and the extractor
+  pool is shared. A connected batch may still run alongside it (its commits just queue on the write
+  lock, and the N = 1 graph guarantee already assumes no other writer commits meanwhile).
+- Finished job records are kept in memory for **1 hour** and at most the **last 16**. After that
+  the id is invalid-params, not `job_not_found`. A record holds up to 1,000 entries (full item
+  results), so budget for about 16 × 1,000 results.
+- A job is **not persisted** and not written to the WAL. A service restart loses it (the host sees
+  `job_not_found`), but everything it committed is durable. Resubmit the same batch: committed
+  document units are adopted ([ADR-0998](adr/0998-resume-partial-document-ingest.md)) and unchanged
+  documents are no-ops (#858), so only the work that was not done is redone.
+- Detach needs a daemon that outlives the client. Over `--connect` the attached MCP server forwards
+  `detach` to the daemon unchanged. A **standalone** `--mcp-stdio` process is the session and exits
+  with it, so it refuses `detach: true` with `-32602` (`detach_needs_socket_service`). The
+  `knowledge_job_status` / `knowledge_job_cancel` tools exist there but have nothing to report.
+- Shutdown cancels the job (its token descends from the service's shutdown token) and waits for an
+  in-flight commit before the database closes.
+- `knowledge_job_status` and `knowledge_job_cancel` answer while the service is degraded; they do
+  not touch the database.
+
+See [ADR-1039](adr/1039-detached-ingest-jobs.md), and the integrator recipe in
+[Syncing a large corpus](integrator-guide.md#syncing-a-large-corpus-detached-batch-poll-resubmit).
 
 ### Episode origin: derived pages never corroborate themselves (issue #752)
 

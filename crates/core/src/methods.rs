@@ -90,8 +90,18 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "knowledge_process_batch",
-        params: &["deadline_ms", "extraction_concurrency", "items"],
+        params: &["deadline_ms", "detach", "extraction_concurrency", "items"],
         streams: true,
+    },
+    MethodSpec {
+        name: "knowledge_job_status",
+        params: &["cursor", "job_id", "num_results"],
+        streams: false,
+    },
+    MethodSpec {
+        name: "knowledge_job_cancel",
+        params: &["job_id"],
+        streams: false,
     },
     MethodSpec {
         name: "knowledge_preview_chunks",

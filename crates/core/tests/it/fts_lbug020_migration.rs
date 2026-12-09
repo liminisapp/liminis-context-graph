@@ -100,6 +100,7 @@ fn state_for(db: Arc<Db>, root: &Path, db_path: &Path) -> Arc<AppState> {
         )),
         active_writes: Arc::new(AtomicUsize::new(0)),
         rebuild_jobs: Arc::new(Mutex::new(HashMap::new())),
+        ingest_jobs: Default::default(),
         workspace_root: None,
         indices_built: Arc::new(AtomicBool::new(false)),
         cancel_token: CancellationToken::new(),

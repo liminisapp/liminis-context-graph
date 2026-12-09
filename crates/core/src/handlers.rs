@@ -183,6 +183,24 @@ pub(crate) fn ipc_error_for(
         Error::InvalidStrict { .. } => {
             mk(-32602, e.to_string(), json!({"reason": "invalid_strict"}))
         }
+        // Detached ingest jobs (issue #1039, ADR-1039).
+        Error::IngestJobRunning { job_id } => mk(
+            -32000,
+            e.to_string(),
+            json!({"reason": "ingest_job_running", "job_id": job_id}),
+        ),
+        Error::JobNotFound {
+            job_id,
+            service_started_at,
+        } => mk(
+            -32000,
+            e.to_string(),
+            json!({
+                "reason": "job_not_found",
+                "job_id": job_id,
+                "service_started_at": service_started_at,
+            }),
+        ),
         // A bad paging cursor or paged-read param (issue #1034).
         Error::InvalidCursor(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_cursor"})),
         Error::InvalidArgument(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_params"})),
@@ -325,6 +343,10 @@ async fn handle(
             // state.write_lock, never the DB — a pure filesystem transform, same rationale as
             // the wal_mark_* pair above.
             | "knowledge_strip_wal_embeddings"
+            // Detached ingest jobs (issue #1039): in-memory registry reads and a token cancel, no
+            // DB. A host can still read a finished job's result while the service is degraded.
+            | "knowledge_job_status"
+            | "knowledge_job_cancel"
     );
     if !exempt_in_degraded && state.db.load_full().is_none() {
         let reason = state
@@ -356,6 +378,8 @@ async fn handle(
         "knowledge_process_batch" => {
             batch::handle_knowledge_process_batch(req, state, progress_tx, cancel).await
         }
+        "knowledge_job_status" => batch::handle_knowledge_job_status(req, state).await,
+        "knowledge_job_cancel" => batch::handle_knowledge_job_cancel(req, state).await,
         "knowledge_preview_chunks" => handle_knowledge_preview_chunks(req).await,
         "knowledge_add_episode" => handle_add_episode(req, state).await,
         "knowledge_find_entities" => handle_find_entities(req, state).await,
@@ -477,46 +501,83 @@ async fn handle_add_episode(req: &IpcRequest, state: Arc<AppState>) -> Result<Va
     Ok(json!({ "episode_uuid": result.episode_uuid }))
 }
 
-/// Builds the `busy` health payload (issue #628) without touching the DB or awaiting anything.
-///
-/// If a rebuild job is `Running`, reports `activity: "rebuilding"` with that job's `job_id` and
-/// `progress` (earliest `start_time` wins, `job_id` breaks ties). Otherwise — no running job, or
-/// the `rebuild_jobs` mutex is contended or poisoned — reports `activity: "writing"` with no
-/// progress. `try_lock` keeps this non-blocking (FR-008).
-fn busy_health_payload(state: &AppState) -> Value {
-    if let Ok(jobs) = state.rebuild_jobs.try_lock() {
-        let running = jobs
-            .values()
+/// The `activity`, `job_id` and `progress` of the background job now running, if any (issue #628
+/// for a rebuild, issue #1039 for a detached ingest job). When both run, the earlier start wins
+/// (`job_id` breaks a rebuild tie). Non-blocking: `try_lock` on the rebuild registry (a contended or poisoned one reads as
+/// "no job"), and the ingest registry's short pointer-sized lock (FR-008).
+fn running_activity_fields(state: &AppState) -> Option<serde_json::Map<String, Value>> {
+    let rebuild = state.rebuild_jobs.try_lock().ok().and_then(|jobs| {
+        jobs.values()
             .filter(|j| j.status == JobStatus::Running)
             .min_by(|a, b| {
                 a.start_time
                     .cmp(&b.start_time)
                     .then_with(|| a.job_id.cmp(&b.job_id))
-            });
-        if let Some(job) = running {
-            return crate::capabilities::with_version_fields(json!({
-                "ok": true,
-                "healthy": false,
-                "state": "busy",
-                "ready_for_reads": true,
-                "activity": "rebuilding",
-                "job_id": job.job_id,
+            })
+            .map(|job| {
+                (
+                    job.start_time,
+                    json!({
+                        "activity": "rebuilding",
+                        "job_id": job.job_id,
+                        "progress": {
+                            "mutations_replayed": job.mutations_replayed,
+                            "wal_files_processed": job.wal_files_processed,
+                            "wal_files_total": job.wal_files_total,
+                            "elapsed_seconds": job.elapsed_seconds(),
+                        },
+                    }),
+                )
+            })
+    });
+    let ingest = state.ingest_jobs.running_summary().map(|j| {
+        (
+            j.started_at,
+            json!({
+                "activity": "ingesting",
+                "job_id": j.job_id,
                 "progress": {
-                    "mutations_replayed": job.mutations_replayed,
-                    "wal_files_processed": job.wal_files_processed,
-                    "wal_files_total": job.wal_files_total,
-                    "elapsed_seconds": job.elapsed_seconds(),
+                    "done": j.done,
+                    "total": j.total,
+                    "elapsed_seconds": j.elapsed_seconds,
                 },
-            }));
-        }
+            }),
+        )
+    });
+    let chosen = match (rebuild, ingest) {
+        (Some(r), Some(i)) => Some(if i.0 < r.0 { i.1 } else { r.1 }),
+        (Some(r), None) => Some(r.1),
+        (None, Some(i)) => Some(i.1),
+        (None, None) => None,
+    };
+    match chosen {
+        Some(Value::Object(m)) => Some(m),
+        _ => None,
     }
-    crate::capabilities::with_version_fields(json!({
+}
+
+/// Builds the `busy` health payload (issue #628) without touching the DB or awaiting anything.
+///
+/// If a rebuild job is `Running`, reports `activity: "rebuilding"` with that job's `job_id` and
+/// `progress`; if a detached ingest job is running, `activity: "ingesting"` (issue #1039); the
+/// earlier start wins. Otherwise — no running job, or the rebuild mutex is contended or poisoned —
+/// reports `activity: "writing"` with no progress. `try_lock` keeps this non-blocking (FR-008).
+fn busy_health_payload(state: &AppState) -> Value {
+    let mut payload = json!({
         "ok": true,
         "healthy": false,
         "state": "busy",
         "ready_for_reads": true,
-        "activity": "writing",
-    }))
+    });
+    match running_activity_fields(state) {
+        Some(fields) => {
+            for (k, v) in fields {
+                payload[k] = v;
+            }
+        }
+        None => payload["activity"] = json!("writing"),
+    }
+    crate::capabilities::with_version_fields(payload)
 }
 
 /// Liveness/readiness probe. Never waits on the write lock (issue #628).
@@ -579,6 +640,12 @@ async fn handle_health_check_inner(state: Arc<AppState>) -> Result<Value, Error>
             })))
         }
         Some(db) => {
+            // A detached ingest job spends most of its time extracting, which does not hold the
+            // write lock, so it is checked first (issue #1039, ADR-1039). `ok` and
+            // `ready_for_reads` stay true, as for a rebuild.
+            if state.ingest_jobs.running_summary().is_some() {
+                return Ok(busy_health_payload(&state));
+            }
             let Ok(_guard) = state.write_lock.try_read() else {
                 return Ok(busy_health_payload(&state));
             };
@@ -699,6 +766,13 @@ async fn handle_knowledge_status(state: Arc<AppState>, params: &Value) -> Result
     }
     if let Some(obj) = result.as_object_mut() {
         obj.insert("providers".to_string(), providers);
+        // A background job in progress (issue #1039): `activity`, `job_id` and `progress` as
+        // `health_check` reports them while busy. Absent when nothing is running.
+        if let Some(fields) = running_activity_fields(&state) {
+            for (k, v) in fields {
+                obj.insert(k, v);
+            }
+        }
         // Cassette replay only (issue #1006): misses by call type, which replay otherwise
         // swallows (a `consolidate_summary` / `judge_duplicates` miss degrades silently).
         if let Some(m) = state.extractor.cassette_miss_counts() {

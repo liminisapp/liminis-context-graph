@@ -43,8 +43,8 @@ fn standalone_lists_and_calls_read_and_write_tools() {
     let tools = client.list_tools();
     assert_eq!(
         tools.len(),
-        62,
-        "default --scope=all should advertise all 62 tools"
+        64,
+        "default --scope=all should advertise all 64 tools"
     );
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"knowledge_status"));
@@ -73,6 +73,37 @@ fn standalone_lists_and_calls_read_and_write_tools() {
         "knowledge_clear_all should not error: {clear:?}"
     );
     assert_eq!(clear["result"]["structuredContent"]["success"], json!(true));
+
+    client.shutdown();
+}
+
+/// Issue #1039: a standalone MCP process is the session, so a detached job could not outlive the
+/// client; `detach: true` is refused with a message naming the remedy.
+#[test]
+fn standalone_refuses_detached_batches() {
+    let dir = TempDir::new().unwrap();
+    let port = spawn_stub_embedder();
+    let url = format!("http://127.0.0.1:{port}/v1/embeddings");
+
+    let mut client = spawn_standalone(&dir, &url, &[]);
+    client.initialize();
+
+    let resp = client.call_tool(
+        "knowledge_process_batch",
+        json!({
+            "detach": true,
+            "items": [{"kind": "chunk", "params": {"chunk_id": "c#0", "source_file": "a.md", "chunk_text": "x"}}]
+        }),
+    );
+    assert_eq!(resp["result"]["isError"], json!(true), "{resp:?}");
+    let message = resp["result"]["structuredContent"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("--connect"), "{resp:?}");
+
+    // The job tools are registered; an unknown job is an invalid-params error, not a crash.
+    let resp = client.call_tool("knowledge_job_status", json!({"job_id": "nope"}));
+    assert_eq!(resp["result"]["isError"], json!(true), "{resp:?}");
 
     client.shutdown();
 }
@@ -150,8 +181,8 @@ fn scope_read_advertises_only_read_tools_and_rejects_write() {
     let tools = client.list_tools();
     assert_eq!(
         tools.len(),
-        23,
-        "read scope should advertise exactly 23 tools"
+        24,
+        "read scope should advertise exactly 24 tools"
     );
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"knowledge_status"));
@@ -269,7 +300,7 @@ fn scope_union_advertises_both_sets() {
     client.initialize();
 
     let tools = client.list_tools();
-    assert_eq!(tools.len(), 40, "read(23) + admin(17) = 40");
+    assert_eq!(tools.len(), 41, "read(24) + admin(17) = 41");
 
     client.shutdown();
 }

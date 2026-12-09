@@ -111,11 +111,31 @@ pub fn fit_prefix_with(
     fixed_overhead: usize,
     ceiling: usize,
 ) -> Result<Fit, Error> {
+    fit_prefix_iter_with(method, items.iter(), fixed_overhead, ceiling)
+}
+
+/// [`fit_prefix`] over borrowed items that are not stored as one `&[Value]` (for example
+/// `Arc<Value>` entries), so the caller can size a page without copying it first.
+pub fn fit_prefix_iter<'a>(
+    method: &str,
+    items: impl ExactSizeIterator<Item = &'a Value>,
+    fixed_overhead: usize,
+) -> Result<Fit, Error> {
+    fit_prefix_iter_with(method, items, fixed_overhead, response_max_bytes())
+}
+
+fn fit_prefix_iter_with<'a>(
+    method: &str,
+    items: impl ExactSizeIterator<Item = &'a Value>,
+    fixed_overhead: usize,
+    ceiling: usize,
+) -> Result<Fit, Error> {
     let budget = ceiling
         .saturating_sub(reserve_for(ceiling))
         .saturating_sub(fixed_overhead);
+    let total = items.len();
     let mut used = 0usize;
-    for (i, item) in items.iter().enumerate() {
+    for (i, item) in items.enumerate() {
         // Each item costs its own length plus one separating comma.
         let remaining = budget.saturating_sub(used).saturating_sub(1);
         match serialized_len(item, remaining) {
@@ -138,7 +158,7 @@ pub fn fit_prefix_with(
         }
     }
     Ok(Fit {
-        count: items.len(),
+        count: total,
         truncated: false,
     })
 }

@@ -8,6 +8,7 @@ use futures::future::BoxFuture;
 
 use super::chunk_ingest::ChunkIngest;
 use super::*;
+use crate::ingest_job::BatchCounts;
 use crate::ordered::{
     self, Extracted, ItemOutcome, JobKeys, JobPlan, OrderedJob, MAX_EXTRACTION_CONCURRENCY,
 };
@@ -304,20 +305,45 @@ fn error_json(e: &Error) -> Value {
         .unwrap_or_else(|_| json!({"code": -32000, "message": e.to_string()}))
 }
 
-/// `knowledge_process_batch`: see the module docs.
-pub(super) async fn handle_knowledge_process_batch(
-    req: &IpcRequest,
-    state: Arc<AppState>,
-    progress_tx: Option<UnboundedSender<Value>>,
-    cancel: tokio_util::sync::CancellationToken,
-) -> Result<Value, Error> {
-    let p = &req.params;
+/// A validated `knowledge_process_batch` request: everything both the connected and the detached
+/// (issue #1039, ADR-1039) paths need, checked before anything is started or registered.
+///
+/// The items are borrowed from the request for a connected run (the request outlives it, so no
+/// second copy of up to 1000 documents is held for the hours it can take) and copied once, by
+/// [`BatchRequest::into_owned`], for a detached run, whose `'static` task outlives the request.
+pub(super) struct BatchRequest<'a> {
+    deadline_ms: Option<u64>,
+    concurrency: usize,
+    items: std::borrow::Cow<'a, [Value]>,
+}
+
+impl<'a> BatchRequest<'a> {
+    fn into_owned(self) -> BatchRequest<'static> {
+        BatchRequest {
+            deadline_ms: self.deadline_ms,
+            concurrency: self.concurrency,
+            items: std::borrow::Cow::Owned(self.items.into_owned()),
+        }
+    }
+
+    pub(super) fn total(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(super) fn extraction_concurrency(&self) -> usize {
+        self.concurrency.min(MAX_EXTRACTION_CONCURRENCY)
+    }
+}
+
+/// Validates the request-level params of `knowledge_process_batch`. Item-level problems are not
+/// request errors: they become per-item outcomes (see [`build_job`]).
+pub(super) fn parse_batch_request(p: &Value) -> Result<BatchRequest<'_>, Error> {
     let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
     let concurrency = ordered::resolve_concurrency(parse_extraction_concurrency_param(
         &p["extraction_concurrency"],
     )?);
     let items = match &p["items"] {
-        Value::Array(a) if !a.is_empty() => a,
+        Value::Array(a) if !a.is_empty() => std::borrow::Cow::Borrowed(a.as_slice()),
         Value::Array(_) => return Err(Error::Ipc("items must not be empty".to_string())),
         _ => {
             return Err(Error::Ipc(
@@ -331,8 +357,71 @@ pub(super) async fn handle_knowledge_process_batch(
             items.len()
         )));
     }
+    Ok(BatchRequest {
+        deadline_ms,
+        concurrency,
+        items,
+    })
+}
+
+/// The optional `detach` param: absent/null is `false`; anything but a boolean is a validation
+/// error (issue #1039).
+pub(super) fn parse_detach(p: &Value) -> Result<bool, Error> {
+    match &p["detach"] {
+        Value::Null => Ok(false),
+        Value::Bool(b) => Ok(*b),
+        _ => Err(Error::Ipc("detach must be a boolean".to_string())),
+    }
+}
+
+/// One item's entry in the batch result, built the same way whether the run is connected or
+/// detached. An item the batch deadline interrupted sees `Cancelled`; it is reported with the
+/// code its own method would use (`-32006`), as the result schema promises. A commit in progress
+/// is never cancelled, so the item was still extracting or waiting for its ordered turn.
+fn entry_json(
+    i: usize,
+    kind: &str,
+    outcome: &ItemOutcome,
+    deadline: &crate::deadline::RequestDeadline,
+) -> Value {
+    match outcome {
+        ItemOutcome::Ok(v) => json!({"index": i, "kind": kind, "status": "ok", "result": v}),
+        ItemOutcome::Err(e) => {
+            let error = match e {
+                Error::Cancelled => error_json(&deadline.classify(
+                    Error::Cancelled,
+                    "extracting",
+                    kind == "document",
+                )),
+                other => error_json(other),
+            };
+            json!({"index": i, "kind": kind, "status": "error", "error": error})
+        }
+        ItemOutcome::Blocked { by } => json!({
+            "index": i, "kind": kind, "status": "blocked", "blocked_by_item": by,
+            "error": {"code": -32000, "message": format!(
+                "not committed: item {by}, which targets the same document or chunk_id, failed"
+            )},
+        }),
+        ItemOutcome::NotRun => json!({"index": i, "kind": kind, "status": "not_run"}),
+    }
+}
+
+/// Runs a validated batch to its end and returns the result body. Shared by the connected path
+/// and the detached job (issue #1039), so both build the same entries and the same body.
+/// `on_entry(entry, stopped)` is called once per item, in list order, as soon as items `0..=i`
+/// all have an outcome (an item can reach its outcome before an earlier one does: a later item
+/// that fails validation, or is blocked, never waits for a commit). `stopped` is true when the run
+/// was cut short for that item (it never started, or a cancel interrupted it), taken from the
+/// item's outcome rather than from the entry's text.
+pub(super) async fn run_batch(
+    req: &BatchRequest<'_>,
+    state: Arc<AppState>,
+    parent: tokio_util::sync::CancellationToken,
+    mut on_entry: impl FnMut(&Value, bool),
+) -> Value {
     let started = Instant::now();
-    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
+    let deadline = crate::deadline::RequestDeadline::start(parent, req.deadline_ms);
     let token = deadline.token();
     // Tracks a write in flight for the whole run so `rebuild_from_wal` gates on it.
     let _active = episode::active_write_guard(&state);
@@ -340,85 +429,219 @@ pub(super) async fn handle_knowledge_process_batch(
     // once per item about an unparseable value.
     let consolidation_concurrency = crate::summary_merge::resolve_consolidation_concurrency(None);
 
-    let built: Vec<(String, Arc<dyn OrderedJob>)> = items
+    let built: Vec<(String, Arc<dyn OrderedJob>)> = req
+        .items
         .iter()
         .map(|item| build_job(item, &state, &token, consolidation_concurrency))
         .collect();
     let kinds: Vec<String> = built.iter().map(|(k, _)| k.clone()).collect();
     let jobs: Vec<Arc<dyn OrderedJob>> = built.into_iter().map(|(_, j)| j).collect();
     let total = jobs.len();
-    // An item can reach its outcome before an earlier one does (a later item that fails
-    // validation, or is blocked, never waits for a commit), so frames are held back and sent in
-    // list order: frame `i` goes out once items `0..=i` all have an outcome.
-    let mut statuses: Vec<Option<&'static str>> = vec![None; total];
+    let mut released: Vec<Option<Value>> = vec![None; total];
+    let mut ready: Vec<Option<(Value, bool)>> = vec![None; total];
     let mut next = 0usize;
-    let kinds_cb = kinds.clone();
-    let outcomes = ordered::run(jobs, concurrency, token.clone(), |i, o| {
-        statuses[i] = Some(match o {
-            ItemOutcome::Ok(_) => "ok",
-            ItemOutcome::Err(_) => "error",
-            ItemOutcome::Blocked { .. } => "blocked",
-            ItemOutcome::NotRun => "not_run",
-        });
-        while let Some(Some(status)) = statuses.get(next) {
-            if let Some(tx) = &progress_tx {
-                let _ = tx.send(json!({
-                    "type": "progress",
-                    "phase": "item",
-                    "index": next,
-                    "kind": kinds_cb[next],
-                    "status": status,
-                    "done": next + 1,
-                    "total": total,
-                }));
-            }
+    let outcomes = ordered::run(jobs, req.concurrency, token.clone(), |i, o| {
+        let stopped = matches!(o, ItemOutcome::NotRun | ItemOutcome::Err(Error::Cancelled));
+        ready[i] = Some((entry_json(i, &kinds[i], o, &deadline), stopped));
+        // Moved, not copied, from `ready` to `released`: each entry is held once.
+        while let Some((entry, stopped)) = ready.get_mut(next).and_then(Option::take) {
+            on_entry(&entry, stopped);
+            released[next] = Some(entry);
             next += 1;
         }
     })
     .await;
 
-    let (mut ok, mut errors, mut blocked, mut not_run) = (0, 0, 0, 0);
+    // Every outcome normally went through the callback; anything it did not deliver is built
+    // here from the returned list.
+    let mut counts = BatchCounts {
+        total,
+        ..Default::default()
+    };
     let results: Vec<Value> = outcomes
         .into_iter()
         .enumerate()
-        .map(|(i, o)| match o {
-            ItemOutcome::Ok(v) => {
-                ok += 1;
-                json!({"index": i, "kind": kinds[i], "status": "ok", "result": v})
-            }
-            ItemOutcome::Err(e) => {
-                errors += 1;
-                // An item the batch deadline interrupted sees `Cancelled`; report it with the
-                // code its own method would use (`-32006`), as the result schema promises.
-                // A commit in progress is never cancelled, so the item was still extracting or
-                // waiting for its ordered turn.
-                let e = deadline.classify(e, "extracting", kinds[i] == "document");
-                json!({"index": i, "kind": kinds[i], "status": "error", "error": error_json(&e)})
-            }
-            ItemOutcome::Blocked { by } => {
-                blocked += 1;
-                json!({
-                    "index": i, "kind": kinds[i], "status": "blocked", "blocked_by_item": by,
-                    "error": {"code": -32000, "message": format!(
-                        "not committed: item {by}, which targets the same document or chunk_id, failed"
-                    )},
-                })
-            }
-            ItemOutcome::NotRun => {
-                not_run += 1;
-                json!({"index": i, "kind": kinds[i], "status": "not_run"})
-            }
+        .map(|(i, o)| {
+            let entry = released[i]
+                .take()
+                .unwrap_or_else(|| entry_json(i, &kinds[i], &o, &deadline));
+            counts.add(&entry);
+            entry
         })
         .collect();
     let mut body = json!({
-        "success": errors == 0 && blocked == 0 && not_run == 0,
-        "extraction_concurrency": concurrency.min(MAX_EXTRACTION_CONCURRENCY),
+        "success": counts.success(),
+        "extraction_concurrency": req.extraction_concurrency(),
         "items": results,
-        "counts": {"total": total, "ok": ok, "error": errors, "blocked": blocked, "not_run": not_run},
+        "counts": counts.to_json(),
         "duration_seconds": started.elapsed().as_secs_f64(),
     });
     if deadline.exceeded() {
         body["deadline_exceeded"] = json!(true);
     }
+    body
+}
+
+/// `knowledge_process_batch`: see the module docs.
+pub(super) async fn handle_knowledge_process_batch(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+    progress_tx: Option<UnboundedSender<Value>>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<Value, Error> {
+    let batch = parse_batch_request(&req.params)?;
+    let detach = parse_detach(&req.params)?;
+    let total = batch.total();
+    if detach {
+        // A detached call does not stream: it returns once the job is registered, so a
+        // `_progress_token` is ignored. Group policy and every validation above have already run
+        // (`handle`, `parse_batch_request`), so no `job_id` exists for a refused request.
+        let _ = progress_tx;
+        return start_detached(batch.into_owned(), state);
+    }
+    Ok(run_batch(&batch, state, cancel, |entry, _stopped| {
+        if let Some(tx) = &progress_tx {
+            let index = entry["index"].as_u64().unwrap_or(0) as usize;
+            let _ = tx.send(json!({
+                "type": "progress",
+                "phase": "item",
+                "index": index,
+                "kind": entry["kind"],
+                "status": entry["status"],
+                "done": index + 1,
+                "total": total,
+            }));
+        }
+    })
+    .await)
+}
+
+/// Registers a detached job and runs the batch on a spawned task (issue #1039, ADR-1039).
+///
+/// The job's token is a child of the service's shutdown token, never of the request's: a client
+/// disconnect (ADR-0861) cancels the request token and must not touch the job. The task writes
+/// each list-ordered entry into the registry and ends the job with the batch's own result body.
+fn start_detached(batch: BatchRequest<'static>, state: Arc<AppState>) -> Result<Value, Error> {
+    let total = batch.total();
+    let (job_id, token) =
+        state
+            .ingest_jobs
+            .start(total, batch.extraction_concurrency(), &state.cancel_token)?;
+    let task_state = Arc::clone(&state);
+    let id = job_id.clone();
+    let handle = tokio::spawn(async move {
+        let guard = crate::ingest_job::JobGuard::new(&task_state.ingest_jobs, id.clone());
+        let body = run_batch(&batch, Arc::clone(&task_state), token, |entry, stopped| {
+            task_state.ingest_jobs.push_entry(&id, entry, stopped)
+        })
+        .await;
+        task_state.ingest_jobs.finish(&id, &body);
+        guard.disarm();
+    });
+    state.ingest_jobs.set_handle(&job_id, handle);
+    Ok(json!({"job_id": job_id, "total": total}))
+}
+
+// ── knowledge_job_status / knowledge_job_cancel (issue #1039, ADR-1039) ─────────────────────────
+
+fn parse_job_id(p: &Value) -> Result<String, Error> {
+    match &p["job_id"] {
+        Value::String(s) if !s.is_empty() => Ok(s.clone()),
+        _ => Err(Error::InvalidArgument(
+            "job_id is required and must be a non-empty string".to_string(),
+        )),
+    }
+}
+
+/// `knowledge_job_status`: the state, counts and list-ordered entries of a detached job, paged
+/// with `cursor` (the position is the next entry index). `next_cursor` is present while more
+/// entries exist or the job still runs, so a poller keeps its place; it is absent once a finished
+/// job's last entry has been returned.
+pub(super) async fn handle_knowledge_job_status(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+) -> Result<Value, Error> {
+    use crate::read_page as rp;
+    let p = &req.params;
+    let job_id = parse_job_id(p)?;
+    let paged = rp::is_paged(p);
+    let cursor = rp::parse_cursor_strict(p)?;
+    let limit = rp::parse_page_size(p, usize::MAX, paged)?;
+    let shape = rp::shape_of(rp::JOB_STATUS_TAG, &json!({ "job_id": job_id }));
+    let start = match cursor {
+        Some(c) => {
+            let pos = rp::decode_cursor_strict(&c, rp::JOB_STATUS_TAG, &shape)?;
+            pos["i"]
+                .as_u64()
+                .ok_or_else(|| Error::InvalidCursor("malformed".to_string()))? as usize
+        }
+        None => 0,
+    };
+    let snap = state.ingest_jobs.snapshot(&job_id, start, Some(limit))?;
+    if start > snap.released {
+        return Err(Error::InvalidCursor(
+            "cursor is past the entries this job has released".to_string(),
+        ));
+    }
+    let mut body = json!({
+        "job_id": snap.job_id,
+        "state": snap.state.as_str(),
+        "total": snap.total,
+        "counts": snap.counts.to_json(),
+        "extraction_concurrency": snap.extraction_concurrency,
+        "started_at": snap.started_at.to_rfc3339(),
+        "elapsed_seconds": snap.elapsed_seconds,
+    });
+    if let Some(Value::Object(f)) = &snap.final_fields {
+        for (k, v) in f {
+            body[k] = v.clone();
+        }
+    }
+    if let Some(e) = &snap.error {
+        body["error"] = json!(e);
+    }
+    if snap.cancel_requested {
+        body["cancel_requested"] = json!(true);
+    }
+    // The page is cut at an entry boundary when it would pass the reply-size ceiling (#1034).
+    let overhead = crate::read_guard::serialized_len(&body, usize::MAX).unwrap_or(0) + 400;
+    // The page is sized on the shared entries; only the ones that fit are copied, after the
+    // registry lock was released.
+    let fit = crate::read_guard::fit_prefix_iter(
+        "knowledge_job_status",
+        snap.entries.iter().map(|e| &**e),
+        overhead,
+    )?;
+    let next = start + fit.count;
+    let entries: Vec<Value> = snap
+        .entries
+        .iter()
+        .take(fit.count)
+        .map(|e| (**e).clone())
+        .collect();
+    body["items"] = Value::Array(entries);
+    if next < snap.released || snap.state == crate::ingest_job::JobState::Running {
+        body["next_cursor"] = json!(rp::encode_cursor(
+            rp::JOB_STATUS_TAG,
+            &shape,
+            json!({ "i": next })
+        ));
+    }
     Ok(body)
+}
+
+/// `knowledge_job_cancel`: asks a running detached job to stop, as a disconnect stops a connected
+/// batch (a commit in flight finishes, unstarted items are `not_run`). Idempotent: on a finished
+/// job it reports the final state with `cancel_requested: false`.
+pub(super) async fn handle_knowledge_job_cancel(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+) -> Result<Value, Error> {
+    let job_id = parse_job_id(&req.params)?;
+    let out = state.ingest_jobs.cancel(&job_id)?;
+    Ok(json!({
+        "job_id": job_id,
+        "state": out.state.as_str(),
+        "cancel_requested": out.cancel_requested,
+    }))
 }
