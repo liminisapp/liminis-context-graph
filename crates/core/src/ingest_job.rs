@@ -90,6 +90,9 @@ struct IngestJob {
     /// pointers under the registry lock and the bodies outside it.
     items: Vec<Arc<Value>>,
     counts: BatchCounts,
+    /// Entries whose item was cut short (never started, or interrupted by a cancel), as reported
+    /// by the batch body from the item's outcome.
+    stopped: usize,
     started: Instant,
     started_at: chrono::DateTime<chrono::Utc>,
     finished: Option<Instant>,
@@ -282,6 +285,7 @@ impl IngestJobs {
                     total,
                     ..Default::default()
                 },
+                stopped: 0,
                 started: Instant::now(),
                 started_at: chrono::Utc::now(),
                 finished: None,
@@ -305,11 +309,14 @@ impl IngestJobs {
     }
 
     /// Appends the next entry (list order). Called by the job task as entries are released.
-    pub fn push_entry(&self, job_id: &str, entry: &Value) {
+    /// `stopped` says the item was cut short (never started, or interrupted by a cancel); it comes
+    /// from the item's outcome, so the state does not depend on the entry's error text.
+    pub fn push_entry(&self, job_id: &str, entry: &Value, stopped: bool) {
         // Cloned before the lock is taken: it is held only for pointer-sized work.
         let entry = Arc::new(entry.clone());
         if let Some(j) = self.lock().jobs.get_mut(job_id) {
             j.counts.add(&entry);
+            j.stopped += usize::from(stopped);
             j.items.push(entry);
         }
     }
@@ -335,16 +342,10 @@ impl IngestJobs {
             fields["deadline_exceeded"] = json!(true);
         }
         j.final_fields = Some(fields);
-        // Stopped means an item never started (`not_run`) or was interrupted mid-extraction
-        // (an `operation cancelled` error). An item that errored or was blocked for its own reason
-        // still ran, so it does not make a late cancel `cancelled`.
-        let cancelled_msg = Error::Cancelled.to_string();
-        let stopped = body["counts"]["not_run"].as_u64().unwrap_or(0) > 0
-            || j.items.iter().any(|e| {
-                e["status"] == "not_run"
-                    || (e["status"] == "error"
-                        && e["error"]["message"].as_str() == Some(cancelled_msg.as_str()))
-            });
+        // Stopped means an item never started (`not_run`) or was interrupted mid-extraction. An
+        // item that errored or was blocked for its own reason still ran, so it does not make a
+        // late cancel `cancelled`.
+        let stopped = j.stopped > 0 || body["counts"]["not_run"].as_u64().unwrap_or(0) > 0;
         j.state = if j.cancel.is_cancelled() && stopped {
             JobState::Cancelled
         } else {
@@ -501,6 +502,13 @@ impl Drop for JobGuard<'_> {
 
 #[cfg(test)]
 mod tests {
+    // #1021 / ADR-1021: the paused-clock test below needs tokio's `test-util`, a cargo feature
+    // (`paused-time-tests`) rather than a dev-dependency. Without it, it compiles out.
+    #[cfg(not(feature = "paused-time-tests"))]
+    #[test]
+    #[ignore = "paused-time tests need --features paused-time-tests (scripts/cargo-test-all.sh)"]
+    fn paused_time_tests_need_the_feature() {}
+
     use super::*;
 
     fn entry(i: usize, status: &str) -> Value {
@@ -527,8 +535,8 @@ mod tests {
     fn entries_append_in_order_and_page() {
         let jobs = IngestJobs::default();
         let (id, _) = jobs.start(3, 4, &CancellationToken::new()).unwrap();
-        jobs.push_entry(&id, &entry(0, "ok"));
-        jobs.push_entry(&id, &entry(1, "error"));
+        jobs.push_entry(&id, &entry(0, "ok"), false);
+        jobs.push_entry(&id, &entry(1, "error"), false);
         let s = jobs.snapshot(&id, 0, None).unwrap();
         assert_eq!(s.state, JobState::Running);
         assert_eq!(s.released, 2);
@@ -579,6 +587,7 @@ mod tests {
         assert!(jobs.snapshot(ids.last().unwrap(), 0, None).is_ok());
     }
 
+    #[cfg(feature = "paused-time-tests")]
     #[tokio::test(start_paused = true)]
     async fn finished_jobs_expire_after_the_ttl() {
         let jobs = IngestJobs::default();
@@ -651,10 +660,12 @@ mod tests {
     fn cancel_that_interrupted_an_item_is_cancelled() {
         let jobs = IngestJobs::default();
         let (id, _) = jobs.start(1, 1, &CancellationToken::new()).unwrap();
+        // The entry's text is irrelevant: the batch body says the item was cut short.
         jobs.push_entry(
             &id,
             &json!({"index": 0, "kind": "document", "status": "error",
-                    "error": {"code": -32000, "message": Error::Cancelled.to_string()}}),
+                    "error": {"code": -32000, "message": "anything"}}),
+            true,
         );
         jobs.cancel(&id).unwrap();
         jobs.finish(
@@ -697,7 +708,7 @@ mod tests {
         let jobs = IngestJobs::default();
         let root = CancellationToken::new();
         let (id, _) = jobs.start(2, 1, &root).unwrap();
-        jobs.push_entry(&id, &entry(0, "ok"));
+        jobs.push_entry(&id, &entry(0, "ok"), false);
         drop(JobGuard::new(&jobs, id.clone()));
         let s = jobs.snapshot(&id, 0, None).unwrap();
         assert_eq!(s.state, JobState::Failed);

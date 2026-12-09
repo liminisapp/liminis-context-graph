@@ -409,14 +409,16 @@ fn entry_json(
 
 /// Runs a validated batch to its end and returns the result body. Shared by the connected path
 /// and the detached job (issue #1039), so both build the same entries and the same body.
-/// `on_entry` is called once per item, in list order, as soon as items `0..=i` all have an
-/// outcome (an item can reach its outcome before an earlier one does: a later item that fails
-/// validation, or is blocked, never waits for a commit).
+/// `on_entry(entry, stopped)` is called once per item, in list order, as soon as items `0..=i`
+/// all have an outcome (an item can reach its outcome before an earlier one does: a later item
+/// that fails validation, or is blocked, never waits for a commit). `stopped` is true when the run
+/// was cut short for that item (it never started, or a cancel interrupted it), taken from the
+/// item's outcome rather than from the entry's text.
 pub(super) async fn run_batch(
     req: &BatchRequest<'_>,
     state: Arc<AppState>,
     parent: tokio_util::sync::CancellationToken,
-    mut on_entry: impl FnMut(&Value),
+    mut on_entry: impl FnMut(&Value, bool),
 ) -> Value {
     let started = Instant::now();
     let deadline = crate::deadline::RequestDeadline::start(parent, req.deadline_ms);
@@ -436,13 +438,14 @@ pub(super) async fn run_batch(
     let jobs: Vec<Arc<dyn OrderedJob>> = built.into_iter().map(|(_, j)| j).collect();
     let total = jobs.len();
     let mut released: Vec<Option<Value>> = vec![None; total];
-    let mut ready: Vec<Option<Value>> = vec![None; total];
+    let mut ready: Vec<Option<(Value, bool)>> = vec![None; total];
     let mut next = 0usize;
     let outcomes = ordered::run(jobs, req.concurrency, token.clone(), |i, o| {
-        ready[i] = Some(entry_json(i, &kinds[i], o, &deadline));
+        let stopped = matches!(o, ItemOutcome::NotRun | ItemOutcome::Err(Error::Cancelled));
+        ready[i] = Some((entry_json(i, &kinds[i], o, &deadline), stopped));
         // Moved, not copied, from `ready` to `released`: each entry is held once.
-        while let Some(entry) = ready.get_mut(next).and_then(Option::take) {
-            on_entry(&entry);
+        while let Some((entry, stopped)) = ready.get_mut(next).and_then(Option::take) {
+            on_entry(&entry, stopped);
             released[next] = Some(entry);
             next += 1;
         }
@@ -496,7 +499,7 @@ pub(super) async fn handle_knowledge_process_batch(
         let _ = progress_tx;
         return start_detached(batch.into_owned(), state);
     }
-    Ok(run_batch(&batch, state, cancel, |entry| {
+    Ok(run_batch(&batch, state, cancel, |entry, _stopped| {
         if let Some(tx) = &progress_tx {
             let index = entry["index"].as_u64().unwrap_or(0) as usize;
             let _ = tx.send(json!({
@@ -528,8 +531,8 @@ fn start_detached(batch: BatchRequest<'static>, state: Arc<AppState>) -> Result<
     let id = job_id.clone();
     let handle = tokio::spawn(async move {
         let guard = crate::ingest_job::JobGuard::new(&task_state.ingest_jobs, id.clone());
-        let body = run_batch(&batch, Arc::clone(&task_state), token, |entry| {
-            task_state.ingest_jobs.push_entry(&id, entry)
+        let body = run_batch(&batch, Arc::clone(&task_state), token, |entry, stopped| {
+            task_state.ingest_jobs.push_entry(&id, entry, stopped)
         })
         .await;
         task_state.ingest_jobs.finish(&id, &body);
