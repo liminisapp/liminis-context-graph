@@ -78,9 +78,10 @@ type Conn = BufReader<Box<dyn AttachStream>>;
 #[cfg(unix)]
 enum HandshakeLine {
     Json(Value),
-    /// EOF or a read error.
+    /// EOF, or a transport error such as a reset.
     Closed,
-    /// Not JSON, or longer than the pre-auth line bound.
+    /// Not UTF-8, not JSON, or longer than the pre-auth line bound: the peer spoke, but not the
+    /// lcg handshake.
     Invalid,
     TimedOut,
 }
@@ -312,6 +313,10 @@ impl AttachedBackend {
         let mut capped = tokio::io::AsyncReadExt::take(&mut *conn, max as u64 + 1);
         match tokio::time::timeout(call_timeout, capped.read_line(&mut line)).await {
             Err(_) => HandshakeLine::TimedOut,
+            // Bytes that are not UTF-8 mean the peer answered with something other than the lcg
+            // protocol, not that a busy or restarting daemon closed the connection (Pruefer
+            // review, PR #1049).
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => HandshakeLine::Invalid,
             Ok(Ok(0)) | Ok(Err(_)) => HandshakeLine::Closed,
             Ok(Ok(_)) if !line.ends_with('\n') => HandshakeLine::Invalid,
             Ok(Ok(_)) => serde_json::from_str::<Value>(line.trim())
@@ -812,6 +817,50 @@ mod tests {
                 started.elapsed() < Duration::from_secs(3),
                 "greet_first={greet_first}: the read waited for the timeout instead of the cap"
             );
+        }
+    }
+
+    /// A peer that answers with bytes that are not UTF-8, in place of the greeting or of the auth
+    /// reply, is reported as not the lcg service, not as a busy daemon worth retrying.
+    #[tokio::test]
+    async fn tcp_non_utf8_handshake_bytes_are_reported_as_a_foreign_endpoint() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        for greet_first in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                if greet_first {
+                    let g = crate::tcp_auth::challenge(&[7u8; 32]);
+                    r.get_mut()
+                        .write_all(format!("{g}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    let mut auth = String::new();
+                    let _ = r.read_line(&mut auth).await;
+                }
+                let _ = r.get_mut().write_all(b"\xff\xfe\x00garbage\n").await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            let mut backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+                addr,
+                token_file: token_file(dir.path(), TOKEN),
+            });
+            backend.call_timeout = Duration::from_secs(5);
+            let resp = backend.call("knowledge_status", json!({}), None).await;
+            let v = serde_json::to_value(&resp).unwrap();
+            let msg = v["error"]["message"].as_str().unwrap();
+            assert!(
+                msg.contains("is not the lcg service"),
+                "greet_first={greet_first}: {msg}"
+            );
+            assert!(
+                !msg.contains("auth_backlog"),
+                "greet_first={greet_first}: {msg}"
+            );
+            assert!(!msg.contains(TOKEN), "{msg}");
         }
     }
 
