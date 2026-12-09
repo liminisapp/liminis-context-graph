@@ -324,173 +324,6 @@ mod tests {
         ]
     }
 
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn limit_one_reproduces_the_serial_call_order() {
-        let s = stub(10);
-        let out = run(&s, &mixed_steps(), 1).await;
-        let started = s.started.lock().unwrap().clone();
-        let names: Vec<&str> = started.iter().map(|(n, _, _)| n.as_str()).collect();
-        assert_eq!(names, ["A", "B", "A", "A"]);
-        assert_eq!(s.peak.load(Ordering::SeqCst), 1);
-        assert_eq!(out.after_step[3], "a0 | a-one | a-two | a-judged");
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn same_uuid_chain_is_serial_and_builds_on_each_result() {
-        for limit in [1, 4, 8] {
-            let s = stub(10);
-            let out = run(&s, &mixed_steps(), limit).await;
-            let started = s.started.lock().unwrap().clone();
-            let a: Vec<(String, String)> = started
-                .iter()
-                .filter(|(n, _, _)| n == "A")
-                .map(|(_, e, i)| (e.clone(), i.clone()))
-                .collect();
-            assert_eq!(
-                a,
-                [
-                    ("a0".to_string(), "a-one".to_string()),
-                    ("a0 | a-one".to_string(), "a-two".to_string()),
-                    ("a0 | a-one | a-two".to_string(), "a-judged".to_string()),
-                ],
-                "limit {limit}"
-            );
-            assert_eq!(
-                out.after_step,
-                [
-                    "a0 | a-one",
-                    "b0 | b-one",
-                    "a0 | a-one | a-two",
-                    "a0 | a-one | a-two | a-judged"
-                ]
-            );
-            let a_state = &out.merge_state["A"];
-            assert_eq!(a_state.0, "a0");
-            assert_eq!(a_state.1, "a0 | a-one | a-two | a-judged");
-            assert_eq!(
-                a_state.2, 4,
-                "latest index is the maximum, not the last step's"
-            );
-            assert_eq!(out.merge_state["B"].2, 1);
-        }
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn peak_in_flight_is_bounded_by_the_limit() {
-        let uuids = ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7"];
-        let steps: Vec<MergeStep> = uuids
-            .iter()
-            .enumerate()
-            .map(|(i, u)| step(i, u, "old", "new"))
-            .collect();
-        for (limit, want_peak, want_ms) in [(1, 1, 80), (4, 4, 20), (8, 8, 10), (32, 8, 10)] {
-            let s = stub(10);
-            let t0 = tokio::time::Instant::now();
-            let out = run(&s, &steps, limit).await;
-            assert_eq!(s.peak.load(Ordering::SeqCst), want_peak, "limit {limit}");
-            assert_eq!(
-                t0.elapsed(),
-                Duration::from_millis(want_ms),
-                "limit {limit}"
-            );
-            assert!(out.after_step.iter().all(|x| x == "old | new"));
-        }
-        // Two entities at limit 4: the peak is 2.
-        let s = stub(10);
-        run(&s, &steps[..2], 4).await;
-        assert_eq!(s.peak.load(Ordering::SeqCst), 2);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn keep_and_use_incoming_make_no_call_and_take_no_slot() {
-        let steps = vec![
-            step(0, "A", "", "fresh"),            // UseIncoming
-            step(1, "B", "b already", "already"), // Keep (contained)
-            step(2, "C", "c0", ""),               // Keep (empty incoming)
-            step(3, "A", "", "fresh"),            // Keep: running now contains "fresh"
-            step(4, "A", "", "more"),             // Consolidate on "fresh"
-        ];
-        let s = stub(10);
-        let out = run(&s, &steps, 1).await;
-        let started = s.started.lock().unwrap().clone();
-        assert_eq!(
-            started,
-            [("A".to_string(), "fresh".to_string(), "more".to_string())]
-        );
-        assert_eq!(out.after_step[0], "fresh");
-        assert_eq!(out.after_step[1], "b already");
-        assert_eq!(out.after_step[4], "fresh | more");
-        assert_eq!(out.merge_state["A"].0, "");
-        assert_eq!(out.merge_state["B"].0, out.merge_state["B"].1);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn a_failure_mid_chain_falls_back_and_the_chain_continues() {
-        let steps = vec![
-            step(0, "A", "a0", "a-one"),
-            step(1, "B", "b0", "b-one"),
-            step(2, "A", "a0", "a-two"),
-            step(3, "A", "a0", "a-three"),
-        ];
-        let mut results = Vec::new();
-        for limit in [1, 4] {
-            let s = Stub {
-                delay_ms: 10,
-                fail: Some(("A".to_string(), 2)),
-                ..Default::default()
-            };
-            let out = run(&s, &steps, limit).await;
-            let fallback = fallback_merge("a0 | a-one", "a-two");
-            assert_eq!(out.after_step[2], fallback);
-            assert_eq!(out.after_step[3], format!("{fallback} | a-three"));
-            assert_eq!(out.after_step[1], "b0 | b-one");
-            results.push(out.after_step);
-        }
-        assert_eq!(results[0], results[1]);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn cancel_drops_in_flight_calls_and_reports_once() {
-        let uuids = ["e0", "e1", "e2", "e3", "e4", "e5"];
-        let steps: Vec<MergeStep> = uuids
-            .iter()
-            .enumerate()
-            .map(|(i, u)| step(i, u, "old", "new"))
-            .collect();
-        let s = stub(1_000);
-        let cancel = CancellationToken::new();
-        let cancels = AtomicUsize::new(0);
-        let trigger = {
-            let cancel = cancel.clone();
-            async move {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                cancel.cancel();
-            }
-        };
-        let (res, ()) = tokio::join!(
-            run_consolidations(
-                &s,
-                &cancel,
-                || {
-                    cancels.fetch_add(1, Ordering::SeqCst);
-                },
-                &steps,
-                4
-            ),
-            trigger
-        );
-        assert!(matches!(res, Err(Error::Cancelled)));
-        assert_eq!(cancels.load(Ordering::SeqCst), 1);
-        assert_eq!(s.started.lock().unwrap().len(), 4);
-        assert_eq!(s.inflight.load(Ordering::SeqCst), 4, "dropped mid-call");
-    }
-
     #[tokio::test]
     async fn a_cancel_before_the_first_round_makes_no_call() {
         let steps = [step(0, "A", "a0", "a1")];
@@ -507,5 +340,173 @@ mod tests {
         let s = stub(0);
         let out = run(&s, &[], 4).await;
         assert!(out.after_step.is_empty() && out.merge_state.is_empty());
+    }
+
+    /// Tests that need tokio's paused clock (`start_paused`), grouped so `scripts/cargo-test-all.sh
+    /// --only=paused` selects exactly them with the `::paused_time::` filter (#1058).
+    #[cfg(feature = "paused-time-tests")]
+    mod paused_time {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn limit_one_reproduces_the_serial_call_order() {
+            let s = stub(10);
+            let out = run(&s, &mixed_steps(), 1).await;
+            let started = s.started.lock().unwrap().clone();
+            let names: Vec<&str> = started.iter().map(|(n, _, _)| n.as_str()).collect();
+            assert_eq!(names, ["A", "B", "A", "A"]);
+            assert_eq!(s.peak.load(Ordering::SeqCst), 1);
+            assert_eq!(out.after_step[3], "a0 | a-one | a-two | a-judged");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn same_uuid_chain_is_serial_and_builds_on_each_result() {
+            for limit in [1, 4, 8] {
+                let s = stub(10);
+                let out = run(&s, &mixed_steps(), limit).await;
+                let started = s.started.lock().unwrap().clone();
+                let a: Vec<(String, String)> = started
+                    .iter()
+                    .filter(|(n, _, _)| n == "A")
+                    .map(|(_, e, i)| (e.clone(), i.clone()))
+                    .collect();
+                assert_eq!(
+                    a,
+                    [
+                        ("a0".to_string(), "a-one".to_string()),
+                        ("a0 | a-one".to_string(), "a-two".to_string()),
+                        ("a0 | a-one | a-two".to_string(), "a-judged".to_string()),
+                    ],
+                    "limit {limit}"
+                );
+                assert_eq!(
+                    out.after_step,
+                    [
+                        "a0 | a-one",
+                        "b0 | b-one",
+                        "a0 | a-one | a-two",
+                        "a0 | a-one | a-two | a-judged"
+                    ]
+                );
+                let a_state = &out.merge_state["A"];
+                assert_eq!(a_state.0, "a0");
+                assert_eq!(a_state.1, "a0 | a-one | a-two | a-judged");
+                assert_eq!(
+                    a_state.2, 4,
+                    "latest index is the maximum, not the last step's"
+                );
+                assert_eq!(out.merge_state["B"].2, 1);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn peak_in_flight_is_bounded_by_the_limit() {
+            let uuids = ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7"];
+            let steps: Vec<MergeStep> = uuids
+                .iter()
+                .enumerate()
+                .map(|(i, u)| step(i, u, "old", "new"))
+                .collect();
+            for (limit, want_peak, want_ms) in [(1, 1, 80), (4, 4, 20), (8, 8, 10), (32, 8, 10)] {
+                let s = stub(10);
+                let t0 = tokio::time::Instant::now();
+                let out = run(&s, &steps, limit).await;
+                assert_eq!(s.peak.load(Ordering::SeqCst), want_peak, "limit {limit}");
+                assert_eq!(
+                    t0.elapsed(),
+                    Duration::from_millis(want_ms),
+                    "limit {limit}"
+                );
+                assert!(out.after_step.iter().all(|x| x == "old | new"));
+            }
+            // Two entities at limit 4: the peak is 2.
+            let s = stub(10);
+            run(&s, &steps[..2], 4).await;
+            assert_eq!(s.peak.load(Ordering::SeqCst), 2);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn keep_and_use_incoming_make_no_call_and_take_no_slot() {
+            let steps = vec![
+                step(0, "A", "", "fresh"),            // UseIncoming
+                step(1, "B", "b already", "already"), // Keep (contained)
+                step(2, "C", "c0", ""),               // Keep (empty incoming)
+                step(3, "A", "", "fresh"),            // Keep: running now contains "fresh"
+                step(4, "A", "", "more"),             // Consolidate on "fresh"
+            ];
+            let s = stub(10);
+            let out = run(&s, &steps, 1).await;
+            let started = s.started.lock().unwrap().clone();
+            assert_eq!(
+                started,
+                [("A".to_string(), "fresh".to_string(), "more".to_string())]
+            );
+            assert_eq!(out.after_step[0], "fresh");
+            assert_eq!(out.after_step[1], "b already");
+            assert_eq!(out.after_step[4], "fresh | more");
+            assert_eq!(out.merge_state["A"].0, "");
+            assert_eq!(out.merge_state["B"].0, out.merge_state["B"].1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failure_mid_chain_falls_back_and_the_chain_continues() {
+            let steps = vec![
+                step(0, "A", "a0", "a-one"),
+                step(1, "B", "b0", "b-one"),
+                step(2, "A", "a0", "a-two"),
+                step(3, "A", "a0", "a-three"),
+            ];
+            let mut results = Vec::new();
+            for limit in [1, 4] {
+                let s = Stub {
+                    delay_ms: 10,
+                    fail: Some(("A".to_string(), 2)),
+                    ..Default::default()
+                };
+                let out = run(&s, &steps, limit).await;
+                let fallback = fallback_merge("a0 | a-one", "a-two");
+                assert_eq!(out.after_step[2], fallback);
+                assert_eq!(out.after_step[3], format!("{fallback} | a-three"));
+                assert_eq!(out.after_step[1], "b0 | b-one");
+                results.push(out.after_step);
+            }
+            assert_eq!(results[0], results[1]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn cancel_drops_in_flight_calls_and_reports_once() {
+            let uuids = ["e0", "e1", "e2", "e3", "e4", "e5"];
+            let steps: Vec<MergeStep> = uuids
+                .iter()
+                .enumerate()
+                .map(|(i, u)| step(i, u, "old", "new"))
+                .collect();
+            let s = stub(1_000);
+            let cancel = CancellationToken::new();
+            let cancels = AtomicUsize::new(0);
+            let trigger = {
+                let cancel = cancel.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    cancel.cancel();
+                }
+            };
+            let (res, ()) = tokio::join!(
+                run_consolidations(
+                    &s,
+                    &cancel,
+                    || {
+                        cancels.fetch_add(1, Ordering::SeqCst);
+                    },
+                    &steps,
+                    4
+                ),
+                trigger
+            );
+            assert!(matches!(res, Err(Error::Cancelled)));
+            assert_eq!(cancels.load(Ordering::SeqCst), 1);
+            assert_eq!(s.started.lock().unwrap().len(), 4);
+            assert_eq!(s.inflight.load(Ordering::SeqCst), 4, "dropped mid-call");
+        }
     }
 }

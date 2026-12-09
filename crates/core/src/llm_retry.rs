@@ -510,152 +510,6 @@ mod tests {
         (r, calls.get(), cap)
     }
 
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn retries_429_then_succeeds() {
-        let (r, calls, cap) = run(
-            RetryPolicy::default(),
-            vec![Err(E::Status(429, None)), Ok(7)],
-        )
-        .await;
-        assert_eq!(r.unwrap(), 7);
-        assert_eq!(calls, 2);
-        let ev = cap.0.lock().unwrap();
-        assert_eq!(ev.len(), 1);
-        assert_eq!(ev[0]["type"], "llm_retry");
-        assert_eq!(ev[0]["outcome"], "retry");
-        assert_eq!(ev[0]["reason"], "rate_limited");
-        assert_eq!(ev[0]["status"], 429);
-        assert_eq!(ev[0]["call"], "extract_entities");
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn gives_up_after_max_retries() {
-        let (r, calls, cap) = run(
-            RetryPolicy::default(),
-            vec![
-                Err(E::Status(429, None)),
-                Err(E::Status(429, None)),
-                Err(E::Status(429, None)),
-                Err(E::Status(429, None)),
-            ],
-        )
-        .await;
-        let f = r.unwrap_err();
-        assert_eq!(f.retries, 3);
-        assert_eq!(f.err, E::Status(429, None));
-        assert_eq!(calls, 4);
-        let ev = cap.0.lock().unwrap();
-        assert_eq!(ev.iter().filter(|e| e["outcome"] == "retry").count(), 3);
-        assert_eq!(ev.last().unwrap()["outcome"], "give_up");
-        assert_eq!(ev.last().unwrap()["status"], 429);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn zero_retries_fails_at_once() {
-        let policy = RetryPolicy {
-            max_retries: 0,
-            ..RetryPolicy::default()
-        };
-        let (r, calls, _) = run(policy, vec![Err(E::Status(429, None))]).await;
-        assert_eq!(r.unwrap_err().retries, 0);
-        assert_eq!(calls, 1);
-        let (r, calls, _) = run(policy, vec![Err(E::Transport)]).await;
-        assert_eq!(r.unwrap_err().retries, 0);
-        assert_eq!(calls, 1);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn non_retryable_fails_at_once() {
-        let (r, calls, cap) = run(RetryPolicy::default(), vec![Err(E::Fatal)]).await;
-        assert_eq!(r.unwrap_err().err, E::Fatal);
-        assert_eq!(calls, 1);
-        assert!(cap.0.lock().unwrap().is_empty());
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn mixed_causes_share_one_budget() {
-        let (r, calls, cap) = run(
-            RetryPolicy::default(),
-            vec![
-                Err(E::Transport),
-                Err(E::Status(503, None)),
-                Err(E::Transport),
-                Err(E::Status(429, None)),
-            ],
-        )
-        .await;
-        assert_eq!(r.unwrap_err().retries, 3);
-        assert_eq!(calls, 4);
-        let ev = cap.0.lock().unwrap();
-        assert_eq!(ev[0]["reason"], "transport");
-        assert!(ev[0]["status"].is_null());
-        assert_eq!(ev[1]["reason"], "rate_limited");
-        assert_eq!(ev[3]["outcome"], "give_up");
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn waits_at_least_retry_after_and_clamps_to_budget() {
-        let start = tokio::time::Instant::now();
-        let (r, _, _) = run(
-            RetryPolicy::default(),
-            vec![Err(E::Status(429, Some(Duration::from_secs(5)))), Ok(1)],
-        )
-        .await;
-        assert_eq!(r.unwrap(), 1);
-        assert!(start.elapsed() >= Duration::from_secs(5));
-
-        // A Retry-After beyond the budget waits no longer than the budget.
-        let policy = RetryPolicy {
-            max_retries: 3,
-            max_total_backoff: Duration::from_secs(10),
-        };
-        let start = tokio::time::Instant::now();
-        let (r, _, _) = run(
-            policy,
-            vec![Err(E::Status(429, Some(Duration::from_secs(900)))), Ok(1)],
-        )
-        .await;
-        assert_eq!(r.unwrap(), 1);
-        assert_eq!(start.elapsed(), Duration::from_secs(10));
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn total_backoff_budget_bounds_retries() {
-        let policy = RetryPolicy {
-            max_retries: 10,
-            max_total_backoff: Duration::from_secs(3),
-        };
-        let start = tokio::time::Instant::now();
-        let script = (0..11).map(|_| Err(E::Transport)).collect();
-        let (r, calls, _) = run(policy, script).await;
-        assert!(r.is_err());
-        assert!(start.elapsed() <= Duration::from_secs(3));
-        assert!(calls < 11);
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn dropping_the_future_mid_sleep_stops_retrying() {
-        let (ctx, _cap) = ctx();
-        let calls = std::cell::Cell::new(0usize);
-        let mut op = || {
-            calls.set(calls.get() + 1);
-            async { Err::<u32, E>(E::Status(429, Some(Duration::from_secs(20)))) }
-        };
-        let fut = retry_transient_with(RetryPolicy::default(), &ctx, &mut op, &classify, || 0.5);
-        let timed = tokio::time::timeout(Duration::from_secs(2), fut).await;
-        assert!(timed.is_err(), "the call was still sleeping when cancelled");
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(calls.get(), 1, "no attempt after cancellation");
-    }
-
     #[test]
     fn retryable_statuses() {
         assert!(is_retryable_status(429, false));
@@ -672,5 +526,151 @@ mod tests {
         assert_eq!(retries_suffix(0), "");
         assert_eq!(retries_suffix(1), " (after 1 retry)");
         assert_eq!(retries_suffix(3), " (after 3 retries)");
+    }
+
+    /// Tests that need tokio's paused clock (`start_paused`), grouped so `scripts/cargo-test-all.sh
+    /// --only=paused` selects exactly them with the `::paused_time::` filter (#1058).
+    #[cfg(feature = "paused-time-tests")]
+    mod paused_time {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn retries_429_then_succeeds() {
+            let (r, calls, cap) = run(
+                RetryPolicy::default(),
+                vec![Err(E::Status(429, None)), Ok(7)],
+            )
+            .await;
+            assert_eq!(r.unwrap(), 7);
+            assert_eq!(calls, 2);
+            let ev = cap.0.lock().unwrap();
+            assert_eq!(ev.len(), 1);
+            assert_eq!(ev[0]["type"], "llm_retry");
+            assert_eq!(ev[0]["outcome"], "retry");
+            assert_eq!(ev[0]["reason"], "rate_limited");
+            assert_eq!(ev[0]["status"], 429);
+            assert_eq!(ev[0]["call"], "extract_entities");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn gives_up_after_max_retries() {
+            let (r, calls, cap) = run(
+                RetryPolicy::default(),
+                vec![
+                    Err(E::Status(429, None)),
+                    Err(E::Status(429, None)),
+                    Err(E::Status(429, None)),
+                    Err(E::Status(429, None)),
+                ],
+            )
+            .await;
+            let f = r.unwrap_err();
+            assert_eq!(f.retries, 3);
+            assert_eq!(f.err, E::Status(429, None));
+            assert_eq!(calls, 4);
+            let ev = cap.0.lock().unwrap();
+            assert_eq!(ev.iter().filter(|e| e["outcome"] == "retry").count(), 3);
+            assert_eq!(ev.last().unwrap()["outcome"], "give_up");
+            assert_eq!(ev.last().unwrap()["status"], 429);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn zero_retries_fails_at_once() {
+            let policy = RetryPolicy {
+                max_retries: 0,
+                ..RetryPolicy::default()
+            };
+            let (r, calls, _) = run(policy, vec![Err(E::Status(429, None))]).await;
+            assert_eq!(r.unwrap_err().retries, 0);
+            assert_eq!(calls, 1);
+            let (r, calls, _) = run(policy, vec![Err(E::Transport)]).await;
+            assert_eq!(r.unwrap_err().retries, 0);
+            assert_eq!(calls, 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn non_retryable_fails_at_once() {
+            let (r, calls, cap) = run(RetryPolicy::default(), vec![Err(E::Fatal)]).await;
+            assert_eq!(r.unwrap_err().err, E::Fatal);
+            assert_eq!(calls, 1);
+            assert!(cap.0.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn mixed_causes_share_one_budget() {
+            let (r, calls, cap) = run(
+                RetryPolicy::default(),
+                vec![
+                    Err(E::Transport),
+                    Err(E::Status(503, None)),
+                    Err(E::Transport),
+                    Err(E::Status(429, None)),
+                ],
+            )
+            .await;
+            assert_eq!(r.unwrap_err().retries, 3);
+            assert_eq!(calls, 4);
+            let ev = cap.0.lock().unwrap();
+            assert_eq!(ev[0]["reason"], "transport");
+            assert!(ev[0]["status"].is_null());
+            assert_eq!(ev[1]["reason"], "rate_limited");
+            assert_eq!(ev[3]["outcome"], "give_up");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn waits_at_least_retry_after_and_clamps_to_budget() {
+            let start = tokio::time::Instant::now();
+            let (r, _, _) = run(
+                RetryPolicy::default(),
+                vec![Err(E::Status(429, Some(Duration::from_secs(5)))), Ok(1)],
+            )
+            .await;
+            assert_eq!(r.unwrap(), 1);
+            assert!(start.elapsed() >= Duration::from_secs(5));
+
+            // A Retry-After beyond the budget waits no longer than the budget.
+            let policy = RetryPolicy {
+                max_retries: 3,
+                max_total_backoff: Duration::from_secs(10),
+            };
+            let start = tokio::time::Instant::now();
+            let (r, _, _) = run(
+                policy,
+                vec![Err(E::Status(429, Some(Duration::from_secs(900)))), Ok(1)],
+            )
+            .await;
+            assert_eq!(r.unwrap(), 1);
+            assert_eq!(start.elapsed(), Duration::from_secs(10));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn total_backoff_budget_bounds_retries() {
+            let policy = RetryPolicy {
+                max_retries: 10,
+                max_total_backoff: Duration::from_secs(3),
+            };
+            let start = tokio::time::Instant::now();
+            let script = (0..11).map(|_| Err(E::Transport)).collect();
+            let (r, calls, _) = run(policy, script).await;
+            assert!(r.is_err());
+            assert!(start.elapsed() <= Duration::from_secs(3));
+            assert!(calls < 11);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn dropping_the_future_mid_sleep_stops_retrying() {
+            let (ctx, _cap) = ctx();
+            let calls = std::cell::Cell::new(0usize);
+            let mut op = || {
+                calls.set(calls.get() + 1);
+                async { Err::<u32, E>(E::Status(429, Some(Duration::from_secs(20)))) }
+            };
+            let fut =
+                retry_transient_with(RetryPolicy::default(), &ctx, &mut op, &classify, || 0.5);
+            let timed = tokio::time::timeout(Duration::from_secs(2), fut).await;
+            assert!(timed.is_err(), "the call was still sleeping when cancelled");
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            assert_eq!(calls.get(), 1, "no attempt after cancellation");
+        }
     }
 }

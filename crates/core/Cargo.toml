@@ -48,7 +48,10 @@ windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
 # tokio's `test-util` (paused clock) for the tests that use `start_paused`. It is a feature, not
 # a dev-dependency, because a dev-dependency feature unifies into every `cargo test` build and
 # forced the whole tokio-dependent graph to compile twice (#1021 / ADR-1021). Run those tests
-# with scripts/cargo-test-all.sh.
+# with scripts/cargo-test-all.sh (`--only=paused` for just them; CI's parallel `paused-time` job,
+# #1058). The 25 lib unit tests live in a `#[cfg(feature = "paused-time-tests")] mod paused_time`
+# inside each `mod tests` that has them: that name is what the paused pass filters on, and
+# scripts/assert-paused-time-coverage.sh fails CI if a `start_paused` test sits anywhere else.
 paused-time-tests = ["tokio/test-util"]
 
 [dev-dependencies]
@@ -105,7 +108,8 @@ harness = false
 name = "basic_ingest"
 
 # #1021 / ADR-1021: needs tokio's paused clock (`start_paused`), i.e. the `paused-time-tests`
-# feature. Built only when the feature is on, so the main test build keeps the release features.
+# feature. Built only when the feature is on, so the main test build keeps the release features;
+# run by the `paused-time` CI job (`scripts/cargo-test-all.sh --only=paused`), not `build-release`.
 [[test]]
 name = "extractor_retry"
 required-features = ["paused-time-tests"]

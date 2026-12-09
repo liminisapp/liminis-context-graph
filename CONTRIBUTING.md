@@ -46,7 +46,13 @@ cargo clippy --all-targets -- -D warnings
 All three must pass. `scripts/cargo-test-all.sh` is `cargo test` plus the paused-time tests (the ones
 using `start_paused`), which need tokio's `test-util` and so live behind the lcg-core feature
 `paused-time-tests` (ADR-1021); a plain `cargo test` skips them: the paused-time unit tests in `src/` compile out (one `ignored` stub per module marks where) and `extractor_retry` is not built at all (`required-features`), so it shows nothing. Run one
-of them with `cargo test -p lcg-core --features paused-time-tests --lib <name>` (or `--test extractor_retry`). Measured on a worktree with a warm `target/debug` cache: ~8.6 minutes total
+of them with `cargo test -p lcg-core --features paused-time-tests --lib <name>` (or `--test extractor_retry`).
+The paused pass runs only those tests, not the rest of the lib suite: the 25 unit tests sit in a
+`#[cfg(feature = "paused-time-tests")] mod paused_time` inside each `mod tests` that has any, and the pass
+selects them with the `::paused_time::` filter. **Put a new `start_paused` unit test in that module**;
+`scripts/assert-paused-time-coverage.sh` (run by CI's `paused-time` job) fails if the count of
+`start_paused` tests in `crates/core/src` differs from the count that ran. `--only=suite` or `--only=paused`
+runs one half (CI runs them in separate jobs; no flag runs both, as the gate does). Measured on a worktree with a warm `target/debug` cache: ~8.6 minutes total
 (`cargo test` is the dominant cost at ~8.5 min; `fmt` and `clippy` are each under 10s once `test`
 has already built the debug artifacts) — inside the ~10-minute foreground-call budget documented
 in `CLAUDE.md`. This gate deliberately does **not** include a release build or `cargo bench`: CI's
