@@ -262,6 +262,13 @@ impl Report {
                 .unwrap_or_else(|| "n/a".to_string())
         };
         for c in &self.candidates {
+            // #1031: the reference is the comparison anchor, never judged against itself, so
+            // its judged fields are null by design — say so rather than imply a missing judge.
+            let is_unjudged_reference = c.backend_name == self.reference_backend
+                && c.judged_entity_f1.is_none()
+                && c.judged_edge_f1.is_none()
+                && c.judged_summary_f1.is_none()
+                && c.judge_errors == 0;
             out.push_str(&format!(
                 "== {} ==\n  chunks run: {}  chunks scored: {}  errors: {} ({:.1}%)\n  \
                  latency p50/p95/p99 (ms): {}/{}/{}\n  \
@@ -320,6 +327,16 @@ impl Report {
                     v.edges_checked,
                     v.edge_violation_rate * 100.0,
                 ));
+            }
+            if is_unjudged_reference {
+                out.push_str(&format!(
+                    "  strict F1 — entities: {:.3}  edges: {:.3}\n  \
+                     judged F1: not applicable — reference backend (the comparison anchor is \
+                     not judged against itself)\n",
+                    c.strict_entity_f1, c.strict_edge_f1,
+                ));
+                out.push('\n');
+                continue;
             }
             out.push_str(&format!(
                 "  strict F1 — entities: {:.3}  edges: {:.3}\n  \
@@ -559,6 +576,25 @@ mod tests {
         assert!(out.contains("0.978"));
         assert!(out.contains("n/a"));
         assert!(out.contains("chunks scored"));
+    }
+
+    #[test]
+    fn human_readable_labels_unjudged_reference_as_not_applicable() {
+        let mut report = sample_report();
+        let c = &mut report.candidates[0];
+        c.judged_entity_f1 = None;
+        c.judged_entity_precision = None;
+        c.judged_entity_recall = None;
+        c.judged_edge_f1 = None;
+        c.judged_edge_precision = None;
+        c.judged_edge_recall = None;
+        c.judged_summary_f1 = None;
+        let out = report.render_human_readable();
+        assert!(
+            out.contains("reference backend (the comparison anchor"),
+            "{out}"
+        );
+        assert!(!out.contains("judged entities"), "{out}");
     }
 
     // ── truncated (#306 FR-005/FR-006/SC-002) ──────────────────────────────────────

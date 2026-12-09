@@ -130,6 +130,8 @@ case this issue promises not to touch (FR-003/User Story 2).
 
 ## Consequences
 
+> **Extended by ADR-1026 (issue #1026):** files that Rust reads with `include_str!`/`include_bytes!` (three docs pages, prompts, the pricing table, eval fixtures) are named in `CODE_PATTERN`, and `check-include-sites.sh` fails CI when a new one is not.
+
 - A docs-only PR's `build-lbug` and `test` jobs report conclusion "Skipped" rather than
   running for 15–18 minutes; the required `test (ubuntu-latest)` check still posts (as
   passing), so branch protection is satisfied — not merely absent a pending check.

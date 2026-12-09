@@ -26,7 +26,7 @@ use lcg_eval::report::{
     validate_recorded_cassette, validate_recorded_cassettes_distinct, PairwiseReportEntry, Report,
 };
 use lcg_eval::runner::{run_backend, BackendRunResult, CountingSink};
-use lcg_eval::scoring::score_candidate;
+use lcg_eval::scoring::score_candidates;
 
 #[tokio::main]
 async fn main() {
@@ -100,9 +100,26 @@ async fn run(cli: Args) -> Result<(), String> {
         corpus_path.display()
     );
 
+    // #1031: loaded before the plan resolves — cassette keys (hence coverage) depend on it.
+    // FR-001: load the ontology once (if given) and thread it through every backend's
+    // extraction calls. FR-002: a missing/malformed/empty ontology file is a loud usage
+    // error here, never a silent fallback to freeform.
+    let ontology: Option<Ontology> = match &cli.ontology {
+        Some(path) => Some(
+            load_ontology_from_path(std::path::Path::new(path), cli.ontology_mode.clone())
+                .map_err(|e| format!("--ontology {path}: {e}"))?,
+        ),
+        None => None,
+    };
+    // FR-003: record which regime produced this report.
+    let ontology_mode_label = match &ontology {
+        Some(o) => o.mode.to_string(),
+        None => "freeform".to_string(),
+    };
+
     // FR-001/User Story 2: `--dry-run` and the real run both resolve through `plan::resolve`
     // so a preview can never drift from what a real run would actually do (ADR-0052).
-    let resolved = resolve_plan(&cli, chunks.len());
+    let resolved = resolve_plan(&cli, &chunks, ontology.as_ref());
     if cli.dry_run {
         println!("{}", render_plan(&resolved));
         return Ok(());
@@ -120,13 +137,13 @@ async fn run(cli: Args) -> Result<(), String> {
             violations
         ));
     }
-    // FR-005: a coverage shortfall shrinks the sample but never aborts (see plan.rs's module
-    // doc) — noted here so it's visible even outside --dry-run.
+    // FR-005: a coverage shortfall shrinks the sample and only aborts under --min-coverage
+    // (see plan.rs's module doc) — noted here so it's visible even outside --dry-run.
     for b in &resolved.backends {
         if let Some(shortfall) = b.coverage_shortfall {
             eprintln!(
-                "lcg-eval: NOTE backend '{}' cassette covers {shortfall} fewer chunk(s) than \
-                 the requested scope ({})",
+                "lcg-eval: NOTE backend '{}' cassette has no entry for {shortfall} of the \
+                 requested chunks ({})",
                 b.name, resolved.scope_label
             );
         }
@@ -137,22 +154,6 @@ async fn run(cli: Args) -> Result<(), String> {
         .reference
         .clone()
         .expect("parse_args always sets reference");
-
-    // FR-001: load the ontology once (if given) and thread it through every backend's
-    // extraction calls. FR-002: a missing/malformed/empty ontology file is a loud usage
-    // error here, never a silent fallback to freeform.
-    let ontology: Option<Ontology> = match &cli.ontology {
-        Some(path) => Some(
-            load_ontology_from_path(std::path::Path::new(path), cli.ontology_mode.clone())
-                .map_err(|e| format!("--ontology {path}: {e}"))?,
-        ),
-        None => None,
-    };
-    // FR-003: record which regime produced this report.
-    let ontology_mode_label = match &ontology {
-        Some(o) => o.mode.to_string(),
-        None => "freeform".to_string(),
-    };
 
     let mut run_results: Vec<BackendRunResult> = Vec::new();
     // #1010: each recording backend's writer, kept so the post-run count check can add the
@@ -252,19 +253,15 @@ async fn run(cli: Args) -> Result<(), String> {
         judge_client.as_deref()
     };
 
-    let mut candidates = Vec::new();
-    for run_result in &run_results {
-        candidates.push(
-            score_candidate(
-                run_result,
-                &reference_result,
-                reference_judge_client,
-                &judge_cache,
-                &cli.judge_model,
-            )
-            .await?,
-        );
-    }
+    let candidates = score_candidates(
+        &run_results,
+        &reference_name,
+        &reference_result,
+        reference_judge_client,
+        &judge_cache,
+        &cli.judge_model,
+    )
+    .await?;
 
     // FR-008/FR-009: pairwise mode covers every configured backend pair, reusing the same
     // `run_results` already produced above — zero additional extraction calls. `None` (not

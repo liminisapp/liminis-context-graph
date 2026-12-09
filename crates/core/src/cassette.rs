@@ -108,6 +108,13 @@ fn extract_request_value(opts: &ExtractOptions<'_>) -> Value {
     value
 }
 
+/// The cassette key a `RecordingExtractor`/`ReplayingExtractor` uses for an `extract` call with
+/// these options (#1031). Public so `lcg-eval`'s coverage guard computes exactly the key replay
+/// will look up — one key function, no copy that can drift.
+pub fn extract_request_key(opts: &ExtractOptions<'_>) -> String {
+    request_key(&extract_request_value(opts))
+}
+
 fn classify_entities_request_value(
     entities: &[(&str, &str)],
     allowed_types: Option<&[String]>,
@@ -661,7 +668,7 @@ impl Extractor for ReplayingExtractor {
         &'a self,
         opts: ExtractOptions<'a>,
     ) -> BoxFuture<'a, Result<ExtractionOutcome, Error>> {
-        let key = request_key(&extract_request_value(&opts));
+        let key = extract_request_key(&opts);
         Box::pin(async move {
             let response = self.pop("extract", &key)?;
             Ok(serde_json::from_value(response)?)
@@ -775,6 +782,15 @@ mod tests {
         o.document_context = Some("<DOCUMENT_CONTEXT>\nTitle: T\n</DOCUMENT_CONTEXT>");
         let b = request_key(&extract_request_value(&o));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn extract_request_key_matches_internal_key() {
+        let o = opts("Alice works at Acme.");
+        assert_eq!(
+            extract_request_key(&o),
+            request_key(&extract_request_value(&o))
+        );
     }
 
     #[test]

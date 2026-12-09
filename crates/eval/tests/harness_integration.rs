@@ -26,6 +26,7 @@ use lcg_eval::judge_cache::{cache_key, JudgeCache};
 use lcg_eval::metrics::entity_strict_prf1;
 use lcg_eval::pairwise::{score_pair_axis, PairwiseAxis};
 use lcg_eval::runner::{run_backend, CountingSink};
+use lcg_eval::scoring::score_candidates;
 
 /// FR-005's committed ontology fixture, alongside the #217 corpus fixture.
 fn ontology_fixture_path() -> std::path::PathBuf {
@@ -970,4 +971,146 @@ async fn pairwise_chunk_missing_on_one_side_is_skipped_not_scored_as_loss_fr010(
         1,
         "the skipped chunk must never contribute to wins/losses/ties"
     );
+}
+
+// ── #1031: the reference is never judged against itself ─────────────────────────
+
+fn ok_extractor() -> Arc<dyn Extractor> {
+    Arc::new(SelectivelyFailingExtractor {
+        fail_marker: "\u{0}never",
+    })
+}
+
+#[tokio::test]
+async fn reference_mode_judges_only_non_reference_backends() {
+    let chunks = vec![chunk("A", "prose a"), chunk("B", "prose b")];
+    let mut runs = Vec::new();
+    for name in ["baseline", "candidate", "qwen"] {
+        runs.push(
+            run_backend(
+                name,
+                ok_extractor(),
+                Arc::new(CountingSink::new()),
+                &chunks,
+                None,
+            )
+            .await,
+        );
+    }
+    let dir = TempDir::new().unwrap();
+    let cache = JudgeCache::load(dir.path().join("cache.jsonl")).unwrap();
+    let judge = CountingJudgeClient::new(JudgeVerdict::default());
+    let reports = score_candidates(
+        &runs,
+        "baseline",
+        &runs[0],
+        Some(&judge as &dyn JudgeClient),
+        &cache,
+        "judge-model",
+    )
+    .await
+    .unwrap();
+
+    // Two non-reference backends x 2 chunks x (entities + edges + summaries) at most; the
+    // reference's self-comparison contributes none. The cache dedups identical operands, so
+    // assert on the reference's report rather than a brittle exact count.
+    assert_eq!(reports.len(), 3);
+    let reference = reports
+        .iter()
+        .find(|r| r.backend_name == "baseline")
+        .unwrap();
+    assert!(reference.judged_entity_f1.is_none());
+    assert!(reference.judged_edge_f1.is_none());
+    assert!(reference.judged_summary_f1.is_none());
+    assert_eq!(reference.judge_errors, 0);
+    assert_eq!(
+        reference.strict_entity_f1, 1.0,
+        "strict F1 is still computed"
+    );
+    for other in reports.iter().filter(|r| r.backend_name != "baseline") {
+        assert!(other.judged_entity_f1.is_some(), "{}", other.backend_name);
+    }
+    assert!(judge.calls.load(Ordering::SeqCst) > 0);
+}
+
+#[tokio::test]
+async fn baseline_only_run_makes_zero_judge_calls() {
+    let chunks = vec![chunk("A", "prose a"), chunk("B", "prose b")];
+    let run = run_backend(
+        "baseline",
+        ok_extractor(),
+        Arc::new(CountingSink::new()),
+        &chunks,
+        None,
+    )
+    .await;
+    let dir = TempDir::new().unwrap();
+    let cache = JudgeCache::load(dir.path().join("cache.jsonl")).unwrap();
+    let judge = CountingJudgeClient::new(JudgeVerdict::default());
+    let reports = score_candidates(
+        std::slice::from_ref(&run),
+        "baseline",
+        &run,
+        Some(&judge as &dyn JudgeClient),
+        &cache,
+        "judge-model",
+    )
+    .await
+    .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(judge.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(judge.pairwise_calls.load(Ordering::SeqCst), 0);
+    assert!(
+        !dir.path().join("cache.jsonl").exists()
+            || std::fs::read_to_string(dir.path().join("cache.jsonl"))
+                .unwrap()
+                .is_empty(),
+        "no judge cache entries may be produced"
+    );
+}
+
+// ── #1031: coverage guard agrees with what recording actually writes ─────────────
+
+#[tokio::test]
+async fn recorded_cassette_is_fully_covered_by_the_plan_guard() {
+    use lcg_eval::cli::{parse_args, CliMode};
+    use lcg_eval::plan::resolve;
+
+    let chunks = vec![
+        chunk("A", "prose a"),
+        chunk("B", "prose b"),
+        chunk("C", "prose c"),
+    ];
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("rec.jsonl");
+    let writer = Arc::new(CassetteWriter::open(&path).unwrap());
+    let recording: Arc<dyn Extractor> =
+        Arc::new(RecordingExtractor::new(ok_extractor(), "mock", "m", writer));
+    run_backend("x", recording, Arc::new(CountingSink::new()), &chunks, None).await;
+
+    let argv: Vec<String> = [
+        "--backend",
+        &format!("x=cassette:path={}", path.display()),
+        "--min-coverage",
+        "100",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let CliMode::Run(args) = parse_args(&argv).unwrap() else {
+        panic!("expected Run");
+    };
+    let plan = resolve(&args, &chunks, None);
+    assert!(
+        plan.guard_violations.is_empty(),
+        "{:?}",
+        plan.guard_violations
+    );
+    assert_eq!(plan.backends[0].covered, Some(3));
+
+    // A larger requested selection than was recorded is refused.
+    let mut more = chunks.clone();
+    more.push(chunk("D", "prose d"));
+    let plan = resolve(&args, &more, None);
+    assert_eq!(plan.guard_violations.len(), 1);
 }

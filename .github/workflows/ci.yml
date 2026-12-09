@@ -102,6 +102,14 @@ jobs:
       - name: Check the classification patterns
         run: .github/actions/classify-changes/test-patterns.sh
 
+      # #1026: every file Rust reads with include_str!/include_bytes! must be matched
+      # by CODE_PATTERN, so editing a doc a test parses cannot take the docs-only
+      # fast path. Same placement and reasoning as the step above.
+      - name: Check compile-time reads are classified code-relevant
+        run: |
+          .github/actions/classify-changes/test-include-sites.sh
+          .github/actions/classify-changes/check-include-sites.sh
+
       - name: Classify diff (docs-only vs code-touching)
         id: classify
         uses: ./.github/actions/classify-changes
