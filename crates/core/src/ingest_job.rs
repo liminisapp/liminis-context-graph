@@ -515,6 +515,26 @@ mod tests {
         json!({"index": i, "kind": "chunk", "status": status})
     }
 
+    /// Paused-clock tests (#1021 / ADR-1021, #1058): selected by CI with the `::paused_time::`
+    /// filter, so every `start_paused` test lives in this module.
+    #[cfg(feature = "paused-time-tests")]
+    mod paused_time {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn finished_jobs_expire_after_the_ttl() {
+            let jobs = IngestJobs::default();
+            let root = CancellationToken::new();
+            let (id, _) = jobs.start(1, 1, &root).unwrap();
+            jobs.finish(&id, &json!({"success": true, "duration_seconds": 0.0}));
+            tokio::time::advance(FINISHED_JOB_TTL + Duration::from_secs(1)).await;
+            assert!(matches!(
+                jobs.snapshot(&id, 0, None),
+                Err(Error::InvalidArgument(_))
+            ));
+        }
+    }
+
     #[test]
     fn second_start_is_refused_naming_the_running_job() {
         let jobs = IngestJobs::default();
@@ -585,20 +605,6 @@ mod tests {
         }
         assert!(jobs.snapshot(&ids[0], 0, None).is_err(), "oldest pruned");
         assert!(jobs.snapshot(ids.last().unwrap(), 0, None).is_ok());
-    }
-
-    #[cfg(feature = "paused-time-tests")]
-    #[tokio::test(start_paused = true)]
-    async fn finished_jobs_expire_after_the_ttl() {
-        let jobs = IngestJobs::default();
-        let root = CancellationToken::new();
-        let (id, _) = jobs.start(1, 1, &root).unwrap();
-        jobs.finish(&id, &json!({"success": true, "duration_seconds": 0.0}));
-        tokio::time::advance(FINISHED_JOB_TTL + Duration::from_secs(1)).await;
-        assert!(matches!(
-            jobs.snapshot(&id, 0, None),
-            Err(Error::InvalidArgument(_))
-        ));
     }
 
     #[test]
