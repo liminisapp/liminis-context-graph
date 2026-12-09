@@ -31,6 +31,11 @@ pub struct StructuredOutputCounts {
     /// from `recovered` (a whole-body defensive re-parse) and takes precedence over it when a
     /// response is both defensively re-parsed and has dropped items, per #342 FR-006.
     pub salvaged: u64,
+    /// Responses whose `entities`/`edges` array arrived string-encoded and was decoded (#1056).
+    /// Counted from the separate `StructuredOutputRepair` event, *not* an `outcome`, so it is
+    /// orthogonal to the fields above and deliberately excluded from `total()`: a repaired
+    /// response is still tallied once, as `clean`/`recovered`/`salvaged`.
+    pub decoded_string_array: u64,
 }
 
 impl StructuredOutputCounts {
@@ -227,6 +232,11 @@ impl TelemetrySink for CountingSink {
                     "salvaged" => counts.salvaged += 1,
                     _ => {}
                 }
+            }
+            TelemetryEvent::StructuredOutputRepair { repair, .. }
+                if repair == "decoded_string_array" =>
+            {
+                self.counts.lock().unwrap().decoded_string_array += 1;
             }
             TelemetryEvent::ExtractionTruncated {
                 retry_succeeded, ..
@@ -540,6 +550,35 @@ mod tests {
 
         assert_eq!(sink.snapshot().total(), 1);
         assert_eq!(sink.truncated_snapshot().total(), 1);
+    }
+
+    #[test]
+    fn counting_sink_counts_repair_events_without_changing_total() {
+        let sink = CountingSink::new();
+        sink.emit(TelemetryEvent::StructuredOutputParse {
+            ts_ms: 0,
+            model: "test".to_string(),
+            call_type: "entities".to_string(),
+            outcome: "clean".to_string(),
+        });
+        sink.emit(TelemetryEvent::StructuredOutputRepair {
+            ts_ms: 0,
+            model: "test".to_string(),
+            call_type: "entities".to_string(),
+            repair: "decoded_string_array".to_string(),
+        });
+        // An unrecognised repair value is ignored rather than miscounted.
+        sink.emit(TelemetryEvent::StructuredOutputRepair {
+            ts_ms: 0,
+            model: "test".to_string(),
+            call_type: "edges".to_string(),
+            repair: "something_else".to_string(),
+        });
+
+        let counts = sink.snapshot();
+        assert_eq!(counts.decoded_string_array, 1);
+        assert_eq!(counts.clean, 1);
+        assert_eq!(counts.total(), 1, "a repair is not an outcome in the tally");
     }
 
     fn mixed_vocab_extraction() -> ExtractionResult {

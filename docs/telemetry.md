@@ -226,11 +226,40 @@ usable as-is.
 | `outcome` | string | `"clean"` (valid JSON as returned), `"recovered"` (needed fence/prefix stripping; OpenAI-compatible path only, since Anthropic tool-use responses are never fence-wrapped), `"salvaged"` (parsed, but one or more items were dropped by per-item salvage; takes precedence over `"recovered"`), `"malformed"` (not valid JSON at all), or `"schema_invalid"` (valid JSON that failed schema/field validation on a genuinely required field, [ADR-0314](adr/0314-missing-summary-salvage-and-schema-invalid-classification.md)) |
 
 A high `"recovered"`, `"salvaged"` or `"malformed"` rate is the main signal that a local model is a
-poor fit for extraction.
+poor fit for extraction. A string-encoded array that was repaired is reported separately, by
+[`structured_output_repair`](#structured_output_repair).
 
 Example:
 ```json
 {"type":"structured_output_parse","ts_ms":1716100000060,"model":"qwen3.6-27b","call_type":"edges","outcome":"recovered"}
+```
+
+### `structured_output_repair`
+
+Emitted *in addition to* the normal `structured_output_parse` event (#1056) when a recoverable
+defect in the model's output was repaired before parsing. Today the only repair is
+`"decoded_string_array"`: some Claude models occasionally return a nested array tool parameter as
+a JSON-encoded string (`{"entities": "[{\"name\": …}]"}`) instead of a real array. The extractor
+decodes that string once, and only if it holds a JSON array; the items then go through the normal
+per-item salvage. Any other string (an object, invalid JSON, a non-array value, a double-encoded
+string) is not repaired and still fails as `"schema_invalid"`.
+
+It is a separate event rather than an `outcome` value so the repair is never hidden by `"salvaged"`
+or `"recovered"`: a response that was both fence-recovered or salvaged *and* string-array decoded
+reports both. A repaired response is a success, so it is never retried and writes no
+`extraction_failure` record.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `model` | string | Model that produced the response |
+| `call_type` | string | `"entities"` or `"edges"` |
+| `repair` | string | `"decoded_string_array"` |
+
+The `lcg-eval` report counts these as `structured_output.decoded_string_array`.
+
+Example:
+```json
+{"type":"structured_output_repair","ts_ms":1716100000061,"model":"claude-haiku-5-5","call_type":"entities","repair":"decoded_string_array"}
 ```
 
 ### `entities_missing_summary`

@@ -107,12 +107,26 @@ pub enum TelemetryEvent {
     /// precedence over `"recovered"` when a response is both defensively re-parsed and has
     /// dropped items — the two are orthogonal axes (whole-body re-parse vs. per-item defects),
     /// and a single `outcome` string can't represent both, so item-level data loss is treated as
-    /// the more actionable signal. `call_type` is `"entities"` or `"edges"`.
+    /// the more actionable signal. A repaired response additionally emits a
+    /// [`TelemetryEvent::StructuredOutputRepair`]. `call_type` is `"entities"` or `"edges"`.
     StructuredOutputParse {
         ts_ms: u64,
         model: String,
         call_type: String,
         outcome: String,
+    },
+    /// Emitted *in addition to* a normal `StructuredOutputParse` event when a structurally
+    /// recoverable defect in the model output was repaired before parsing (#1056). Today the only
+    /// `repair` value is `"decoded_string_array"`: the `entities`/`edges` array arrived as a
+    /// JSON-encoded string and was decoded once. Kept as a separate event, not an `outcome`
+    /// value, so the repair is never hidden by `"salvaged"` or `"recovered"` — the orthogonal
+    /// axes ADR-0342 §5 noted a single `outcome` string cannot represent. `call_type` is
+    /// `"entities"` or `"edges"`.
+    StructuredOutputRepair {
+        ts_ms: u64,
+        model: String,
+        call_type: String,
+        repair: String,
     },
     /// The heavier, complete-body sibling of `ExtractionTruncated`/`StructuredOutputParse`
     /// (#306 FR-001/FR-002) — emitted at all three extraction-call failure sites (HTTP error,
