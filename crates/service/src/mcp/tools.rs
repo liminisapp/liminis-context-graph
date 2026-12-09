@@ -771,8 +771,15 @@ pub fn registry() -> Vec<ToolSpec> {
                            `belief_aware` (default on in both modes; send `false` to opt out, or \
                            set LCG_PASSAGE_BELIEF_AWARE=off on the service to restore the old \
                            default) ranks a derived page below the primary note it cites and a \
-                           superseded passage below its successor; demoted passages can have \
-                           a lower `score` as well as a later position. Each result includes the `attributes` (issue \
+                           superseded passage below its successor (just below, by a margin of \
+                           about 1e-9: the `score` is not materially lowered). Passages whose \
+                           episode has been superseded (a revised chunk's old text, a replaced \
+                           document) are left out by default, in every mode and whatever \
+                           `belief_aware` says; send `include_superseded: true` to get them \
+                           back, each marked `belief: \"superseded\"` with `superseded_at`, \
+                           `superseded_by` and `supersession_reason`. Every result carries \
+                           `belief` (`current` or `superseded`) whenever it is known; a revised \
+                           chunk keeps its `name`, so cite by `uuid`, not by `name`. Each result includes the `attributes` (issue \
                            #528) of the episode it belongs to — no separate per-episode fetch \
                            is needed to obtain them. Each result also carries the `origin` \
                            (issue #752) of its episode, and `origins` restricts results to \
@@ -853,12 +860,25 @@ pub fn registry() -> Vec<ToolSpec> {
                             "type": "boolean",
                             "description": "Belief-aware re-ranking: a `derived`/`answer` passage \
                                 ranks below the `primary`/`external` note it cites by \
-                                [[wikilink]], and a superseded passage below its successor. \
-                                Superseded passages are demoted, never dropped. Default: true in \
-                                both modes (issue #806). `false` restores the previous, \
-                                non-belief ordering; omitted, the service default applies \
-                                (LCG_PASSAGE_BELIEF_AWARE=off turns the default off; an \
+                                [[wikilink]], and a superseded passage below its successor \
+                                (relevant only with `include_superseded`; by default superseded \
+                                passages are excluded). Default: true in both modes (issue \
+                                #806). `false` restores the previous, non-belief ordering and \
+                                does not affect the exclusion; omitted, the service default \
+                                applies (LCG_PASSAGE_BELIEF_AWARE=off turns the default off; an \
                                 explicit value here always wins)."
+                        },
+                        "include_superseded": {
+                            "type": "boolean", "default": false,
+                            "description": "Return passages whose episode is no longer believed \
+                                (a revised chunk's old text, a retired or replaced document, an \
+                                uncommitted document revision). Default false: they are left \
+                                out before `num_results` is applied, in every mode and whether \
+                                or not `belief_aware` is on. A superseded passage then carries \
+                                `belief: \"superseded\"`, `superseded_at`, `superseded_by` and \
+                                `supersession_reason`, and with `belief_aware` ranks just below \
+                                its successor. A supersession scheduled for a future instant is \
+                                still believed and is returned either way."
                         },
                         "group_ids": group_ids_prop(),
                         "origins": origins_prop(),

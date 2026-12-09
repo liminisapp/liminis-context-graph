@@ -287,10 +287,21 @@ Two searches, for two questions.
 | `num_results` | Default 10, at most 100. Ask for what you will show. |
 | `min_score` | The floor on the vector cosine similarity (0.0 to 1.0). Omit it to use the operator's default (`LCG_SEARCH_MIN_SCORE`, **0.5** when unset; `knowledge_status` reports it as `search_min_score_default`). Your explicit value, including `0.0`, always wins. |
 | `mode` | `vector` or `hybrid`; omit it to use the server default. In `hybrid`, `score` is a rank-only value (at most about 0.023) and is **not** a relevance. Use `similarity` (the cosine, present when the vector leg matched) and `legs` to judge a hit. `min_score` does not stop lexical-only hits. |
+| `include_superseded` | Leave it unset (`false`) when you answer from the passages: text that a revision or a replacing document has superseded is **left out**, so you never quote replaced text. Send `true` for a history or audit view; each superseded passage is then marked (below). Feature `passages_exclude_superseded`. |
 
 The result is `{passages, count}`. Each passage carries the `attributes` and `origin` of its
-episode, so there is no second fetch for them. Superseded passages are still returned (ranked
-below their successor); see [Hybrid passage search](ipc-mcp-reference.md#hybrid-passage-search-knowledge_search_passages-issue-789).
+episode, so there is no second fetch for them. Every passage also carries `belief` (`current` or
+`superseded`). Since 0.25.0 superseded passages are **not returned by default**, whatever
+`belief_aware` says; see [Hybrid passage search](ipc-mcp-reference.md#hybrid-passage-search-knowledge_search_passages-issue-789).
+
+**Citing passages after revisions.** A revised chunk keeps its `name`, so with
+`include_superseded: true` the current passage and the replaced one share it. Cite and de-duplicate
+by `uuid` (and `source_file` plus `chunk_id`), and read `belief` to tell them apart: quote only
+`belief: "current"` text. A superseded passage also carries `superseded_at`, `superseded_by` (the
+superseding episode's `uuid`, or the replacing document's `doc_id`) and `supersession_reason`. A
+supersession scheduled for a future instant is still current and is returned either way. Do not
+infer currency from `score`: a superseded passage ranks just below its successor by a margin of
+about 1e-9.
 
 **Entities: "what do I know about X?"** `knowledge_find_entities` finds entities by name or
 meaning and returns each one's `uuid`. Set `group_ids` and `num_results` (`num_results`, not

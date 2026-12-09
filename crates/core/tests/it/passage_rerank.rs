@@ -226,11 +226,11 @@ async fn default_call_is_unchanged_even_with_stages_configured() {
     let obj = after.as_object().unwrap();
     assert!(obj.contains_key("passages") && obj.contains_key("count"));
     assert!(!obj.contains_key("rerank") && !obj.contains_key("expansion"));
+    // Since #1054 every passage states its belief, reranked or not; only `rerank_score` is
+    // specific to the stage.
     for p in after["passages"].as_array().unwrap() {
-        assert!(
-            p.get("rerank_score").is_none() && p.get("belief").is_none(),
-            "{p}"
-        );
+        assert!(p.get("rerank_score").is_none(), "{p}");
+        assert_eq!(p["belief"], json!("current"), "{p}");
     }
 }
 
@@ -412,7 +412,14 @@ async fn superseded_document_cannot_outrank_its_replacement() {
     // The superseded note matches the query far better than its replacement.
     let rr = Arc::new(by_chunk(&[("old", 9.0), ("new", -6.0)]));
     install(&fx.state, SearchStagesConfig::default(), Some(rr), None);
-    let resp = search(&fx.state, json!({"rerank": true})).await;
+    // The superseded note is left out by default (#1054); the opt-in keeps it, ranked below.
+    let by_default = search(&fx.state, json!({"rerank": true})).await;
+    assert_eq!(contents(&by_default), vec!["text of new"]);
+    let resp = search(
+        &fx.state,
+        json!({"rerank": true, "include_superseded": true}),
+    )
+    .await;
     assert_eq!(contents(&resp), vec!["text of new", "text of old"]);
     assert_eq!(resp["passages"][0]["belief"], json!("current"));
     assert_eq!(resp["passages"][1]["belief"], json!("superseded"));
@@ -451,6 +458,64 @@ fn variants() -> Vec<QueryVariant> {
             text: "a hypothetical answer".into(),
         },
     ]
+}
+
+/// Issue #1054: a revised chunk's old text is left out under every staged combination, the
+/// un-reranked tail carries `belief` too, and `include_superseded` brings it back, marked.
+#[tokio::test]
+async fn a_revised_chunk_is_excluded_under_rerank_and_expand_unless_included() {
+    let fx = fixture(3);
+    put(&fx.state, "a", None, "2026-08-04T00:00:00Z").await;
+    put(&fx.state, "b", None, "2026-08-04T00:00:00Z").await;
+    // Revise chunk `a`: same `chunk_id`, new text, so the old episode is superseded (`revision`).
+    call(
+        "knowledge_process_chunk",
+        json!({
+            "chunk_text": "text of a, revised", "chunk_id": "a",
+            "source_file": "notes/a.md", "group_id": G,
+            "reference_time": "2026-08-05T00:00:00Z",
+        }),
+        &fx.state,
+    )
+    .await;
+    let rr = Arc::new(by_chunk(&[("a", 5.0), ("b", 1.0)]));
+    let ex = Arc::new(MockQueryExpander::with_variants(variants()));
+    install(&fx.state, ce_only(), Some(rr), Some(ex));
+
+    for (rerank, expand) in [(false, false), (true, false), (false, true), (true, true)] {
+        let label = format!("rerank={rerank} expand={expand}");
+        let resp = search(&fx.state, json!({"rerank": rerank, "expand": expand})).await;
+        let texts = contents(&resp);
+        assert!(
+            !texts.contains(&"text of a".to_string()),
+            "{label}: {texts:?}"
+        );
+        assert!(texts.contains(&"text of a, revised".to_string()), "{label}");
+        for p in resp["passages"].as_array().unwrap() {
+            assert_eq!(p["belief"], json!("current"), "{label}: {p}");
+        }
+
+        let resp = search(
+            &fx.state,
+            json!({"rerank": rerank, "expand": expand, "include_superseded": true}),
+        )
+        .await;
+        let all = resp["passages"].as_array().unwrap();
+        let old = all
+            .iter()
+            .find(|p| p["content"] == json!("text of a"))
+            .unwrap_or_else(|| panic!("{label}: superseded passage missing: {resp}"));
+        assert_eq!(old["belief"], json!("superseded"), "{label}");
+        assert_eq!(old["supersession_reason"], json!("revision"), "{label}");
+        assert!(old["superseded_at"].is_string(), "{label}: {old}");
+        assert!(old["superseded_by"].is_string(), "{label}: {old}");
+        let new = all
+            .iter()
+            .find(|p| p["content"] == json!("text of a, revised"))
+            .unwrap();
+        assert_eq!(new["belief"], json!("current"), "{label}");
+        assert!(new.get("superseded_at").is_none(), "{label}");
+    }
 }
 
 #[tokio::test]

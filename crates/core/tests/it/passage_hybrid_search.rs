@@ -27,27 +27,29 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 const DIM: usize = 4;
-const G: &str = "g1";
+pub(crate) const G: &str = "g1";
 const TS: &str = "2026-08-04 00:00:00";
 
-fn one_hot(axis: usize) -> Vec<f32> {
+pub(crate) fn one_hot(axis: usize) -> Vec<f32> {
     let mut v = vec![0.0; DIM];
     v[axis] = 1.0;
     v
 }
 
-struct Ep {
-    uuid: &'static str,
-    group: &'static str,
-    origin: Option<&'static str>,
-    content: &'static str,
-    axis: usize,
-    doc_id: Option<&'static str>,
+pub(crate) struct Ep {
+    pub(crate) uuid: &'static str,
+    pub(crate) group: &'static str,
+    pub(crate) origin: Option<&'static str>,
+    pub(crate) content: &'static str,
+    pub(crate) axis: usize,
+    pub(crate) doc_id: Option<&'static str>,
     /// `(superseded_at, kind, superseded_by, reason)` for a superseded episode.
-    superseded: Option<(&'static str, &'static str, &'static str, &'static str)>,
+    pub(crate) superseded: Option<(&'static str, &'static str, &'static str, &'static str)>,
+    /// `(revision_id, committed_at)` for a document-mode episode; `None` committed means pending.
+    pub(crate) revision: Option<(&'static str, Option<&'static str>)>,
 }
 
-fn ep(uuid: &'static str, content: &'static str, axis: usize) -> Ep {
+pub(crate) fn ep(uuid: &'static str, content: &'static str, axis: usize) -> Ep {
     Ep {
         uuid,
         group: G,
@@ -56,11 +58,12 @@ fn ep(uuid: &'static str, content: &'static str, axis: usize) -> Ep {
         axis,
         doc_id: None,
         superseded: None,
+        revision: None,
     }
 }
 
 /// A `primary`/`derived` document passage: `doc_id` set (and `origin` as given).
-fn doc(
+pub(crate) fn doc(
     uuid: &'static str,
     doc_id: &'static str,
     origin: &'static str,
@@ -73,7 +76,10 @@ fn doc(
     e
 }
 
-fn make_state(embedder: Arc<dyn Embedder>, eps: &[Ep]) -> (Arc<AppState>, Arc<Db>, TempDir) {
+pub(crate) fn make_state(
+    embedder: Arc<dyn Embedder>,
+    eps: &[Ep],
+) -> (Arc<AppState>, Arc<Db>, TempDir) {
     let dir = TempDir::new().unwrap();
     let db = Arc::new(Db::open(dir.path().join("t.db").to_str().unwrap()).unwrap());
     {
@@ -98,6 +104,8 @@ fn make_state(embedder: Arc<dyn Embedder>, eps: &[Ep]) -> (Arc<AppState>, Arc<Db
                 superseded_by_kind: e.superseded.map(|s| s.1.to_string()),
                 superseded_by: e.superseded.map(|s| s.2.to_string()),
                 supersession_reason: e.superseded.map(|s| s.3.to_string()),
+                revision_id: e.revision.map(|r| r.0.to_string()),
+                revision_committed_at: e.revision.and_then(|r| r.1).map(str::to_string),
                 ..Default::default()
             })
             .unwrap();
@@ -134,7 +142,7 @@ fn make_state(embedder: Arc<dyn Embedder>, eps: &[Ep]) -> (Arc<AppState>, Arc<Db
     (state, db, dir)
 }
 
-fn embedder(queries: &[(&str, Vec<f32>)]) -> Arc<dyn Embedder> {
+pub(crate) fn embedder(queries: &[(&str, Vec<f32>)]) -> Arc<dyn Embedder> {
     let map: HashMap<String, Vec<f32>> = queries
         .iter()
         .map(|(q, v)| (q.to_string(), v.clone()))
@@ -142,7 +150,7 @@ fn embedder(queries: &[(&str, Vec<f32>)]) -> Arc<dyn Embedder> {
     Arc::new(NameMapEmbedder::new(DIM, map))
 }
 
-async fn try_search(state: &Arc<AppState>, params: Value) -> Value {
+pub(crate) async fn try_search(state: &Arc<AppState>, params: Value) -> Value {
     let req = IpcRequest {
         jsonrpc: "2.0".to_string(),
         id: json!(1),
@@ -152,25 +160,25 @@ async fn try_search(state: &Arc<AppState>, params: Value) -> Value {
     serde_json::to_value(handlers::dispatch(req, Arc::clone(state), None).await).unwrap()
 }
 
-async fn search(state: &Arc<AppState>, params: Value) -> Vec<Value> {
+pub(crate) async fn search(state: &Arc<AppState>, params: Value) -> Vec<Value> {
     let v = try_search(state, params).await;
     assert!(v.get("error").is_none(), "search errored: {v}");
     v["result"]["passages"].as_array().unwrap().clone()
 }
 
-fn uuids(ps: &[Value]) -> Vec<String> {
+pub(crate) fn uuids(ps: &[Value]) -> Vec<String> {
     ps.iter()
         .map(|p| p["uuid"].as_str().unwrap().to_string())
         .collect()
 }
 
-fn params(query: &str, mode: &str) -> Value {
+pub(crate) fn params(query: &str, mode: &str) -> Value {
     json!({"query": query, "group_ids": [G], "min_score": 0.0, "num_results": 10, "mode": mode})
 }
 
 /// Query vector: closest to axis 0, then 1, then 2, then 3 (all non-zero so every episode is a
 /// vector candidate).
-fn graded_query() -> Vec<f32> {
+pub(crate) fn graded_query() -> Vec<f32> {
     vec![1.0, 0.6, 0.3, 0.1]
 }
 
@@ -365,7 +373,7 @@ async fn num_results_truncates_hybrid() {
 }
 
 /// Hybrid params with the belief rules explicitly on or off.
-fn belief(query: &str, mode: &str, on: bool) -> Value {
+pub(crate) fn belief(query: &str, mode: &str, on: bool) -> Value {
     let mut p = params(query, mode);
     p["belief_aware"] = json!(on);
     p
@@ -374,7 +382,7 @@ fn belief(query: &str, mode: &str, on: bool) -> Value {
 /// The BM25 list alone, as uuids: the precondition that makes a belief test meaningful.
 fn lexical_order(db: &Db, query: &str) -> Vec<String> {
     let conn = db.connect().unwrap();
-    lcg_core::search::lexical_passage_list(&conn, query, Some(&[G]), None, 10)
+    lcg_core::search::lexical_passage_list(&conn, query, Some(&[G]), None, 10, None)
         .unwrap()
         .into_iter()
         .map(|(u, _)| u)
@@ -432,6 +440,7 @@ async fn raw_vector(state: &Arc<AppState>, query: &str) -> Value {
         10,
         0.0,
         None,
+        false,
     )
     .await
     .unwrap();
@@ -448,6 +457,7 @@ async fn raw_hybrid(state: &Arc<AppState>, query: &str) -> Value {
         10,
         0.0,
         None,
+        false,
         false,
     )
     .await
@@ -594,6 +604,13 @@ fn stale_and_current(
     ]
 }
 
+/// `p` with `include_superseded: true` (issue #1054): the superseded passages these ranking tests
+/// are about are left out by default.
+fn with_superseded(mut p: Value) -> Value {
+    p["include_superseded"] = json!(true);
+    p
+}
+
 #[tokio::test]
 async fn hybrid_ranks_a_superseded_document_below_the_document_that_replaced_it() {
     let eps = stale_and_current((
@@ -604,11 +621,20 @@ async fn hybrid_ranks_a_superseded_document_below_the_document_that_replaced_it(
     ));
     let (state, db, _d) = make_state(embedder(&[("quokkaplex", graded_query())]), &eps);
     assert_eq!(lexical_order(&db, "quokkaplex"), vec!["old", "new"]);
-    let off = search(&state, belief("quokkaplex", "hybrid", false)).await;
+    let off = search(
+        &state,
+        with_superseded(belief("quokkaplex", "hybrid", false)),
+    )
+    .await;
     assert_eq!(uuids(&off), vec!["old", "new"], "precondition");
-    let on = search(&state, belief("quokkaplex", "hybrid", true)).await;
+    let on = search(
+        &state,
+        with_superseded(belief("quokkaplex", "hybrid", true)),
+    )
+    .await;
     assert_eq!(uuids(&on), vec!["new", "old"]);
-    // The stale passage is demoted, not dropped (superseded episodes are still returned).
+    // With `include_superseded` the stale passage is demoted, not dropped (#1054: by default it
+    // is dropped, see `passage_superseded_exclusion`).
     assert_eq!(on.len(), 2);
 }
 
@@ -616,7 +642,11 @@ async fn hybrid_ranks_a_superseded_document_below_the_document_that_replaced_it(
 async fn hybrid_ranks_a_revised_episode_below_its_revision() {
     let eps = stale_and_current(("2026-01-01 00:00:00", "episode", "new", "revision"));
     let (state, _db, _d) = make_state(embedder(&[("quokkaplex", graded_query())]), &eps);
-    let on = search(&state, belief("quokkaplex", "hybrid", true)).await;
+    let on = search(
+        &state,
+        with_superseded(belief("quokkaplex", "hybrid", true)),
+    )
+    .await;
     assert_eq!(uuids(&on), vec!["new", "old"]);
 }
 
@@ -638,7 +668,11 @@ async fn a_pending_document_supersession_does_not_demote() {
 async fn a_removed_chunk_has_no_successor_and_is_not_demoted() {
     let eps = stale_and_current(("2026-01-01 00:00:00", "", "", "chunk_removed"));
     let (state, _db, _d) = make_state(embedder(&[("quokkaplex", graded_query())]), &eps);
-    let on = search(&state, belief("quokkaplex", "hybrid", true)).await;
+    let on = search(
+        &state,
+        with_superseded(belief("quokkaplex", "hybrid", true)),
+    )
+    .await;
     assert_eq!(uuids(&on), vec!["old", "new"]);
 }
 
@@ -681,7 +715,8 @@ async fn lexical_list_is_exposed_as_a_plain_uuid_score_list() {
     let (_state, db, _d) = make_state(embedder(&[]), &eps);
     let conn = db.connect().unwrap();
     let list =
-        lcg_core::search::lexical_passage_list(&conn, "needleword!", Some(&[G]), None, 10).unwrap();
+        lcg_core::search::lexical_passage_list(&conn, "needleword!", Some(&[G]), None, 10, None)
+            .unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].0, "a");
     assert!(list[0].1 > 0.0);

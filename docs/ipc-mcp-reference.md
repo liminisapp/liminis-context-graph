@@ -259,7 +259,7 @@ during a rebuild and under any `--writable-groups` policy.
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lean_reads", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "ordered_ingest", "origin", "passage_expansion", "passage_legs", "passage_query_variants",
-              "passage_rerank", "process_deadline", "process_document", "read_paging", "ready_for_reads",
+              "passage_rerank", "passages_exclude_superseded", "process_deadline", "process_document", "read_paging", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
               "short_name_resolution", "short_name_resolution_document", "status_episode_breakdown", "strict_params",
               "test_providers", "unchanged_noop",
@@ -323,6 +323,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `passage_legs` | #871 | Hybrid passage results carry `legs` (per-leg evidence). Present on hybrid results only; absent or null in other modes. |
 | `passage_query_variants` | #802 ([ADR-0802](adr/0802-caller-supplied-query-variants-weighted-rrf.md)) | `knowledge_search_passages` accepts `queries` (caller-written variants of `query`, fused by weighted RRF), and each passage then carries `matched_queries`. |
 | `passage_rerank` | #796 ([ADR-0796](adr/0796-passage-rerank-and-query-expansion.md)) | `knowledge_search_passages` accepts `rerank` and `rerank_candidates`. Whether the stage runs depends on the operator's reranker configuration; each call reports it with `applied`. |
+| `passages_exclude_superseded` | #1054 ([ADR-1054](adr/1054-passage-search-excludes-superseded-by-default.md)) | `knowledge_search_passages` leaves out passages whose episode is no longer believed (a revised chunk's old text, a retired or replaced document, an uncommitted document revision) in every mode, and accepts `include_superseded: true` to return them. Every passage carries `belief`; a superseded one also carries `superseded_at`, `superseded_by` and `supersession_reason`. **Default results change.** |
 | `process_deadline` | #914 ([ADR-0914](adr/0914-process-deadline-and-inflight-join.md)) | `knowledge_process_chunk` and `knowledge_process_document` accept `deadline_ms`; a request that cannot reach commit in time returns error code `-32006` with `reason: "deadline_exceeded"` and writes nothing, and a deadline that passes once commit has started marks the completed result with `deadline_exceeded: true`. |
 | `process_document` | #785 | `knowledge_process_document` document mode. |
 | `read_paging` | #1034 ([ADR-1034](adr/1034-read-paging-and-response-size-guard.md)) | Seven reads (`knowledge_list_relationships`, `knowledge_get_edges_by_group`, `knowledge_get_nodes_by_group`, `knowledge_get_entity_neighbors`, `knowledge_walk`, `knowledge_find_relationships`, `knowledge_find_entities`) take a `cursor` and return `next_cursor`; `knowledge_list_relationships` takes filters; and every read reply is held under `LCG_RESPONSE_MAX_BYTES` (a pageable read is cut with `truncated: true`, any other fails with `response_too_large`, `-32007`). `knowledge_capabilities` reports the values in force under `limits`. See [Read paging and the reply-size guard](#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging). |
@@ -1071,15 +1072,16 @@ mention lists and the `limits` echo. Counts always report the true totals.
 
 | `mode` | Ranking | `score` | `similarity` |
 |---|---|---|---|
-| `vector` | Vector cosine, then belief-aware re-ranking by default (see `belief_aware`); with `belief_aware: false` it is cosine only, exactly the behaviour before #789. | Cosine similarity (`1 - distance`); a demoted passage's score is lowered to just below the passage it ranks under. | Not present. |
+| `vector` | Vector cosine, then belief-aware re-ranking by default (see `belief_aware`); with `belief_aware: false` it is cosine only, exactly the behaviour before #789. | Cosine similarity (`1 - distance`); with `include_superseded`, a demoted passage's score is set to just below the passage it ranks under (a margin of about 1e-9: it is not materially lowered, use `belief`). | Not present. |
 | `hybrid` | BM25 over episode text (the existing `episode_content` full-text index) and the vector ranking, fused with **weighted** Reciprocal Rank Fusion (`weight/(rank+60)` per list; the lexical list has weight 0.4, the vector list 1.0), then belief-aware re-ranking (see `belief_aware`). | The **fused rank score** (at most about 0.0233). It orders results; it is a rank-only fusion value, not a relevance, not a cosine and not comparable across queries. | Cosine similarity where the vector retriever matched the passage; absent for a passage only the lexical retriever found. **This is the relevance signal.** |
 
 - **`mode`** is optional. Omitted, the service default applies: the operator's
   `LCG_PASSAGE_SEARCH_MODE` (see [Configuration](configuration.md#environment-variables)), else `vector`. An unknown or non-string `mode` is an invalid-params error. Callers
   that need plain cosine scores or a strict similarity floor should send `mode: "vector"` **and**
   `belief_aware: false` explicitly: `mode: "vector"` alone is belief-aware by default (since #806),
-  which lowers a demoted passage's `score`. Sending both also makes them unaffected if the service
-  default or `LCG_PASSAGE_BELIEF_AWARE` changes.
+  which re-orders a derived page or (with `include_superseded`) a superseded passage and sets its
+  `score` to just below the passage it ranks under. Sending both also makes them unaffected if the
+  service default or `LCG_PASSAGE_BELIEF_AWARE` changes.
 - **`belief_aware`** (boolean; default `true` in both modes since #806; omitted or `null` means
   "use the default"): after fusion and
   before truncating to `num_results`, two rules re-rank the candidate set (up to `3 × num_results`).
@@ -1091,11 +1093,15 @@ mention lists and the `limits` echo. Counts always report the true totals.
   [ADR-0707](adr/0707-document-supersession.md)) ranks below its successor. A rule applies only when
   the passage it ranks under is itself in the candidate set. A removed chunk has no successor and a
   document supersession with a future effective instant is still believed, so neither is demoted.
-  Demoted passages are never dropped, and a demoted passage's `score` is lowered to just below the
-  passage it ranks under, so **`score` can differ as well as the order**. In `vector` mode the same
-  rules run on the vector ranking (`score` stays a cosine otherwise). `belief_aware: false` turns
-  the rules off and returns, byte-for-byte, what the same request returned before #806 (cosine
-  order and scores in `vector`; weighted RRF without the rules in `hybrid`). The workspace
+  A demoted passage's `score` is set to just below the passage it ranks under, by a margin of about
+  `1e-9` of the score: **the order changes, the `score` is not materially lowered** (ADR-0806 said it
+  "is lowered as well"; [ADR-1054](adr/1054-passage-search-excludes-superseded-by-default.md) corrects
+  that). Read `belief` to tell a superseded passage from a current one, not `score`. Since #1054 a
+  superseded passage is left out of the result unless `include_superseded` is set (below), so the
+  stale rule only matters for that opt-in. In `vector` mode the same rules run on the vector ranking
+  (`score` stays a cosine otherwise). `belief_aware: false` turns the two rules off and returns the
+  first-stage order and scores (cosine order in `vector`; weighted RRF without the rules in
+  `hybrid`); it does **not** turn off the superseded exclusion or the `belief` field. The workspace
   switch `LCG_PASSAGE_BELIEF_AWARE` (values in [Configuration](configuration.md#environment-variables)) sets the default for
   requests that omit `belief_aware`; an explicit request value always wins. With the switch off,
   `hybrid` gives weighted RRF without the rules, which is not the pre-#806 hybrid default (rules on).
@@ -1134,8 +1140,33 @@ mention lists and the `limits` echo. Counts always report the true totals.
 - **Filters.** `group_ids` and `origins` ([ADR-0752](adr/0752-episode-origin-and-corroboration.md))
   are applied inside both the lexical and the vector query, so a passage excluded by either cannot
   enter through the other path.
-- **Superseded episodes** are still returned in both modes; `belief_aware` only moves them below
-  their successor.
+- **`include_superseded`** (boolean; default `false`; omitted or `null` means the default; a
+  non-boolean is an invalid-params error; issue #1054,
+  [ADR-1054](adr/1054-passage-search-excludes-superseded-by-default.md)). By default a passage whose
+  episode is **no longer believed at the query instant** is left out, in `vector`, `hybrid`, the
+  staged (`rerank` / `expand`) and `queries` paths alike, and **whatever `belief_aware` says**
+  (exclusion is about currency, not ranking; `LCG_PASSAGE_BELIEF_AWARE=off` does not restore it).
+  The exclusion runs inside the retrieval query, before `num_results` (and the candidate pool) is
+  applied, so a caller still gets up to `num_results` current passages when that many match. A
+  passage is not believed when its episode's `superseded_at` is at or before the query instant
+  (a revised chunk's old text, `chunk_removed`, `document_superseded`, `document_removed`), or when it
+  belongs to a document revision that was written but never committed (ADR-0785). A supersession
+  with a **future** `superseded_at` (a scheduled document supersession or retirement, ADR-0707) is
+  still believed and is returned, as `current`. With `include_superseded: true` the superseded
+  passages come back, each marked `belief: "superseded"` and carrying `superseded_at` (zone-less UTC
+  `YYYY-MM-DD HH:MM:SS`), `superseded_by` (the superseding episode's uuid or document's `doc_id`) and
+  `supersession_reason`, each only when the episode records it; with `belief_aware` on, a superseded
+  passage ranks just below its successor when the successor is in the candidate set. Without
+  `belief_aware` the first-stage order stands, so a superseded passage can outrank its successor.
+  The probe that takes the nearest neighbours is oversampled tenfold to leave room for the
+  exclusion, which mitigates but does not guarantee `num_results` current passages when more than
+  about ten times as many superseded rows sit nearer to the query than the current ones.
+- **`belief`** (`current` or `superseded`, issue #1054): present on **every** returned passage whose
+  episode's supersession state is known, whether or not it was reranked; omitted, never guessed,
+  when it is not. A revised chunk keeps its `name`, so the current and the replaced record share
+  one: tell them apart by `uuid` and `belief`, not by `name`.
+- **Superseded episodes** are no longer returned by default (before #1054 they were, ranked just
+  below their successor); pass `include_superseded: true` for the history.
 
 The full-text index also covers an episode's `source` and `source_description`, so a query term in
 a file name or description can match. Which mode is better is measured per category on the
@@ -1161,7 +1192,7 @@ gains a block for it — `rerank: {applied, candidates, reason?, elapsed_ms?}` a
 when the stage did work) — and the search **never fails** because a stage could not
 run: it returns the un-staged results with `applied: false` and a `reason` (`not_configured`,
 `unavailable`, `no_candidates`, `no_variants`). Each reranked passage gains `rerank_score` (cross-encoder
-logit) and `belief` (`current` or `superseded`; omitted when unknown). `score` stays the first-stage
+logit); `belief` is on every passage (see above), reranked or not. `score` stays the first-stage
 score (cosine in `vector` mode, the fused rank score in `hybrid` mode); only the order changes. The
 first stage follows the call's `mode` and `belief_aware` (belief-aware is the default since #806; see above), except that a hypothetical-answer
 expansion variant is always searched by vector. With `expand: true`, a passage the original query found
@@ -1552,8 +1583,9 @@ removed; no fact present in both revisions is unbelieved at any instant.
 **Episode fields.** Episodes gain `superseded_at` (null while live), `superseded_by` (the superseding
 episode, absent for `chunk_removed`), `superseded_by_kind` (`episode`) and `supersession_reason`
 (`revision`, `chunk_removed`). They appear on `knowledge_get_episodes` only when set and are accepted
-in its `fields` projection. `get_episodes` and `search_passages` still return superseded episodes by
-default.
+in its `fields` projection. `get_episodes` still returns superseded episodes by default;
+`search_passages` no longer does (#1054: it leaves them out unless `include_superseded: true`, and
+then marks each with `belief` and these fields).
 
 **Edge provenance.** Each extracted edge records the episode that produced it. That is
 `producing_episode_uuids` in the `belief` object below, also returned as `episodes` (with
@@ -2135,7 +2167,7 @@ single-query hybrid), so a variant keyword can add a lexical-only passage whose 
 variants **share a total weight of 1** (`VARIANT_BUDGET_WEIGHT`, split equally: 1 each for one variant, 0.2
 each for five). However many variants there are, `query` keeps at least **2/3** of the weight, so variants
 widen the candidate set but together can never outvote the primary query. Belief-aware ranking (`belief_aware`;
-on by default in both modes since #806; `belief_aware: false` opts out) runs **once, on the fused candidates**, never per variant. The first
+on by default in both modes since #806; `belief_aware: false` opts out) runs **once, on the fused candidates**, never per variant. The superseded exclusion (`include_superseded`, #1054) runs inside every query's retrieval, before fusion, so a dropped passage is in no leg's `matched_queries` or `legs`. The first
 `num_results` of the result are returned.
 
 **Response.** With `queries`, every passage also carries **`matched_queries`**: ascending indices into the

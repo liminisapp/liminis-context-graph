@@ -198,6 +198,11 @@ fn order_by_rank<T>(
 ///
 /// lbug HNSW returns distance (lower = closer); converts to similarity: `score = 1.0 - distance`.
 /// Group filtering is pushed into the Cypher WHERE clause; results arrive ordered by score DESC.
+///
+/// Since #1054 a passage whose episode is no longer believed is left out unless
+/// `include_superseded` (the exclusion runs in the probe's `WHERE`, before the limit), and every
+/// returned passage carries its `belief`. No belief-aware *re-ordering* happens here.
+#[allow(clippy::too_many_arguments)]
 pub async fn search_passages(
     db: Arc<Db>,
     embedder: Arc<dyn Embedder>,
@@ -206,6 +211,7 @@ pub async fn search_passages(
     num_results: usize,
     min_score: f64,
     origins: Option<Vec<crate::origin::Origin>>,
+    include_superseded: bool,
 ) -> Result<Vec<PassageResult>, Error> {
     search_passages_with_role(
         db,
@@ -216,6 +222,7 @@ pub async fn search_passages(
         num_results,
         min_score,
         origins,
+        include_superseded,
     )
     .await
 }
@@ -233,9 +240,11 @@ pub async fn search_passages_with_role(
     num_results: usize,
     min_score: f64,
     origins: Option<Vec<crate::origin::Origin>>,
+    include_superseded: bool,
 ) -> Result<Vec<PassageResult>, Error> {
     let embedding = embedder.embed(query, role).await?;
     let overdraw = num_results * 3;
+    let now_us = chrono::Utc::now().timestamp_micros();
 
     let results = tokio::task::spawn_blocking(move || -> Result<Vec<PassageResult>, Error> {
         let conn = db.connect()?;
@@ -247,6 +256,7 @@ pub async fn search_passages_with_role(
             gid_refs.as_deref(),
             overdraw,
             origins.as_deref(),
+            believed_filter(include_superseded, now_us),
         )?;
 
         for p in &mut passages {
@@ -254,6 +264,8 @@ pub async fn search_passages_with_role(
         }
 
         passages.retain(|p| p.score >= min_score);
+        let (mut passages, _) =
+            annotate_and_filter_passages(&conn, passages, now_us, include_superseded)?;
         passages.truncate(num_results);
         Ok(passages)
     })
@@ -399,12 +411,13 @@ pub fn lexical_passage_list(
     group_ids: Option<&[&str]>,
     origins: Option<&[crate::origin::Origin]>,
     limit: usize,
+    believed_at_us: Option<i64>,
 ) -> Result<Vec<(String, f64)>, Error> {
     let q = sanitize_fts_query(query);
     if q.is_empty() {
         return Ok(vec![]);
     }
-    match conn.fts_search_episodic(&q, group_ids, origins, limit) {
+    match conn.fts_search_episodic(&q, group_ids, origins, limit, believed_at_us) {
         Ok(list) => Ok(list),
         Err(e) if crate::error::is_missing_index_error(&e) || is_fts_inconsistent_error(&e) => {
             note_lexical_unavailable(&e);
@@ -614,35 +627,87 @@ fn belief_facts(
         .collect()
 }
 
-/// Applies the belief-aware rules to `rows`, which are in rank order with `score` set, and returns
-/// them re-ordered (and with demoted scores). One batched supersession lookup; a no-op, without
-/// the lookup's cost mattering, when nothing is anchored.
-fn apply_belief_ranking(
+/// The `believed_at_us` the probe queries take: `Some(now)` to exclude episodes that are not
+/// believed at `now`, `None` (no filter) when the caller opted into superseded passages.
+fn believed_filter(include_superseded: bool, now_us: i64) -> Option<i64> {
+    (!include_superseded).then_some(now_us)
+}
+
+/// Marks every row with its `belief` and, unless `include_superseded`, drops the rows whose
+/// episode is not believed at `now_us` (issue #1054). One batched supersession lookup, shared
+/// with the belief-aware ranking through the returned map.
+///
+/// This is the authority on exclusion; the probes' `WHERE` ([`believed_filter`]) is the same
+/// predicate applied earlier so that the limit is taken over believed rows. A superseded row that
+/// is kept carries `superseded_at`, `superseded_by` and `supersession_reason`. A row whose
+/// episode is absent from the lookup has no belief to report and is kept untouched. A failing
+/// lookup fails the search: failing open would silently return the stale text this guards against.
+fn annotate_and_filter_passages(
     conn: &crate::db::Conn,
     rows: Vec<PassageResult>,
-) -> Result<Vec<PassageResult>, Error> {
-    if rows.len() < 2 {
-        return Ok(rows);
-    }
+    now_us: i64,
+    include_superseded: bool,
+) -> Result<
+    (
+        Vec<PassageResult>,
+        HashMap<String, crate::belief::EpisodeSupersession>,
+    ),
+    Error,
+> {
     let uuids: Vec<String> = rows.iter().map(|r| r.uuid.clone()).collect();
     let supersession = conn.get_episode_supersession(&uuids)?;
-    let facts = belief_facts(&rows, &supersession, chrono::Utc::now().timestamp_micros());
+    let kept = rows
+        .into_iter()
+        .filter_map(|mut r| {
+            let sup = supersession.get(&r.uuid);
+            let state = crate::passage_rerank::belief_state(sup, now_us);
+            r.belief = state.as_wire();
+            if state == crate::passage_rerank::BeliefState::Superseded {
+                if !include_superseded {
+                    return None;
+                }
+                if let Some(sup) = sup {
+                    r.superseded_at = sup
+                        .superseded_at_us
+                        .and_then(crate::db::format_micros_zoneless);
+                    r.superseded_by = sup.superseded_by.clone();
+                    r.supersession_reason = sup.reason.clone();
+                }
+            }
+            Some(r)
+        })
+        .collect();
+    Ok((kept, supersession))
+}
+
+/// Applies the belief-aware rules to `rows`, which are in rank order with `score` set, and returns
+/// them re-ordered (and with demoted scores). `supersession` is the lookup
+/// [`annotate_and_filter_passages`] already did; a no-op when nothing is anchored.
+fn apply_belief_ranking(
+    rows: Vec<PassageResult>,
+    supersession: &HashMap<String, crate::belief::EpisodeSupersession>,
+    now_us: i64,
+) -> Vec<PassageResult> {
+    if rows.len() < 2 {
+        return rows;
+    }
+    let facts = belief_facts(&rows, supersession, now_us);
     let anchors = belief_anchor_groups(&facts);
     if anchors.is_empty() {
-        return Ok(rows);
+        return rows;
     }
     let mut ranked: Vec<(String, f64)> = rows.iter().map(|r| (r.uuid.clone(), r.score)).collect();
     demote_below_anchors(&mut ranked, &anchors);
     let mut by_uuid: HashMap<String, PassageResult> =
         rows.into_iter().map(|r| (r.uuid.clone(), r)).collect();
-    Ok(ranked
+    ranked
         .into_iter()
         .filter_map(|(uuid, score)| {
             let mut r = by_uuid.remove(&uuid)?;
             r.score = score;
             Some(r)
         })
-        .collect())
+        .collect()
 }
 
 /// Hybrid passage search (issue #789): BM25 over episode text + HNSW, fused with weighted RRF
@@ -667,10 +732,13 @@ pub async fn search_passages_hybrid(
     min_score: f64,
     origins: Option<Vec<crate::origin::Origin>>,
     belief_aware: bool,
+    include_superseded: bool,
 ) -> Result<Vec<PassageResult>, Error> {
     let embedding = embedder.embed(query, EmbedRole::Query).await?;
     let candidate_limit = num_results * 3;
     let query_owned = query.to_string();
+    let now_us = chrono::Utc::now().timestamp_micros();
+    let believed_at = believed_filter(include_superseded, now_us);
 
     tokio::task::spawn_blocking(move || -> Result<Vec<PassageResult>, Error> {
         let conn = db.connect()?;
@@ -684,6 +752,7 @@ pub async fn search_passages_hybrid(
             gid_refs.as_deref(),
             origins.as_deref(),
             candidate_limit,
+            believed_at,
         )?;
 
         let vector_rows = conn.vector_search_episodic_origins(
@@ -691,6 +760,7 @@ pub async fn search_passages_hybrid(
             gid_refs.as_deref(),
             candidate_limit,
             origins.as_deref(),
+            believed_at,
         )?;
         let vector = apply_similarity_floor(
             vector_rows
@@ -734,8 +804,11 @@ pub async fn search_passages_hybrid(
                 Some(p)
             })
             .collect();
+        let (kept, supersession) =
+            annotate_and_filter_passages(&conn, ranked, now_us, include_superseded)?;
+        ranked = kept;
         if belief_aware {
-            ranked = apply_belief_ranking(&conn, ranked)?;
+            ranked = apply_belief_ranking(ranked, &supersession, now_us);
         }
         ranked.truncate(num_results);
         Ok(ranked)
@@ -746,8 +819,10 @@ pub async fn search_passages_hybrid(
 /// Vector passage search followed by belief-aware re-ranking: the default (#806) variant of
 /// [`search_passages`] in `mode: "vector"`. [`search_passages`] is left untouched: it is the
 /// `belief_aware: false` / `LCG_PASSAGE_BELIEF_AWARE=off` path, which stays byte-for-byte the
-/// pre-#806 default. `score` stays a cosine similarity, except that a
-/// demoted passage's score is lowered to just below the passage it ranks under.
+/// pre-#806 default re-ordering. `score` stays a cosine similarity, except that a demoted
+/// passage's score is set to just below the passage it ranks under (a margin of about `1e-9`, so
+/// the score is not materially lowered — read `belief`, ADR-1054).
+#[allow(clippy::too_many_arguments)]
 pub async fn search_passages_vector_belief(
     db: Arc<Db>,
     embedder: Arc<dyn Embedder>,
@@ -756,9 +831,11 @@ pub async fn search_passages_vector_belief(
     num_results: usize,
     min_score: f64,
     origins: Option<Vec<crate::origin::Origin>>,
+    include_superseded: bool,
 ) -> Result<Vec<PassageResult>, Error> {
     let embedding = embedder.embed(query, EmbedRole::Query).await?;
     let overdraw = num_results * 3;
+    let now_us = chrono::Utc::now().timestamp_micros();
 
     tokio::task::spawn_blocking(move || -> Result<Vec<PassageResult>, Error> {
         let conn = db.connect()?;
@@ -770,12 +847,15 @@ pub async fn search_passages_vector_belief(
             gid_refs.as_deref(),
             overdraw,
             origins.as_deref(),
+            believed_filter(include_superseded, now_us),
         )?;
         for p in &mut passages {
             p.score = 1.0 - p.score;
         }
         passages.retain(|p| p.score >= min_score);
-        let mut ranked = apply_belief_ranking(&conn, passages)?;
+        let (passages, supersession) =
+            annotate_and_filter_passages(&conn, passages, now_us, include_superseded)?;
+        let mut ranked = apply_belief_ranking(passages, &supersession, now_us);
         ranked.truncate(num_results);
         Ok(ranked)
     })
@@ -807,10 +887,16 @@ fn retrieve_one_query(
     origins: Option<&[crate::origin::Origin]>,
     candidate_limit: usize,
     min_score: f64,
+    believed_at: Option<i64>,
 ) -> Result<QueryLeg, Error> {
     let conn = db.connect()?;
-    let vector_rows =
-        conn.vector_search_episodic_origins(embedding, group_ids, candidate_limit, origins)?;
+    let vector_rows = conn.vector_search_episodic_origins(
+        embedding,
+        group_ids,
+        candidate_limit,
+        origins,
+        believed_at,
+    )?;
     let vector = apply_similarity_floor(
         vector_rows
             .iter()
@@ -821,7 +907,14 @@ fn retrieve_one_query(
     let (ranked, bm25_uuids): (Vec<String>, Vec<String>) = match mode {
         PassageSearchMode::Vector => (vector.into_iter().map(|(u, _)| u).collect(), Vec::new()),
         PassageSearchMode::Hybrid => {
-            let bm25 = lexical_passage_list(&conn, text, group_ids, origins, candidate_limit)?;
+            let bm25 = lexical_passage_list(
+                &conn,
+                text,
+                group_ids,
+                origins,
+                candidate_limit,
+                believed_at,
+            )?;
             let ranked = rrf_fuse_scored_weighted(&[&bm25, &vector], &[LEXICAL_RRF_WEIGHT, 1.0])
                 .into_iter()
                 .map(|h| h.uuid)
@@ -870,7 +963,10 @@ pub async fn search_passages_variants(
     origins: Option<Vec<crate::origin::Origin>>,
     mode: PassageSearchMode,
     belief_aware: bool,
+    include_superseded: bool,
 ) -> Result<Vec<PassageResult>, Error> {
+    let now_us = chrono::Utc::now().timestamp_micros();
+    let believed_at = believed_filter(include_superseded, now_us);
     let mut texts: Vec<String> = Vec::with_capacity(variants.len() + 1);
     texts.push(query.to_string());
     texts.extend(variants.iter().map(|v| v.text.clone()));
@@ -914,6 +1010,7 @@ pub async fn search_passages_variants(
                             origins,
                             candidate_limit,
                             min_score,
+                            believed_at,
                         )
                     })
                 })
@@ -1017,8 +1114,11 @@ pub async fn search_passages_variants(
                 Some(p)
             })
             .collect();
+        let (kept, supersession) =
+            annotate_and_filter_passages(&conn, ranked, now_us, include_superseded)?;
+        ranked = kept;
         if belief_aware {
-            ranked = apply_belief_ranking(&conn, ranked)?;
+            ranked = apply_belief_ranking(ranked, &supersession, now_us);
         }
         ranked.truncate(num_results);
         Ok(ranked)
@@ -1695,6 +1795,9 @@ mod tests {
             matched_queries: None,
             rerank_score: None,
             belief: None,
+            superseded_at: None,
+            superseded_by: None,
+            supersession_reason: None,
             source_file: None,
             chunk_id: None,
             legs: None,

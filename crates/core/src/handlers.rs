@@ -2525,6 +2525,11 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
     };
     let belief =
         search::resolve_belief_aware(belief_request, search::belief_aware_default_from_env());
+    // Superseded passages (issue #1054): by default a passage whose episode is no longer believed
+    // is left out of every mode, whatever `belief_aware` says (exclusion is about currency, not
+    // ranking); `include_superseded: true` returns them, marked, ranked by the stale rule.
+    let include_superseded =
+        optional_bool_param(&p["include_superseded"], "include_superseded")?.unwrap_or(false);
 
     // Caller-supplied variants (issue #802). Validated before any embedding; empty means the
     // unchanged single-query path. Variants run the request's full pipeline (`mode`,
@@ -2566,6 +2571,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
             origins,
             mode,
             belief,
+            include_superseded,
             query.clone(),
             variants.clone(),
         );
@@ -2612,6 +2618,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                     origins,
                     mode,
                     belief,
+                    include_superseded,
                 )
                 .await;
             }
@@ -2625,6 +2632,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                         num_results,
                         min_score,
                         origins,
+                        include_superseded,
                     )
                     .await
                 }
@@ -2637,6 +2645,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                         num_results,
                         min_score,
                         origins,
+                        include_superseded,
                     )
                     .await
                 }
@@ -2650,6 +2659,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                         min_score,
                         origins,
                         belief,
+                        include_superseded,
                     )
                     .await
                 }
@@ -2699,6 +2709,7 @@ fn staged_first_stage(
     origins: Option<Vec<crate::origin::Origin>>,
     mode: search::PassageSearchMode,
     belief: bool,
+    include_superseded: bool,
     original_query: String,
     caller_variants: Vec<crate::query_variants::Variant>,
 ) -> crate::staged_search::FirstStageFn {
@@ -2724,7 +2735,15 @@ fn staged_first_stage(
                     // hybrid workspace keeps its BM25 leg under the staged path too.
                     if role == EmbedRole::Document {
                         return search::search_passages_with_role(
-                            db, embedder, &query, role, group_ids, n, min_score, origins,
+                            db,
+                            embedder,
+                            &query,
+                            role,
+                            group_ids,
+                            n,
+                            min_score,
+                            origins,
+                            include_superseded,
                         )
                         .await;
                     }
@@ -2743,25 +2762,48 @@ fn staged_first_stage(
                             origins,
                             mode,
                             belief,
+                            include_superseded,
                         )
                         .await;
                     }
                     match mode {
                         search::PassageSearchMode::Vector if !belief => {
                             search::search_passages(
-                                db, embedder, &query, group_ids, n, min_score, origins,
+                                db,
+                                embedder,
+                                &query,
+                                group_ids,
+                                n,
+                                min_score,
+                                origins,
+                                include_superseded,
                             )
                             .await
                         }
                         search::PassageSearchMode::Vector => {
                             search::search_passages_vector_belief(
-                                db, embedder, &query, group_ids, n, min_score, origins,
+                                db,
+                                embedder,
+                                &query,
+                                group_ids,
+                                n,
+                                min_score,
+                                origins,
+                                include_superseded,
                             )
                             .await
                         }
                         search::PassageSearchMode::Hybrid => {
                             search::search_passages_hybrid(
-                                db, embedder, &query, group_ids, n, min_score, origins, belief,
+                                db,
+                                embedder,
+                                &query,
+                                group_ids,
+                                n,
+                                min_score,
+                                origins,
+                                belief,
+                                include_superseded,
                             )
                             .await
                         }

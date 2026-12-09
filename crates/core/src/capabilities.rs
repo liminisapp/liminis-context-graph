@@ -74,6 +74,7 @@ pub const FEATURES: &[&str] = &[
     "passage_legs",
     "passage_query_variants",
     "passage_rerank",
+    "passages_exclude_superseded",
     "process_deadline",
     "process_document",
     "read_paging",

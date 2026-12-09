@@ -1,6 +1,6 @@
 # ADR-0806: Belief-Aware Passage Ranking Is the Default
 
-**Status**: Accepted — partly supersedes ADR-0789 decisions 2 and 9
+**Status**: Accepted — partly supersedes ADR-0789 decisions 2 and 9; decision 2 below and the "score is lowered" sentence are amended by [ADR-1054](1054-passage-search-excludes-superseded-by-default.md)
 **Date**: 2026-11-19
 **Issue**: #806 (follows #789 / ADR-0789)
 
@@ -51,7 +51,8 @@ agent, was missing the gain.
 ## Consequences
 
 - Results are re-ordered by default wherever a corpus has derived pages that cite a primary note or
-  superseded passages, and a demoted passage's `score` is lowered as well. Callers that depend on
+  superseded passages, and a demoted passage's `score` is set to just below the passage it ranks under
+  (a margin of about 1e-9; it is **not** materially lowered — corrected by ADR-1054). Callers that depend on
   cosine score thresholds or the old order opt out per request or per workspace. This is recorded
   as a behaviour change in the CHANGELOG.
 - Vector mode now overdraws `3 × num_results` and reads supersession state on every default call;

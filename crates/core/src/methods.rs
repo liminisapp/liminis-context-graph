@@ -342,6 +342,7 @@ pub const METHODS: &[MethodSpec] = &[
             "belief_aware",
             "expand",
             "group_ids",
+            "include_superseded",
             "min_score",
             "mode",
             "num_results",
