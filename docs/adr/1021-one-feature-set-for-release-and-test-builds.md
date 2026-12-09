@@ -157,15 +157,20 @@ count. "Build + test compile" is the steps-only figure the issue's "about 11 min
 
 | | `main`, pre-#1048 (3 runs) | PR #1048 (47771695613) | this change |
 |---|---|---|---|
-| `cargo build --release` | 2m38 to 2m54 | 3m17 | _pending_ |
-| test compile (`--no-run`, in `build-release`) | 7m35 to 8m08 | 10m35 | _pending_ |
-| build + test compile | about 10m13 to 11m02 | 13m52 | _pending_ |
-| `build-release` job wall time | 12m36, 12m49, 13m05 | 16m29 | _pending_ |
-| `test` job | 9m53 to 12m58 (`cargo test` step 4m50 to 6m43) | 9m07 (`cargo test` step 8m15) | _pending_ |
-| `paused-time` job (compile / run) | n/a | n/a | _pending_ |
-| `release-build` artifact size | _pending_ | _pending_ | _pending_ |
-| critical path (`lint` + `build-release` + `test`) | _pending_ | _pending_ | _pending_ |
-| push to last required job (queue gaps included) | 23m51, 25m21, 26m26 | 33m17 | _pending_ |
+| `cargo build --release` | 2m38 to 2m54 | 3m17 | 2m42 |
+| test compile (`--no-run`, in `build-release`) | 7m35 to 8m08 | 10m35 | 5m57 |
+| build + test compile | about 10m13 to 11m02 | 13m52 | 8m39 |
+| `build-release` job wall time | 12m36, 12m49, 13m05 | 16m29 | 10m44 |
+| `test` job | 9m53 to 12m58 (`cargo test` step 4m50 to 6m43) | 9m07 (`cargo test` step 8m15) | 7m33 (`cargo test` step 6m13) |
+| `paused-time` job (compile / run) | n/a | n/a | 1m03 / 3s (job 1m26) |
+| `release-build` artifact size | expired | expired | 1.15 GiB (1,236,685,600 bytes) |
+| critical path (`lint` + `build-release` + `test`) | 25m56 (47752717140), 24m57 (47472967154), 23m23 (47447700995) | 25m59 | 18m43 |
+| push to last required job (queue gaps included) | 23m51, 25m21, 26m26 | 33m17 | 19m29 |
 
-The "this change" column and the artifact and `lint` figures are filled from this PR's own CI run once it
-exists; the run ID is recorded here when it is.
+The "this change" column is from this PR's CI run 48169146810 (head `82cb9d6`). Step times are from the
+job logs' step start and end timestamps, and job times from `gh run view`. `lint` took 26s in that run
+(22s, 17s, 25s on the three baselines and 23s on 47771695613), which is included in the critical-path
+row. "Push to last required job" is the run's creation to the end of its last job, `test`. The
+`paused-time` job finished 9m18 before `build-release` did, so `test`'s `needs` edge on it added no wait.
+The `release-build` artifact sizes for the four earlier runs are "expired": the artifact listing
+(`gh api repos/<owner>/<repo>/actions/runs/<id>/artifacts`) is empty for each of them.
