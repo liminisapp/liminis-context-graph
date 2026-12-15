@@ -529,7 +529,11 @@ by #885 name capabilities that were added in 0.20.0 without one.
   for a client to detect: `knowledge_walk` reaching an answer through a sibling edge (#912),
   `knowledge_dump_wal` keeping uuid-less MENTIONS edges (#882), the pending-revision liveness of
   `find_entities` provenance and support counts (#883), the D1 identity-removal check with a missing
-  stamp (#778), and dropping extracted entities named after the episode's own source ID (#824).
+  stamp (#778), dropping extracted entities named after the episode's own source ID (#824),
+  a document revision superseding doc-less chunk-mode episodes of the same source (#1055; the
+  documented ADR-0785 transition now also covers rows written without `doc_id`, reported in the
+  existing `mode_transition_superseded_episode_uuids`), and decoding a string-encoded
+  `entities`/`edges` array from the model instead of failing the unit (#1056).
 - **Concurrent summary consolidation** (#1012, [ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)):
   the graph and every request are the same as before, so there is no behaviour for a client to
   detect. The setting is visible as `knowledge_status.consolidation_concurrency`.
@@ -537,7 +541,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
   it is an operator setting with no new socket behaviour for a client to branch on. A call that
   used to fail on a 429 or a dropped connection now succeeds after retries. Operators see it in the
   `llm_retry` telemetry event.
-- **`lcg-eval` changes** (#821, #847, #872, #881's eval checks, #900, #907) and the published
+- **`lcg-eval` changes** (#821, #847, #872, #881's eval checks, #900, #907, #915, #1010, #1031) and the published
   response schemas (#852) are not socket capabilities.
 
 ### Health check contract
