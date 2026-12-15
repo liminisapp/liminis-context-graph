@@ -289,7 +289,8 @@ listener, whether or not it is enabled (ADR-0854), and is absent on Windows buil
   identity, automatic rotation or expiry.
 - **Browsers:** a page can send `POST / HTTP/1.1` to `127.0.0.1:<port>` (directly or by DNS
   rebinding) but cannot read the token file, and the first line must be a JSON `auth` request
-  carrying it, so the request is refused before anything runs.
+  carrying a proof made from the token for this connection's challenge, so the request is refused
+  before anything runs.
 - **Port squatting (token exposure and relay closed):** while the daemon is down, any local process can
   bind the same loopback port. With the mutual challenge-response (section 2), a client that
   connects to it sends neither the token nor any request. The client gets no valid
