@@ -927,7 +927,7 @@ mod tests {
             r.get_mut().write_all(out.as_bytes()).await.unwrap();
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
-        let backend = AttachedBackend::new_lazy(&path);
+        let backend = AttachedBackend::new_lazy(path.as_str());
         let resp = backend
             .call(
                 "knowledge_process_batch",
