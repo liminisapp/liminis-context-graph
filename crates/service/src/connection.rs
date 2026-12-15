@@ -146,7 +146,8 @@ pub const REFUSAL_LOG_WINDOW: std::time::Duration = std::time::Duration::from_se
 /// daemon whose stderr goes to a file could have its log grown without bound at the attacker's
 /// connection rate. Each window logs the first [`REFUSAL_LOG_BURST`] refusals individually and
 /// counts the rest by reason; the counts are logged as one summary line when the next refusal
-/// arrives in a later window, so every refusal is still recorded with its reason (FR-015).
+/// arrives in a later window. Nothing flushes them otherwise: if a flood ends and no further
+/// refusal arrives, its suppressed refusals are never logged, not even as counts.
 #[cfg_attr(windows, allow(dead_code))]
 struct RefusalLog {
     state: std::sync::Mutex<RefusalLogState>,

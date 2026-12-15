@@ -150,8 +150,10 @@ Why this handshake:
 - **Logging (FR-015)**: `tcp connection from <peer> refused: <reason>` with `auth_required`,
   `auth_failed`, `auth_timeout`, `closed_before_auth` or `auth_backlog`; never a token. The lines
   are rate-limited (Pruefer review, PR #1049): at most 10 per 10-second window, the rest counted
-  by reason and reported in one summary line when a later window opens, so every refusal is still
-  recorded with its reason. Without it, an unauthenticated local process opening and closing
+  by reason and reported in one summary line at the first refusal of a later window. The counts
+  are not flushed on a timer or at shutdown, so if a flood ends and no further refusal arrives,
+  the suppressed refusals are never logged, not even as counts; the first 10 of each window always
+  are. Without it, an unauthenticated local process opening and closing
   connections in a loop could grow a file-backed stderr log without bound. A per-peer limit was
   not used, since every loopback client shares `127.0.0.1`.
 
@@ -164,7 +166,11 @@ client may read it. It is made absolute for the log and the endpoint file.
 - **Created when absent**: 32 bytes from the OS CSPRNG (`getrandom`), lower-case hex, written with a
   newline to a `create_new`, `0600`, `O_NOFOLLOW` temporary file in the same directory, synced, then
   **hard-linked** into place, so no reader sees a partial file and an existing file is never
-  clobbered; losing that race (`EEXIST`) reads the winner's file.
+  clobbered; losing that race (`EEXIST`) reads the winner's file. On a filesystem without hard
+  links (FAT/exFAT, some network, FUSE or container volumes) the link fails and the file is
+  created in place instead, still `create_new`, `0600` and `O_NOFOLLOW`, so it is never
+  clobbered and never readable by others. That path is not atomic: a second instance starting at
+  the same moment may read the file while it is still empty and fail to start as malformed.
 - **Reused when present**, opened with `O_NOFOLLOW | O_NONBLOCK` and checked on the open descriptor
   (no check-then-open race): refuse a symlink, a non-regular file, another owner (`uid ≠ euid`), any
   group/other mode bit, more than 4096 bytes, non-UTF-8, or a token outside 32–256 characters of

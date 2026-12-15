@@ -417,7 +417,10 @@ hand-made `socat` bridge such apps needed. Turning it on changes who can reach t
   The rest are counted by reason and reported as one summary line
   (`further tcp connection refusals not logged individually … auth_backlog=N …`) at the first
   refusal of a later window. A flood therefore cannot grow a file-backed stderr log at the
-  attacker's connection rate; a summary line is itself the sign of one.
+  attacker's connection rate; a summary line is itself the sign of one. The counts are not
+  flushed on a timer or at shutdown: if a flood stops and no later refusal arrives, its
+  suppressed refusals are never logged, so ten refusal lines in one window can be the only trace
+  of a larger flood.
 
 **Rotating the token.** The token is read once at startup and kept across restarts. To rotate:
 

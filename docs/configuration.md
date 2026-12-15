@@ -137,7 +137,7 @@ created, read or touched.
 
 | File | Default | Contents | Lifetime |
 |------|---------|----------|----------|
-| Token file | beside the socket, `.lcg/service.token` (`--tcp-token-file` / `LCG_TCP_TOKEN_FILE` to move it) | One line: the token (generated: 64 hex characters, from 32 random bytes). Mode `0600`. | Created at first start if absent, then **reused across restarts** until you rotate it. Never removed by the service. |
+| Token file | beside the socket, `.lcg/service.token` (`--tcp-token-file` / `LCG_TCP_TOKEN_FILE` to move it) | One line: the token (generated: 64 hex characters, from 32 random bytes). Mode `0600`. | Created at first start if absent (atomically, by hard-linking a temporary file into place; on a filesystem without hard links it is created in place instead, so a second instance starting at the same moment may see it empty and fail to start as malformed), then **reused across restarts** until you rotate it. Never removed by the service. |
 | Endpoint file | beside the socket, `.lcg/service.tcp.json` (the socket path with extension `tcp.json`; not configurable) | JSON: `transport` (`"tcp"`), `address`, `port` (the bound one, so port `0` resolves here), `token_file` (absolute path), `pid`, `version`. **Never the token.** | Written after the listener binds; removed on graceful shutdown. A crash can leave it stale: treat it as a hint. |
 
 An existing token file is checked at every start: it must be a regular file (not a symlink or a
