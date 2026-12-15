@@ -37,7 +37,54 @@ use tokio::{
 };
 
 use crate::mcp::backend::McpBackend;
-use crate::transport::{self, ClientStream};
+use crate::transport;
+
+/// Where an attached backend forwards calls: the Unix socket / named pipe, or (issue #1042) the
+/// daemon's loopback TCP listener, which needs the token file to authenticate every dial.
+#[derive(Debug, Clone)]
+pub enum AttachTarget {
+    Local(String),
+    #[cfg(unix)]
+    Tcp {
+        addr: std::net::SocketAddr,
+        token_file: std::path::PathBuf,
+    },
+}
+
+impl AttachTarget {
+    /// How the target is named in errors and logs: the socket path, or `tcp://<addr>`.
+    pub fn describe(&self) -> String {
+        match self {
+            AttachTarget::Local(path) => path.clone(),
+            #[cfg(unix)]
+            AttachTarget::Tcp { addr, .. } => format!("tcp://{addr}"),
+        }
+    }
+}
+
+impl From<&str> for AttachTarget {
+    fn from(path: &str) -> Self {
+        AttachTarget::Local(path.to_string())
+    }
+}
+
+/// Either transport behind one stream type.
+trait AttachStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AttachStream for T {}
+
+type Conn = BufReader<Box<dyn AttachStream>>;
+
+/// One line read during the TCP handshake, before the peer has proved it holds the token.
+#[cfg(unix)]
+enum HandshakeLine {
+    Json(Value),
+    /// EOF, or a transport error such as a reset.
+    Closed,
+    /// Not UTF-8, not JSON, or longer than the pre-auth line bound: the peer spoke, but not the
+    /// lcg handshake.
+    Invalid,
+    TimedOut,
+}
 
 /// Default idle-read timeout for a single line off the attached socket (Copilot review finding
 /// on PR #196): if the remote service hangs mid-call (e.g. crashes partway through a streaming
@@ -49,8 +96,8 @@ const DEFAULT_ATTACHED_CALL_TIMEOUT_MS: u64 = 30_000;
 
 pub struct AttachedBackend {
     /// `None` means the connection is known-dead; the next call redials lazily before use.
-    stream: Mutex<Option<BufReader<ClientStream>>>,
-    socket_path: String,
+    stream: Mutex<Option<Conn>>,
+    target: AttachTarget,
     next_id: AtomicU64,
     call_timeout: Duration,
 }
@@ -62,13 +109,15 @@ impl AttachedBackend {
     ///
     /// Used by `--connect-eager` (issue #575): today's original behavior, kept byte-for-byte
     /// unchanged so SC-004's parity guarantee holds. Prefer `new_lazy` for the default path.
-    pub async fn connect(socket_path: &str) -> Result<Self, String> {
-        let stream = Self::dial(socket_path).await?;
+    pub async fn connect(target: impl Into<AttachTarget>) -> Result<Self, String> {
+        let target = target.into();
+        let call_timeout = Self::read_call_timeout();
+        let stream = Self::dial(&target, call_timeout).await?;
         Ok(Self {
             stream: Mutex::new(Some(stream)),
-            socket_path: socket_path.to_string(),
+            target,
             next_id: AtomicU64::new(1),
-            call_timeout: Self::read_call_timeout(),
+            call_timeout,
         })
     }
 
@@ -78,10 +127,10 @@ impl AttachedBackend {
     /// `guard.is_none()` lazy-redial branch (issue #213) — that branch already doesn't
     /// distinguish "never dialed" from "known-dead after a prior failure," so no changes to
     /// `call()` are needed to support this.
-    pub fn new_lazy(socket_path: &str) -> Self {
+    pub fn new_lazy(target: impl Into<AttachTarget>) -> Self {
         Self {
             stream: Mutex::new(None),
-            socket_path: socket_path.to_string(),
+            target: target.into(),
             next_id: AtomicU64::new(1),
             call_timeout: Self::read_call_timeout(),
         }
@@ -95,16 +144,184 @@ impl AttachedBackend {
         Duration::from_millis(call_timeout_ms)
     }
 
-    /// Dials a fresh connection to `socket_path`. Used both by `connect()` (startup) and by
-    /// `call()`'s reconnect paths (FR-008/FR-010).
-    async fn dial(socket_path: &str) -> Result<BufReader<ClientStream>, String> {
-        let stream = transport::connect(socket_path).await.map_err(|e| {
+    /// Dials a fresh connection to the target. Used both by `connect()` (startup) and by
+    /// `call()`'s reconnect paths (FR-008/FR-010), so a TCP target authenticates on every dial
+    /// and redial (issue #1042, FR-020).
+    #[cfg_attr(windows, allow(unused_variables))]
+    async fn dial(target: &AttachTarget, call_timeout: Duration) -> Result<Conn, String> {
+        match target {
+            AttachTarget::Local(socket_path) => {
+                let stream = transport::connect(socket_path).await.map_err(|e| {
+                    format!(
+                        "failed to connect to attached service at '{socket_path}': {e}. \
+                         Ensure a liminis-context-graph socket service is running at this path."
+                    )
+                })?;
+                Ok(BufReader::new(Box::new(stream)))
+            }
+            #[cfg(unix)]
+            AttachTarget::Tcp { addr, token_file } => {
+                Self::dial_tcp(*addr, token_file, call_timeout).await
+            }
+        }
+    }
+
+    /// Connects to the daemon's loopback TCP listener and authenticates. The token file is re-read
+    /// on every dial, so a rotated token (plus a daemon restart) is picked up without restarting
+    /// this helper. Errors name the address and the token file, never the token.
+    #[cfg(unix)]
+    async fn dial_tcp(
+        addr: std::net::SocketAddr,
+        token_file: &std::path::Path,
+        call_timeout: Duration,
+    ) -> Result<Conn, String> {
+        let shown = token_file.display();
+        let token = crate::tcp::read_token_for_client(token_file)
+            .map_err(|e| format!("failed to connect to attached service at 'tcp://{addr}': {e}"))?;
+        // Bounded like the auth reply below: a loopback connect normally completes or is refused
+        // at once, but a full accept backlog drops SYNs and the kernel retries for over a minute,
+        // which would hang the tool call (FR-020: fail, never hang).
+        let stream =
+            match tokio::time::timeout(call_timeout, tokio::net::TcpStream::connect(addr)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    return Err(format!(
+                        "failed to connect to attached service at 'tcp://{addr}': {e}. Ensure a \
+                     liminis-context-graph daemon is running with --listen-tcp {addr}."
+                    ))
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "failed to connect to attached service at 'tcp://{addr}': timed out after \
+                     {}ms. Ensure a liminis-context-graph daemon is running with --listen-tcp \
+                     {addr}.",
+                        call_timeout.as_millis()
+                    ))
+                }
+            };
+        let _ = stream.set_nodelay(true);
+        let mut conn: Conn = BufReader::new(Box::new(stream));
+        // Mutual challenge-response (ADR-1042): the token never crosses the connection, and no
+        // request is forwarded until the peer has proved it holds the token too. A process that
+        // squats the port while the daemon is down learns nothing about the token. Both proofs
+        // are bound to the port dialled here, which the daemon checks against its own bound
+        // port, so a squatter relaying to the daemon on another port fails the handshake too.
+        let not_lcg = |why: &str| {
             format!(
-                "failed to connect to attached service at '{socket_path}': {e}. \
-                 Ensure a liminis-context-graph socket service is running at this path."
+                "endpoint tcp://{addr} is not the lcg service holding the token in {shown} \
+                 ({why}); neither the token nor any request was sent to it. Check --connect, and that the daemon is running \
+                 with --listen-tcp {addr} and this token file"
             )
-        })?;
-        Ok(BufReader::new(stream))
+        };
+        let timed_out = |phase: &str| {
+            format!(
+                "authentication to attached service at 'tcp://{addr}' timed out after {}ms \
+                 waiting for the {phase} (token file {shown})",
+                call_timeout.as_millis()
+            )
+        };
+        let greeting = match Self::read_line_within(&mut conn, call_timeout).await {
+            HandshakeLine::TimedOut => return Err(timed_out("greeting")),
+            HandshakeLine::Json(v) => Some(v),
+            HandshakeLine::Invalid => None,
+            // The daemon drops a connection at accept when all pre-auth slots are taken
+            // (`auth_backlog`), and a restarting one may close before greeting. Neither means the
+            // peer is not lcg, so this is not reported as such.
+            HandshakeLine::Closed => {
+                return Err(format!(
+                    "attached service at 'tcp://{addr}' closed the connection before sending its \
+                     auth_challenge greeting (token file {shown}); the listener may be at its \
+                     pre-authentication limit (logged as auth_backlog) or restarting. Nothing was \
+                     sent to it; retry shortly"
+                ))
+            }
+        };
+        let server_nonce = greeting
+            .as_ref()
+            .filter(|g| {
+                g.get("method").and_then(Value::as_str) == Some(crate::tcp_auth::CHALLENGE_METHOD)
+            })
+            .and_then(|g| g.pointer("/params/server_nonce"))
+            .and_then(Value::as_str)
+            .and_then(crate::tcp_auth::from_hex_32)
+            .ok_or_else(|| not_lcg("no valid auth_challenge greeting"))?;
+        let client_nonce = crate::tcp::random_nonce()
+            .map_err(|e| format!("failed to connect to attached service at 'tcp://{addr}': {e}"))?;
+        // Bound to the port this client dialled (from --connect / the endpoint file).
+        let port = addr.port();
+        let proof =
+            crate::tcp_auth::client_proof(token.as_bytes(), port, &server_nonce, &client_nonce);
+        let want_server =
+            crate::tcp_auth::server_proof(token.as_bytes(), port, &client_nonce, &server_nonce);
+        drop(token);
+        let auth = json!({
+            "jsonrpc": "2.0", "id": 0, "method": crate::connection::AUTH_METHOD,
+            "params": {
+                "client_nonce": crate::tcp_auth::to_hex(&client_nonce),
+                "proof": crate::tcp_auth::to_hex(&proof),
+            },
+        });
+        Self::write_request(&mut conn, &auth.to_string())
+            .await
+            .map_err(|e| {
+                format!("authentication to attached service at 'tcp://{addr}' failed: {e}")
+            })?;
+        let reply = match Self::read_line_within(&mut conn, call_timeout).await {
+            HandshakeLine::Json(v) => v,
+            HandshakeLine::TimedOut => return Err(timed_out("auth reply")),
+            HandshakeLine::Invalid => return Err(not_lcg("its auth reply is not a JSON line")),
+            HandshakeLine::Closed => {
+                return Err(format!(
+                    "attached service at 'tcp://{addr}' closed the connection during \
+                     authentication (token file {shown})"
+                ))
+            }
+        };
+        if reply.pointer("/error/code").and_then(Value::as_i64)
+            == Some(i64::from(crate::connection::AUTH_FAILED_CODE))
+        {
+            return Err(format!(
+                "authentication to attached service at 'tcp://{addr}' failed (auth_failed): the \
+                 daemon rejected the proof made with the token in {shown}. Point \
+                 --tcp-token-file (or LCG_TCP_TOKEN_FILE) at the daemon's token file; after a \
+                 rotation the daemon must be restarted"
+            ));
+        }
+        let server_ok = reply.pointer("/result/authenticated") == Some(&Value::Bool(true))
+            && reply
+                .pointer("/result/server_proof")
+                .and_then(Value::as_str)
+                .and_then(crate::tcp_auth::from_hex_32)
+                .is_some_and(|p| crate::tcp_auth::ct_eq(&p, &want_server));
+        if server_ok {
+            Ok(conn)
+        } else {
+            Err(not_lcg("its server proof is missing or wrong"))
+        }
+    }
+
+    /// Reads one handshake JSON line within `call_timeout`.
+    ///
+    /// The peer is not yet authenticated (it may be a port squatter), so the read is capped at
+    /// [`crate::connection::PREAUTH_MAX_LINE_BYTES`], the bound the daemon puts on the client's
+    /// first line: an endless newline-free stream cannot grow this buffer.
+    #[cfg(unix)]
+    async fn read_line_within(conn: &mut Conn, call_timeout: Duration) -> HandshakeLine {
+        let max = crate::connection::PREAUTH_MAX_LINE_BYTES;
+        let mut line = String::new();
+        // One byte over the cap, so a line of exactly `max` bytes plus its newline still fits.
+        let mut capped = tokio::io::AsyncReadExt::take(&mut *conn, max as u64 + 1);
+        match tokio::time::timeout(call_timeout, capped.read_line(&mut line)).await {
+            Err(_) => HandshakeLine::TimedOut,
+            // Bytes that are not UTF-8 mean the peer answered with something other than the lcg
+            // protocol, not that a busy or restarting daemon closed the connection (Pruefer
+            // review, PR #1049).
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => HandshakeLine::Invalid,
+            Ok(Ok(0)) | Ok(Err(_)) => HandshakeLine::Closed,
+            Ok(Ok(_)) if !line.ends_with('\n') => HandshakeLine::Invalid,
+            Ok(Ok(_)) => serde_json::from_str::<Value>(line.trim())
+                .map_or(HandshakeLine::Invalid, HandshakeLine::Json),
+        }
     }
 
     /// Writes and flushes one request line. A failure here is treated as safe to retry
@@ -112,7 +329,7 @@ impl AttachedBackend {
     /// failure, since a flush that fails after a successful write_all leaves genuine ambiguity
     /// about how many bytes reached the kernel, and both are treated as "safe to retry" per
     /// A1's conservative write-time boundary.
-    async fn write_request(stream: &mut BufReader<ClientStream>, line: &str) -> Result<(), String> {
+    async fn write_request(stream: &mut Conn, line: &str) -> Result<(), String> {
         stream
             .write_all(format!("{line}\n").as_bytes())
             .await
@@ -196,7 +413,7 @@ impl McpBackend for AttachedBackend {
         // Lazy redial: a prior call may have invalidated the connection (FR-010) or this is
         // the first use after a `None` left by a failed retry (FR-009).
         if guard.is_none() {
-            match Self::dial(&self.socket_path).await {
+            match Self::dial(&self.target, self.call_timeout).await {
                 Ok(stream) => *guard = Some(stream),
                 Err(e) => return IpcResponse::err(Value::Null, -32000, e),
             }
@@ -206,7 +423,7 @@ impl McpBackend for AttachedBackend {
         if let Err(write_err) =
             Self::write_request(guard.as_mut().expect("just ensured Some"), &line).await
         {
-            match Self::dial(&self.socket_path).await {
+            match Self::dial(&self.target, self.call_timeout).await {
                 Ok(new_stream) => {
                     *guard = Some(new_stream);
                     if let Err(retry_err) =
@@ -367,7 +584,7 @@ mod tests {
                       "data": {"reason": "request_too_large"}}
         });
         let path = stub(dir.path(), reply).await;
-        let mut backend = AttachedBackend::new_lazy(&path);
+        let mut backend = AttachedBackend::new_lazy(path.as_str());
         backend.call_timeout = Duration::from_secs(3);
         let started = std::time::Instant::now();
         let resp = backend.call("knowledge_status", json!({}), None).await;
@@ -380,12 +597,304 @@ mod tests {
         );
     }
 
+    // ---- Loopback TCP form (#1042).
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// A stub daemon on loopback TCP: checks the first line is `auth` with `TOKEN`, then answers
+    /// one request. Records every line it received.
+    async fn tcp_stub() -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
+        tcp_stub_proving_for(None).await
+    }
+
+    /// As [`tcp_stub`], but its server proof is made for `prove_port` (its own bound port when
+    /// `None`). It always checks the client's proof against its own bound port.
+    async fn tcp_stub_proving_for(
+        prove_port: Option<u16>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let own_port = addr.port();
+        let prove_port = prove_port.unwrap_or(own_port);
+        let h = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(sock);
+            // The daemon's side of the handshake (ADR-1042), with a fixed server nonce.
+            let server_nonce = [0x5a; 32];
+            let greeting = crate::tcp_auth::challenge(&server_nonce);
+            r.get_mut()
+                .write_all(format!("{greeting}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut seen = Vec::new();
+            let mut line = String::new();
+            r.read_line(&mut line).await.unwrap();
+            seen.push(line.clone());
+            let v: Value = serde_json::from_str(line.trim()).unwrap();
+            let hex = |k: &str| {
+                v["params"][k]
+                    .as_str()
+                    .and_then(crate::tcp_auth::from_hex_32)
+            };
+            let client_nonce = hex("client_nonce");
+            let ok = v["method"] == "auth"
+                && client_nonce.zip(hex("proof")).is_some_and(|(n, p)| {
+                    crate::tcp_auth::ct_eq(
+                        &p,
+                        &crate::tcp_auth::client_proof(
+                            TOKEN.as_bytes(),
+                            own_port,
+                            &server_nonce,
+                            &n,
+                        ),
+                    )
+                });
+            let reply = if ok {
+                let proof = crate::tcp_auth::server_proof(
+                    TOKEN.as_bytes(),
+                    prove_port,
+                    &client_nonce.unwrap(),
+                    &server_nonce,
+                );
+                json!({"jsonrpc":"2.0","id":v["id"],"result":{"authenticated":true,
+                       "server_proof": crate::tcp_auth::to_hex(&proof)}})
+            } else {
+                json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32009,
+                       "message":"authentication failed","data":{"reason":"auth_failed"}}})
+            };
+            r.get_mut()
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            if !ok {
+                return seen;
+            }
+            line.clear();
+            // EOF: the client rejected the server proof and closed without a request.
+            if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return seen;
+            }
+            seen.push(line.clone());
+            let v: Value = serde_json::from_str(line.trim()).unwrap();
+            let reply = json!({"jsonrpc":"2.0","id":v["id"],"result":{"method":v["method"]}});
+            r.get_mut()
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            seen
+        });
+        (addr, h)
+    }
+
+    fn token_file(dir: &std::path::Path, token: &str) -> std::path::PathBuf {
+        let p = dir.join("service.token");
+        std::fs::write(&p, format!("{token}\n")).unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn tcp_target_authenticates_then_forwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, h) = tcp_stub().await;
+        let token_file = token_file(dir.path(), TOKEN);
+        let backend = AttachedBackend::new_lazy(AttachTarget::Tcp { addr, token_file });
+        let resp = backend.call("knowledge_status", json!({}), None).await;
+        let v = serde_json::to_value(&resp).unwrap();
+        assert_eq!(v["result"]["method"], "knowledge_status", "{v}");
+        let seen = h.await.unwrap();
+        assert!(seen[0].contains("\"auth\""), "{seen:?}");
+        assert!(
+            !seen[0].contains(TOKEN),
+            "the token crossed the wire: {seen:?}"
+        );
+        assert!(seen[1].contains("knowledge_status"), "{seen:?}");
+    }
+
+    /// The client half of the port binding (ADR-1042): a peer that holds the token but proves
+    /// for another port (as the daemon behind a relay would, for its own port) is not trusted,
+    /// and no request is forwarded to it.
+    #[tokio::test]
+    async fn tcp_target_rejects_a_server_proof_made_for_another_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_port = other.local_addr().unwrap().port();
+        let (addr, h) = tcp_stub_proving_for(Some(other_port)).await;
+        assert_ne!(addr.port(), other_port);
+        let token_file = token_file(dir.path(), TOKEN);
+        let backend = AttachedBackend::new_lazy(AttachTarget::Tcp { addr, token_file });
+        let resp = backend.call("knowledge_status", json!({}), None).await;
+        let v = serde_json::to_value(&resp).unwrap();
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("is not the lcg service"), "{msg}");
+        assert!(msg.contains("server proof"), "{msg}");
+        assert!(!msg.contains(TOKEN), "{msg}");
+        let seen = h.await.unwrap();
+        assert_eq!(seen.len(), 1, "only the auth line, no request: {seen:?}");
+        assert!(!seen[0].contains(TOKEN), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn tcp_target_with_a_wrong_token_fails_naming_the_file_not_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, _h) = tcp_stub().await;
+        let wrong = "ffffffffffffffffffffffffffffffffffffffffffff";
+        let token_file = token_file(dir.path(), wrong);
+        let mut backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+            addr,
+            token_file: token_file.clone(),
+        });
+        backend.call_timeout = Duration::from_secs(3);
+        let started = std::time::Instant::now();
+        let resp = backend.call("knowledge_status", json!({}), None).await;
+        let v = serde_json::to_value(&resp).unwrap();
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("auth_failed"), "{msg}");
+        assert!(msg.contains(&token_file.display().to_string()), "{msg}");
+        assert!(msg.contains(&format!("tcp://{addr}")), "{msg}");
+        assert!(!msg.contains(wrong) && !msg.contains(TOKEN), "{msg}");
+        assert!(started.elapsed() < Duration::from_secs(2), "must not hang");
+    }
+
+    /// A listener that accepts and closes at once, as the daemon does when its pre-auth slots are
+    /// full (`auth_backlog`), is reported as a closed connection worth retrying, not as "not the
+    /// lcg service".
+    #[tokio::test]
+    async fn tcp_close_before_the_greeting_is_not_reported_as_a_foreign_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            drop(s);
+        });
+        let token_file = token_file(dir.path(), TOKEN);
+        let backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+            addr,
+            token_file: token_file.clone(),
+        });
+        let resp = backend.call("knowledge_status", json!({}), None).await;
+        let v = serde_json::to_value(&resp).unwrap();
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("before sending its auth_challenge"), "{msg}");
+        assert!(msg.contains("auth_backlog"), "{msg}");
+        assert!(!msg.contains("is not the lcg service"), "{msg}");
+        assert!(msg.contains(&token_file.display().to_string()), "{msg}");
+        assert!(!msg.contains(TOKEN), "{msg}");
+    }
+
+    /// A squatter that streams bytes with no newline, after an optional valid greeting, and holds
+    /// the connection open. The helper's handshake reads are capped at the pre-auth line bound,
+    /// so it gives up as soon as the cap is hit, not when `call_timeout` expires.
+    #[tokio::test]
+    async fn tcp_handshake_reads_are_capped_against_a_newline_free_flood() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        for greet_first in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                if greet_first {
+                    let g = crate::tcp_auth::challenge(&[7u8; 32]);
+                    s.write_all(format!("{g}\n").as_bytes()).await.unwrap();
+                }
+                let flood = vec![b'x'; 4 * crate::connection::PREAUTH_MAX_LINE_BYTES];
+                let _ = s.write_all(&flood).await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            let mut backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+                addr,
+                token_file: token_file(dir.path(), TOKEN),
+            });
+            backend.call_timeout = Duration::from_secs(5);
+            let started = std::time::Instant::now();
+            let resp = backend.call("knowledge_status", json!({}), None).await;
+            let v = serde_json::to_value(&resp).unwrap();
+            let msg = v["error"]["message"].as_str().unwrap();
+            assert!(msg.contains("is not the lcg service"), "{msg}");
+            assert!(!msg.contains(TOKEN), "{msg}");
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "greet_first={greet_first}: the read waited for the timeout instead of the cap"
+            );
+        }
+    }
+
+    /// A peer that answers with bytes that are not UTF-8, in place of the greeting or of the auth
+    /// reply, is reported as not the lcg service, not as a busy daemon worth retrying.
+    #[tokio::test]
+    async fn tcp_non_utf8_handshake_bytes_are_reported_as_a_foreign_endpoint() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        for greet_first in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                if greet_first {
+                    let g = crate::tcp_auth::challenge(&[7u8; 32]);
+                    r.get_mut()
+                        .write_all(format!("{g}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    let mut auth = String::new();
+                    let _ = r.read_line(&mut auth).await;
+                }
+                let _ = r.get_mut().write_all(b"\xff\xfe\x00garbage\n").await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            let mut backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+                addr,
+                token_file: token_file(dir.path(), TOKEN),
+            });
+            backend.call_timeout = Duration::from_secs(5);
+            let resp = backend.call("knowledge_status", json!({}), None).await;
+            let v = serde_json::to_value(&resp).unwrap();
+            let msg = v["error"]["message"].as_str().unwrap();
+            assert!(
+                msg.contains("is not the lcg service"),
+                "greet_first={greet_first}: {msg}"
+            );
+            assert!(
+                !msg.contains("auth_backlog"),
+                "greet_first={greet_first}: {msg}"
+            );
+            assert!(!msg.contains(TOKEN), "{msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_target_with_an_unreadable_token_file_fails_without_dialling() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.token");
+        // Nothing listens here; the token file is checked first.
+        let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let backend = AttachedBackend::new_lazy(AttachTarget::Tcp {
+            addr,
+            token_file: missing.clone(),
+        });
+        let resp = backend.call("knowledge_status", json!({}), None).await;
+        let v = serde_json::to_value(&resp).unwrap();
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(msg.contains(&missing.display().to_string()), "{msg}");
+        assert!(
+            AttachedBackend::connect(AttachTarget::Tcp {
+                addr,
+                token_file: missing
+            })
+            .await
+            .is_err(),
+            "eager dial fails too"
+        );
+    }
+
     #[tokio::test]
     async fn other_null_id_responses_are_still_discarded_as_stale() {
         let dir = tempfile::tempdir().unwrap();
         let reply = json!({"jsonrpc": "2.0", "id": null, "result": {"stale": true}});
         let path = stub(dir.path(), reply).await;
-        let mut backend = AttachedBackend::new_lazy(&path);
+        let mut backend = AttachedBackend::new_lazy(path.as_str());
         backend.call_timeout = Duration::from_millis(300);
         let resp = backend.call("knowledge_status", json!({}), None).await;
         let v = serde_json::to_value(&resp).unwrap();
@@ -418,7 +927,7 @@ mod tests {
             r.get_mut().write_all(out.as_bytes()).await.unwrap();
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
-        let backend = AttachedBackend::new_lazy(&path);
+        let backend = AttachedBackend::new_lazy(path.as_str());
         let resp = backend
             .call(
                 "knowledge_process_batch",

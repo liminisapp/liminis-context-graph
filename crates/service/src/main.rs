@@ -6,6 +6,11 @@ mod migration;
 mod sigterm_diag;
 mod sink;
 mod stages;
+#[cfg(unix)]
+mod tcp;
+// Shared by the connection layer, which also compiles on Windows; only Unix ever runs it.
+#[cfg_attr(windows, allow(dead_code))]
+mod tcp_auth;
 mod transport;
 
 use std::path::Path;
@@ -48,8 +53,12 @@ use tokio_util::sync::CancellationToken;
 
 /// Serves one client connection. Generic over the stream so the same loop runs over a Unix socket
 /// or a Windows named pipe (`transport`, #581). The loop itself lives in [`connection`].
-async fn handle_connection<S>(stream: S, state: Arc<AppState>, shutdown_notify: Arc<Notify>)
-where
+async fn handle_connection<S>(
+    stream: S,
+    state: Arc<AppState>,
+    shutdown_notify: Arc<Notify>,
+    gate: Option<connection::AuthGate>,
+) where
     S: AsyncRead + AsyncWrite + connection::PeerProbe + Send + 'static,
 {
     let parent = state.cancel_token.clone();
@@ -59,6 +68,7 @@ where
         move |req, cancel, tx| handlers::dispatch_cancellable(req, Arc::clone(&state), tx, cancel),
         shutdown_notify,
         lcg_core::request_limits::request_line_max_bytes(),
+        gate,
     )
     .await;
 }
@@ -1159,6 +1169,30 @@ fn install_shutdown_signal_handlers(shutdown_ct: CancellationToken) -> std::io::
     Ok(())
 }
 
+/// A fresh nonce for one TCP connection's `auth_challenge` greeting (issue #1042).
+#[cfg(unix)]
+fn fresh_server_nonce() -> Result<tcp_auth::Nonce, String> {
+    tcp::random_nonce()
+}
+
+/// Windows has no TCP listener (FR-004), so this is never reached there.
+#[cfg(not(unix))]
+fn fresh_server_nonce() -> Result<tcp_auth::Nonce, String> {
+    Err("the loopback TCP listener is not supported on this platform".to_string())
+}
+
+/// The bound loopback TCP listener and what its connections authenticate against (issue #1042).
+#[cfg_attr(windows, allow(dead_code))]
+struct TcpServe {
+    listener: tokio::net::TcpListener,
+    expected: Arc<connection::ExpectedToken>,
+    /// Caps connections awaiting authentication ([`connection::PREAUTH_MAX_CONNECTIONS`]).
+    preauth: Arc<tokio::sync::Semaphore>,
+    /// The listener's own bound port (the real one when asked for port 0). Bound into both
+    /// handshake proofs, so a relay on another port fails them (ADR-1042).
+    port: u16,
+}
+
 /// Runs the Unix-socket JSON-RPC service (the pre-existing, default behavior). `listener` is
 /// already bound by the caller — binding happens before DB open so `health_check`/recovery IPC
 /// work even in degraded mode (ADR-0009). `shutdown_ct` is the one shared signal source
@@ -1169,6 +1203,7 @@ async fn run_socket_service(
     sink_drain_handle: tokio::task::JoinHandle<()>,
     state: Arc<AppState>,
     mut listener: transport::Listener,
+    tcp: Option<TcpServe>,
     shutdown_timeout_ms: u64,
     shutdown_ct: CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1193,7 +1228,62 @@ async fn run_socket_service(
                 let stream = result?;
                 let state_clone = Arc::clone(&state);
                 let notify_clone = Arc::clone(&shutdown_notify);
-                join_set.spawn(handle_connection(stream, state_clone, notify_clone));
+                join_set.spawn(handle_connection(stream, state_clone, notify_clone, None));
+            }
+            // Loopback TCP (issue #1042): pends forever when the listener is off.
+            result = async {
+                match tcp.as_ref() {
+                    Some(t) => t.listener.accept().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let t = tcp.as_ref().expect("the arm only resolves with a listener");
+                match result {
+                    Ok((stream, peer)) => {
+                        let _ = stream.set_nodelay(true);
+                        match (Arc::clone(&t.preauth).try_acquire_owned(), fresh_server_nonce()) {
+                            (Err(_), _) => {
+                                connection::log_tcp_refusal(
+                                    &peer,
+                                    "auth_backlog",
+                                    Some(&format_args!(
+                                        "{} connections already awaiting authentication",
+                                        connection::PREAUTH_MAX_CONNECTIONS
+                                    )),
+                                );
+                                drop(stream);
+                            }
+                            (Ok(_), Err(e)) => {
+                                connection::log_tcp_refusal(&peer, "server_nonce_unavailable", Some(&e));
+                                drop(stream);
+                            }
+                            (Ok(permit), Ok(server_nonce)) => {
+                                let gate = connection::AuthGate {
+                                    expected: Arc::clone(&t.expected),
+                                    permit: Some(permit),
+                                    peer: peer.to_string(),
+                                    server_nonce,
+                                    // The daemon's own bound port, never the peer's.
+                                    local_port: t.port,
+                                    timeout: connection::PREAUTH_TIMEOUT,
+                                };
+                                join_set.spawn(handle_connection(
+                                    stream,
+                                    Arc::clone(&state),
+                                    Arc::clone(&shutdown_notify),
+                                    Some(gate),
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        // Unlike a Unix accept error this is not fatal: TCP accept fails for
+                        // transient reasons (a reset before accept, fd exhaustion). Back off so
+                        // a persistent error cannot spin the loop.
+                        eprintln!("liminis-context-graph: tcp accept failed: {e}; retrying");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
             }
             _ = shutdown_notify.notified() => {
                 break;
@@ -1391,19 +1481,20 @@ async fn run_mcp_standalone(
 /// socket is unreachable — kept as a byte-for-byte-identical call to the unmodified `connect()`
 /// (SC-004).
 async fn run_mcp_attached(
-    socket_path: String,
+    target: mcp::attached::AttachTarget,
     scopes: Vec<mcp::scope::Scope>,
     allow_remote_close: bool,
     eager: bool,
     shutdown_ct: CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     eprintln!(
-        "liminis-context-graph: MCP-over-stdio (attached to {socket_path}), scope={scopes:?}"
+        "liminis-context-graph: MCP-over-stdio (attached to {}), scope={scopes:?}",
+        target.describe()
     );
     let backend = if eager {
-        mcp::attached::AttachedBackend::connect(&socket_path).await?
+        mcp::attached::AttachedBackend::connect(target).await?
     } else {
-        mcp::attached::AttachedBackend::new_lazy(&socket_path)
+        mcp::attached::AttachedBackend::new_lazy(target)
     };
     let server = mcp::server::LcgMcpServer::new(backend, scopes, allow_remote_close, None);
 
@@ -1438,6 +1529,182 @@ fn resolve_writable_groups(
     lcg_core::write_policy::WritableGroups::resolve(flag, env.as_deref())
 }
 
+/// Turns `--connect` into an attach target (issue #1042). `tcp://<ip>:<port>` must name a loopback
+/// IP literal — so the token is never sent off the machine — and needs a token file, from
+/// `--tcp-token-file` or `LCG_TCP_TOKEN_FILE`. Anything else is a socket path, as before.
+fn resolve_attach_target(
+    connect: &str,
+    token_flag: Option<&str>,
+) -> Result<mcp::attached::AttachTarget, String> {
+    let Some(rest) = connect.strip_prefix(cli::TCP_CONNECT_PREFIX) else {
+        return Ok(mcp::attached::AttachTarget::Local(connect.to_string()));
+    };
+    #[cfg(unix)]
+    {
+        let addr = tcp::parse_listen_addr(rest, "--connect")?;
+        if addr.port() == 0 {
+            return Err(format!(
+                "--connect '{connect}' needs the daemon's actual port, not 0; start the daemon \
+                 with a fixed --listen-tcp port, or read it from the daemon's endpoint file"
+            ));
+        }
+        let env = strict_env(tcp::TOKEN_FILE_ENV_VAR)?;
+        if token_flag.is_none() && env.is_none() {
+            return Err(format!(
+                "--connect {connect} needs the daemon's token file: pass {} <path> or set {}",
+                tcp::TOKEN_FILE_FLAG,
+                tcp::TOKEN_FILE_ENV_VAR
+            ));
+        }
+        // The socket-path argument only feeds the default, which is unreachable here.
+        let token_file = tcp::resolve_token_file(token_flag, env.as_deref(), "")?;
+        Ok(mcp::attached::AttachTarget::Tcp { addr, token_file })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (rest, token_flag);
+        Err(format!(
+            "--connect '{connect}': the loopback TCP form is not supported on this platform \
+             (macOS and Linux only); pass the daemon's socket path or pipe name instead"
+        ))
+    }
+}
+
+/// Reads an environment variable for a strict setting: unset is `None`, non-unicode is an error.
+#[cfg(unix)]
+fn strict_env(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Ok(v) => Ok(Some(v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("invalid {name}: value is not valid unicode"))
+        }
+    }
+}
+
+/// The validated loopback TCP listener settings (issue #1042). The token-file path is resolved
+/// against the socket path later, once that is known.
+#[cfg(unix)]
+struct TcpSettings {
+    addr: std::net::SocketAddr,
+    token_flag: Option<String>,
+    token_env: Option<String>,
+}
+
+/// Resolves `--listen-tcp` / `LCG_LISTEN_TCP` for the socket daemon. In MCP modes an inherited
+/// `LCG_LISTEN_TCP` is ignored with a warning (a shell-wide value must not break spawned helpers;
+/// `--listen-tcp` itself is a parse error there).
+#[cfg(unix)]
+fn resolve_tcp_settings(cli_mode: &CliMode) -> Result<Option<TcpSettings>, String> {
+    let CliMode::Socket { tcp: flags, .. } = cli_mode else {
+        if std::env::var_os(tcp::LISTEN_ENV_VAR).is_some() {
+            eprintln!(
+                "liminis-context-graph: warning: {} is set but ignored in MCP mode \
+                 (--mcp-stdio); the TCP listener belongs to the socket daemon",
+                tcp::LISTEN_ENV_VAR
+            );
+        }
+        return Ok(None);
+    };
+    let env = strict_env(tcp::LISTEN_ENV_VAR)?;
+    let Some(addr) = tcp::resolve_listen(flags.listen.as_deref(), env.as_deref())? else {
+        if flags.token_file.is_some() {
+            eprintln!(
+                "liminis-context-graph: warning: {} has no effect without {} or {}; ignoring",
+                tcp::TOKEN_FILE_FLAG,
+                tcp::LISTEN_FLAG,
+                tcp::LISTEN_ENV_VAR
+            );
+        }
+        return Ok(None);
+    };
+    let token_env = strict_env(tcp::TOKEN_FILE_ENV_VAR)?;
+    // Validates a set-but-empty flag or variable now, before migration; the real path is
+    // resolved against the socket path in `bind_tcp`.
+    tcp::resolve_token_file(flags.token_file.as_deref(), token_env.as_deref(), "")?;
+    Ok(Some(TcpSettings {
+        addr,
+        token_flag: flags.token_file.clone(),
+        token_env,
+    }))
+}
+
+/// Windows has no TCP listener (FR-004): setting it fails startup rather than being ignored.
+#[cfg(not(unix))]
+fn resolve_tcp_settings(cli_mode: &CliMode) -> Result<Option<()>, String> {
+    let flag_set = matches!(cli_mode, CliMode::Socket { tcp, .. } if tcp.listen.is_some());
+    let env_set =
+        matches!(cli_mode, CliMode::Socket { .. }) && std::env::var_os("LCG_LISTEN_TCP").is_some();
+    if flag_set || env_set {
+        return Err(
+            "--listen-tcp / LCG_LISTEN_TCP is not supported on this platform: the loopback TCP \
+             listener is available on macOS and Linux only (on Windows, connect to the named \
+             pipe)"
+                .to_string(),
+        );
+    }
+    Ok(None)
+}
+
+/// Loads (or creates) the token file and binds the TCP listener (issue #1042). Returns the
+/// listener ready to serve, the actual bound address, and the absolute token-file path.
+#[cfg(unix)]
+fn bind_tcp(
+    settings: &TcpSettings,
+    socket_path: &str,
+) -> Result<(TcpServe, std::net::SocketAddr, std::path::PathBuf), String> {
+    // A live instance on another port (or port 0) with this socket path: refuse before anything
+    // is bound, so its socket and endpoint file are left alone.
+    let endpoint_file = tcp::tcp_endpoint_file_for(socket_path);
+    if let Some(pid) = tcp::live_endpoint_owner(&endpoint_file) {
+        return Err(format!(
+            "another liminis-context-graph (pid {pid}) is serving the TCP listener recorded in \
+             {}; stop it first, or remove that file if it is stale",
+            endpoint_file.display()
+        ));
+    }
+    let token_file = tcp::resolve_token_file(
+        settings.token_flag.as_deref(),
+        settings.token_env.as_deref(),
+        socket_path,
+    )?;
+    let loaded = tcp::load_or_create_token(&token_file)?;
+    if loaded.created {
+        eprintln!(
+            "liminis-context-graph: created TCP token file {} (mode 0600)",
+            token_file.display()
+        );
+    }
+    let addr = settings.addr;
+    let std_listener = std::net::TcpListener::bind(addr).map_err(|e| {
+        format!(
+            "cannot bind the TCP listener on {addr} ({} / {}): {e}",
+            tcp::LISTEN_FLAG,
+            tcp::LISTEN_ENV_VAR
+        )
+    })?;
+    let bound = std_listener
+        .local_addr()
+        .map_err(|e| format!("cannot read the TCP listener's bound address: {e}"))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("cannot configure the TCP listener on {bound}: {e}"))?;
+    let listener = tokio::net::TcpListener::from_std(std_listener)
+        .map_err(|e| format!("cannot register the TCP listener on {bound}: {e}"))?;
+    Ok((
+        TcpServe {
+            listener,
+            expected: Arc::new(loaded.expected),
+            preauth: Arc::new(tokio::sync::Semaphore::new(
+                connection::PREAUTH_MAX_CONNECTIONS,
+            )),
+            port: bound.port(),
+        },
+        bound,
+        token_file,
+    ))
+}
+
 /// The real async entry point. Split out from `main()` (which is NOT `#[tokio::main]`, see
 /// there for why) so `shutdown_timeout_ms` can be read once, before the runtime is built, and
 /// reused both for the in-body join_set/task drain and for the runtime's own blocking-pool
@@ -1468,10 +1735,17 @@ async fn async_main(
         scopes,
         allow_remote_close,
         connect_eager,
+        tcp_token_file,
         ..
     } = &cli_mode
     {
-        let socket_path = socket_path.clone();
+        let target = match resolve_attach_target(socket_path, tcp_token_file.as_deref()) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("liminis-context-graph: FATAL {e}");
+                return Err(e.into());
+            }
+        };
         let scopes = scopes.clone();
         let allow_remote_close = *allow_remote_close;
         let connect_eager = *connect_eager;
@@ -1484,9 +1758,15 @@ async fn async_main(
                 lcg_core::write_policy::ENV_VAR
             );
         }
+        if std::env::var_os("LCG_LISTEN_TCP").is_some() {
+            eprintln!(
+                "liminis-context-graph: warning: LCG_LISTEN_TCP is set but ignored in attached MCP \
+                 mode (--connect); the TCP listener belongs to the socket daemon"
+            );
+        }
         drop(sink_drain_handle); // attached mode emits no telemetry events; nothing to drain
         return run_mcp_attached(
-            socket_path,
+            target,
             scopes,
             allow_remote_close,
             connect_eager,
@@ -1623,6 +1903,20 @@ async fn async_main(
         }
     }
 
+    // Issue #1042 / ADR-1042: resolve and validate the loopback TCP listener settings
+    // (`--listen-tcp` / `LCG_LISTEN_TCP`, `--tcp-token-file` / `LCG_TCP_TOKEN_FILE`) once, before
+    // migration and any bind. Strict like the settings above: a bad value is fatal, never "off".
+    // With the listener off nothing is resolved further, read or created (FR-024).
+    let tcp_settings = match resolve_tcp_settings(&cli_mode) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("liminis-context-graph: FATAL {e}");
+            drop(telemetry_sink);
+            sink_drain_handle.await.ok();
+            return Err(e.into());
+        }
+    };
+
     // Structured workspace migration: .graphiti/ → .lcg/ with file-layout restructuring.
     // Runs before path resolution so deprecated GRAPHITI_* env-var paths can be rewritten
     // below, preventing create_dir_all from crashing on the legacy file-as-dir layout.
@@ -1713,11 +2007,59 @@ async fn async_main(
             if let Some(parent) = std::path::Path::new(&socket_path).parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            // Loopback TCP (issue #1042): token, then the TCP bind, *before* the Unix bind, so a
+            // second instance on a fixed port fails with EADDRINUSE before it can take over the
+            // first instance's socket path or endpoint file. All of it precedes the DB open, so
+            // TCP clients reach health_check and recovery while degraded (ADR-0009, FR-007).
+            #[cfg(unix)]
+            let tcp_bound = match tcp_settings {
+                Some(settings) => match bind_tcp(&settings, &socket_path) {
+                    Ok(bound) => Some(bound),
+                    Err(e) => {
+                        eprintln!("liminis-context-graph: FATAL {e}");
+                        drop(telemetry_sink);
+                        sink_drain_handle.await.ok();
+                        return Err(e.into());
+                    }
+                },
+                None => None,
+            };
             let listener = transport::Listener::bind(&socket_path)?;
             eprintln!(
                 "liminis-context-graph: listening on {}",
                 listener.endpoint()
             );
+            #[cfg(unix)]
+            let (tcp, _endpoint_guard) = match tcp_bound {
+                Some((serve, bound, token_file)) => {
+                    let endpoint_file = tcp::tcp_endpoint_file_for(&socket_path);
+                    let endpoint_file =
+                        std::path::absolute(&endpoint_file).unwrap_or(endpoint_file);
+                    let guard =
+                        match tcp::EndpointFileGuard::write(&endpoint_file, bound, &token_file) {
+                            Ok(g) => g,
+                            Err(e) => {
+                                eprintln!("liminis-context-graph: FATAL {e}");
+                                drop(telemetry_sink);
+                                sink_drain_handle.await.ok();
+                                return Err(e.into());
+                            }
+                        };
+                    eprintln!(
+                        "liminis-context-graph: listening on tcp {bound} (token file {}, \
+                         endpoint file {})",
+                        token_file.display(),
+                        guard.path().display()
+                    );
+                    (Some(serve), Some(guard))
+                }
+                None => (None, None),
+            };
+            #[cfg(not(unix))]
+            let tcp: Option<TcpServe> = {
+                let _ = tcp_settings;
+                None
+            };
 
             let stage_embedder = embedder.clone();
             // FR-001/SC-002: socket-service (hand-started) mode keeps today's fail-fast
@@ -1748,6 +2090,7 @@ async fn async_main(
                 sink_drain_handle,
                 state,
                 listener,
+                tcp,
                 shutdown_timeout_ms,
                 shutdown_ct,
             )
@@ -1762,6 +2105,7 @@ async fn async_main(
             allow_remote_close,
             connect_eager: _,
             writable_groups: _,
+            tcp_token_file: _,
         } => {
             validate_search_stage_settings()?;
             let stage_embedder = embedder.clone();

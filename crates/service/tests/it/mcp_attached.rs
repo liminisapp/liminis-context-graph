@@ -839,3 +839,236 @@ fn attached_mode_reprocess_entity_types_progress_rearms_idle_timeout() {
 
     mcp.shutdown();
 }
+
+// ── #1042: attached mode over the daemon's loopback TCP listener ──────────────────────────────
+
+/// A socket daemon that also listens on loopback TCP; returns it, its socket path, the TCP
+/// address and the token-file path.
+fn spawn_tcp_daemon(dir: &TempDir) -> (ChildGuard, PathBuf, std::net::SocketAddr, PathBuf) {
+    let socket_path = dir.path().join("service.sock");
+    let token_file = dir.path().join("service.token");
+    let mut cmd = Command::new(binary_path());
+    cmd.env("LCG_DB_PATH", dir.path().join("test.db"))
+        .env("LCG_SOCKET_PATH", &socket_path)
+        .env("LCG_WAL_DIR", dir.path().join("wal"))
+        .env("LCG_SHUTDOWN_TIMEOUT_MS", "2000")
+        .env_remove("LCG_TCP_TOKEN_FILE")
+        .env_remove("LCG_LISTEN_TCP")
+        .args(["--embedder", "test", "--extractor", "test"])
+        .args(["--listen-tcp", "127.0.0.1:0"]);
+    let child = ChildGuard::spawn(cmd);
+    let ep = common::tcp::wait_for_endpoint(
+        &dir.path().join("service.tcp.json"),
+        Duration::from_secs(20),
+    );
+    assert!(wait_for_socket(&socket_path, Duration::from_secs(20)));
+    assert_eq!(ep.token_file, token_file);
+    (child, socket_path, ep.addr, token_file)
+}
+
+fn spawn_attached_tcp(addr: std::net::SocketAddr, token_file: &Path, extra: &[&str]) -> McpClient {
+    let mut cmd = Command::new(binary_path());
+    cmd.env_remove("LCG_TCP_TOKEN_FILE")
+        .args(["--mcp-stdio", "--connect", &format!("tcp://{addr}")])
+        .arg(format!("--tcp-token-file={}", token_file.display()))
+        .args(extra);
+    McpClient::spawn(cmd)
+}
+
+/// FR-020 / User Story 4: the helper authenticates over TCP and keeps its `--scope` restriction.
+#[test]
+fn attached_mode_over_tcp_forwards_reads_and_keeps_its_scope() {
+    let dir = TempDir::new().unwrap();
+    let (_daemon, socket_path, addr, token_file) = spawn_tcp_daemon(&dir);
+    let mut mcp = spawn_attached_tcp(addr, &token_file, &["--scope=read"]);
+    mcp.initialize();
+
+    let resp = mcp.call_tool("knowledge_status", json!({}));
+    assert_ne!(resp["result"]["isError"], json!(true), "{resp}");
+    let socket = socket_request(&socket_path, "knowledge_status", json!({}));
+    assert_eq!(
+        resp["result"]["structuredContent"]["entity_count"],
+        socket["result"]["entity_count"]
+    );
+
+    let names: Vec<String> = mcp
+        .list_tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"knowledge_status".to_string()));
+    assert!(
+        !names.contains(&"knowledge_assert_entity".to_string()),
+        "a write tool must not be advertised under --scope=read: {names:?}"
+    );
+    let resp = mcp.call_tool(
+        "knowledge_assert_entity",
+        json!({"name": "Nope", "group_id": "g", "summary": "s"}),
+    );
+    assert!(
+        resp.get("error").is_some() || resp["result"]["isError"] == json!(true),
+        "an out-of-scope write must be refused: {resp}"
+    );
+    let nodes = socket_request(
+        &socket_path,
+        "knowledge_get_nodes_by_group",
+        json!({"group_ids": ["g"]}),
+    );
+    assert!(!nodes.to_string().contains("Nope"), "{nodes}");
+    mcp.shutdown();
+}
+
+/// FR-020 / User Story 4 scenario 2: a wrong token fails the call with an error naming the token
+/// file (never the token) and does not hang; `--connect-eager` exits non-zero.
+#[test]
+fn attached_mode_over_tcp_with_a_wrong_token_fails_clearly_and_fast() {
+    let dir = TempDir::new().unwrap();
+    let (_daemon, socket, addr, _real) = spawn_tcp_daemon(&dir);
+    // The socket and endpoint file exist before the DB opens, but the accept loop (and so the
+    // greeting) only starts after bootstrap. Wait for it, so the timer below measures the
+    // refusal and not daemon start-up on a loaded host.
+    socket_request(&socket, "health_check", json!({}));
+    let wrong_file = dir.path().join("wrong.token");
+    let wrong = "e".repeat(64);
+    std::fs::write(&wrong_file, format!("{wrong}\n")).unwrap();
+
+    let mut mcp = spawn_attached_tcp(addr, &wrong_file, &[]);
+    mcp.initialize();
+    let started = Instant::now();
+    let resp = mcp.call_tool("knowledge_status", json!({}));
+    assert!(started.elapsed() < Duration::from_secs(10), "must not hang");
+    assert_eq!(resp["result"]["isError"], json!(true), "{resp}");
+    let text = resp.to_string();
+    assert!(text.contains("wrong.token"), "{text}");
+    assert!(text.contains("auth_failed"), "{text}");
+    assert!(!text.contains(&wrong), "token leaked: {text}");
+    mcp.shutdown();
+
+    let mut cmd = Command::new(binary_path());
+    cmd.env_remove("LCG_TCP_TOKEN_FILE")
+        .args(["--mcp-stdio", "--connect", &format!("tcp://{addr}")])
+        .arg(format!("--tcp-token-file={}", wrong_file.display()))
+        .arg("--connect-eager")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let out = cmd.output().unwrap();
+    assert!(
+        !out.status.success(),
+        "--connect-eager with a wrong token must exit"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("wrong.token") && !stderr.contains(&wrong),
+        "{stderr}"
+    );
+}
+
+/// A port squatter (Pruefer [1], ADR-1042): a fake server that answers everything. Each
+/// accepted connection gets `greeting` (if any) and then `answer` to every line it sends. The
+/// returned list collects every line any connection sent.
+fn spawn_fake_server(
+    greeting: Option<serde_json::Value>,
+    answer: serde_json::Value,
+) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&received);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (greeting, answer, seen) = (greeting.clone(), answer.clone(), Arc::clone(&seen));
+            std::thread::spawn(move || {
+                if let Some(g) = greeting {
+                    let _ = writeln!(stream, "{g}");
+                }
+                let reader = BufReader::new(stream.try_clone().unwrap());
+                for line in reader.lines() {
+                    let Ok(line) = line else { return };
+                    seen.lock().unwrap().push(line);
+                    let _ = writeln!(stream, "{answer}");
+                }
+            });
+        }
+    });
+    (addr, received)
+}
+
+/// The helper authenticates the server before forwarding anything. A fake server that cannot
+/// prove it holds the token gets neither the token nor any request, and the call fails with the
+/// documented error.
+#[test]
+fn attached_mode_over_tcp_never_sends_the_token_or_a_request_to_a_fake_server() {
+    let dir = TempDir::new().unwrap();
+    let token = "d".repeat(64);
+    let token_file = dir.path().join("service.token");
+    std::fs::write(&token_file, format!("{token}\n")).unwrap();
+    let challenge = json!({"jsonrpc":"2.0","method":"auth_challenge",
+                           "params":{"server_nonce": "ab".repeat(32)}});
+    let yes = json!({"jsonrpc":"2.0","id":0,"result":{"authenticated":true}});
+    // (first line the fake server sends, its answer to every line, may the helper send `auth`?)
+    for (first, answer, may_send_auth) in [
+        // Says yes to everything, with no server proof.
+        (challenge.clone(), yes.clone(), true),
+        // Says yes with a made-up server proof.
+        (
+            challenge,
+            json!({"jsonrpc":"2.0","id":0,
+                   "result":{"authenticated":true,"server_proof":"cd".repeat(32)}}),
+            true,
+        ),
+        // No greeting, just an unprompted "yes": the helper sends nothing at all.
+        (yes.clone(), yes, false),
+    ] {
+        let (addr, received) = spawn_fake_server(Some(first), answer);
+        let mut mcp = spawn_attached_tcp(addr, &token_file, &[]);
+        mcp.initialize();
+        let resp = mcp.call_tool("knowledge_status", json!({}));
+        assert_eq!(resp["result"]["isError"], json!(true), "{resp}");
+        let text = resp.to_string();
+        assert!(text.contains("is not the lcg service"), "{text}");
+        assert!(
+            text.contains("service.token") && !text.contains(&token),
+            "{text}"
+        );
+        mcp.shutdown();
+        let sent = received.lock().unwrap().clone();
+        assert_eq!(!sent.is_empty(), may_send_auth, "sent {sent:?}");
+        for line in &sent {
+            assert!(
+                !line.contains(&token),
+                "token sent to a fake server: {line}"
+            );
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                v["method"], "auth",
+                "a request reached a fake server: {line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn attached_tcp_form_needs_a_token_file_and_a_loopback_address() {
+    for (connect, token) in [
+        ("tcp://127.0.0.1:4000", None),
+        ("tcp://0.0.0.0:4000", Some("/t")),
+        ("tcp://localhost:4000", Some("/t")),
+        ("tcp://127.0.0.1:0", Some("/t")),
+    ] {
+        let mut cmd = Command::new(binary_path());
+        cmd.env_remove("LCG_TCP_TOKEN_FILE")
+            .args(["--mcp-stdio", "--connect", connect])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some(t) = token {
+            cmd.args(["--tcp-token-file", t]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{connect}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--connect"), "{connect}: {stderr}");
+    }
+}

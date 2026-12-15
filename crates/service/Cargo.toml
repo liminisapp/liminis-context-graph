@@ -19,10 +19,15 @@ tokio = { workspace = true }
 serde_json = { workspace = true }
 tokio-util = { workspace = true }
 rmcp = { workspace = true }
+# Loopback TCP listener (#1042): HMAC-SHA256 for the challenge-response handshake
+# (`src/tcp_auth.rs`, written on `sha2` because no `hmac` crate is in the lockfile).
+sha2 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 signal-hook-registry = "1"
+# Token generation for the loopback TCP listener (#1042). Already in the lockfile transitively.
+getrandom = "0.3"
 
 # Named-pipe transport (src/transport.rs, #581): owner-only pipe DACL. Same major as tokio's own
 # windows-sys, so no second copy is compiled.

@@ -1241,11 +1241,13 @@ dependencies = [
 name = "lcg-service"
 version = "0.24.2"
 dependencies = [
+ "getrandom 0.3.4",
  "jsonschema",
  "lcg-core",
  "libc",
  "rmcp",
  "serde_json",
+ "sha2",
  "signal-hook-registry",
  "tempfile",
  "tokio",

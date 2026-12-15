@@ -66,7 +66,10 @@ time, so **ignore fields you do not know**.
 **Socket.** The service listens on `<workspace>/.lcg/service.sock`, a Unix domain socket. On
 Windows it is a named pipe whose name is written to `.lcg/service.endpoint`
 ([Windows: named pipe](ipc-mcp-reference.md#windows-named-pipe)). `LCG_SOCKET_PATH` overrides the
-location. The protocol has no authentication; anything that can open the socket can use it.
+location. The socket has no authentication; anything that can open it can use it, so its
+protection is the filesystem permissions of `.lcg/`. A client that cannot open the socket — a
+sandboxed macOS app — uses the opt-in loopback TCP listener instead, which does require a token
+(see [Sandboxed macOS apps](#sandboxed-macos-apps-replacing-a-socat-bridge) below).
 
 **Framing.** [JSON-RPC 2.0](https://www.jsonrpc.org/specification), one JSON object per line, in
 each direction, terminated by `\n`. A request needs `jsonrpc`, `id`, `method` and `params`:
@@ -117,6 +120,146 @@ runs; a client that stops reading is treated as disconnected. See
 An MCP client uses `--mcp-stdio` instead of the socket and gets the same methods as tools; the
 rest of this guide applies unchanged
 ([MCP-over-stdio transport](ipc-mcp-reference.md#mcp-over-stdio-transport)).
+
+### Sandboxed macOS apps (replacing a `socat` bridge)
+
+The macOS App Sandbox denies `connect()` to a Unix domain socket outside the app's container, and
+no entitlement or exception lifts that, so a sandboxed app, and every helper it spawns (they inherit
+the sandbox), cannot reach `.lcg/service.sock`. The workaround used to be a hand-made bridge such as
+`socat TCP-LISTEN:44100,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:$HOME/.lcg/service.sock`: an
+extra process that can fail, and one that lets every local process in with no check at all. Use the
+service's own **loopback TCP listener** instead (macOS and Linux, issue #1042). It speaks the same
+protocol, beside the socket, and every connection must authenticate with a token first.
+
+**1. Start the daemon with a fixed port and a token file the app can read.**
+
+```sh
+liminis-context-graph --listen-tcp 127.0.0.1:44100 \
+    --tcp-token-file "$HOME/Library/Group Containers/<TEAM>.<group>/lcg/service.token"
+```
+
+- A **fixed port** means the app needs no discovery. (With port `0` the bound port is written to
+  `.lcg/service.tcp.json` beside the socket, which a sandboxed app usually cannot read; that form
+  suits non-sandboxed clients.) A known port is safe to squat on only in a limited way: the
+  handshake below never sends the token, and the client checks the server's proof before sending
+  any request. So a process that binds the port while the daemon is down learns nothing about
+  the token, though it can make connections fail until the daemon is back. Both proofs cover the
+  port, so a squatter cannot relay your session to the daemon on another port either; with port
+  `0`, still re-read the endpoint file before every dial (see the threat model). Run the daemon
+  under a supervisor that
+  restarts it at once. See [the threat model](operations.md#loopback-tcp-listener-threat-model).
+- The **token file** must be somewhere the app may read. Two ways:
+  - Put it inside a location the app already has access to, such as an **App Group container**
+    the app belongs to, with `--tcp-token-file` (or `LCG_TCP_TOKEN_FILE`). The daemon creates it
+    there, mode `0600`, on first start. Since macOS 15, a process outside the group touching a
+    group container may trigger a privacy prompt for the daemon; this has not been verified with
+    the listener.
+  - Or keep the default (`~/.lcg/service.token`, beside the socket) and have the user grant the
+    app access to that file (or `~/.lcg/`) once through an open panel, storing a
+    **security-scoped bookmark** so the grant survives relaunches.
+- For a daemon shared by several clients, use the machine-wide layout in
+  [Operations](operations.md#loopback-tcp-listener-threat-model): a fixed
+  `LCG_SOCKET_PATH=~/.lcg/service.sock`, so the token and endpoint files sit at
+  `~/.lcg/service.token` and `~/.lcg/service.tcp.json`.
+
+**2. Give the app the network-client entitlement.** Outbound TCP, even to `127.0.0.1`, needs
+`com.apple.security.network.client` in a sandboxed app's entitlements.
+
+**3. Connect, run the handshake, then use the protocol as usual.** The token never crosses the
+connection (wire format:
+[IPC reference: Loopback TCP](ipc-mcp-reference.md#loopback-tcp-issue-1042)):
+
+1. Read the server's `auth_challenge` greeting and its `server_nonce`.
+2. Send `auth` with a fresh random `client_nonce` and
+   `proof = HMAC-SHA256(token, "lcg-tcp-client" || port || server_nonce || client_nonce)`.
+3. Check the reply's `server_proof` against
+   `HMAC-SHA256(token, "lcg-tcp-server" || port || client_nonce || server_nonce)` **before sending
+   anything else**. If it is missing or wrong, the peer is not the service: close the connection.
+
+The key is the token file's contents with the trailing newline removed. `port` is the port you
+dialled, as 2 bytes, big-endian (44100 is `ac 44`); it stops a squatter relaying your session to
+the daemon on another port. The port and the nonces are hashed as raw bytes, after the ASCII
+label. Detect support with the `tcp_listener` feature of
+`knowledge_capabilities` (asked after authenticating).
+
+```python
+import hashlib, hmac, json, secrets, socket
+
+key = open(TOKEN_FILE).read().rstrip().encode()
+PORT = 44100
+port = PORT.to_bytes(2, "big")  # the port dialled, bound into both proofs
+mac = lambda label, a, b: hmac.new(key, label + port + a + b, hashlib.sha256).digest()
+
+s = socket.create_connection(("127.0.0.1", PORT))
+f = s.makefile("rw", encoding="utf-8", newline="\n")
+greeting = json.loads(f.readline())          # {"method":"auth_challenge","params":{"server_nonce":…}}
+server_nonce = bytes.fromhex(greeting["params"]["server_nonce"])
+client_nonce = secrets.token_bytes(32)
+f.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "auth", "params": {
+    "client_nonce": client_nonce.hex(),
+    "proof": mac(b"lcg-tcp-client", server_nonce, client_nonce).hex()}}) + "\n")
+f.flush()
+reply = json.loads(f.readline())
+if "error" in reply:            # -32008 auth_required / -32009 auth_failed; the server has closed
+    raise RuntimeError(reply["error"]["data"]["reason"])
+if not hmac.compare_digest(bytes.fromhex(reply["result"].get("server_proof", "")),
+                           mac(b"lcg-tcp-server", client_nonce, server_nonce)):
+    raise RuntimeError("endpoint is not the lcg service holding this token")
+# ... now exactly like the socket: call("health_check"), call("knowledge_status"), ...
+```
+
+```swift
+import CryptoKit
+import Foundation
+
+let token = try String(contentsOf: tokenURL, encoding: .utf8)
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+let key = SymmetricKey(data: Data(token.utf8))
+let port: UInt16 = 44100  // the port dialled, bound into both proofs
+let portBytes = Data([UInt8(port >> 8), UInt8(port & 0xff)])  // 2 bytes, big-endian
+func mac(_ label: String, _ a: Data, _ b: Data) -> Data {
+    Data(HMAC<SHA256>.authenticationCode(for: Data(label.utf8) + portBytes + a + b, using: key))
+}
+
+// After reading the greeting line and hex-decoding params.server_nonce into `serverNonce`:
+var clientNonce = Data(count: 32)
+_ = clientNonce.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+let proof = mac("lcg-tcp-client", serverNonce, clientNonce)
+// Send {"jsonrpc":"2.0","id":0,"method":"auth","params":{"client_nonce":<hex>,"proof":<hex>}}.
+// Then, before sending any request, check the reply's result.server_proof (hex-decoded):
+guard let serverProof, serverProof.count == 32,
+      HMAC<SHA256>.isValidAuthenticationCode(serverProof,  // constant time
+          authenticating: Data("lcg-tcp-server".utf8) + portBytes + clientNonce + serverNonce,
+          using: key)
+else { throw LCGError.notTheService }  // close the connection
+```
+
+- **Errors.** `-32009` (`auth_failed`) means the proof did not match, so the token is wrong: re-read the file (it changes
+  only when an operator rotates it and restarts the daemon). `-32008` (`auth_required`) means the
+  first line was not an `auth` request. Either way the connection is closed: open a new one. A
+  connection that sends nothing for 10 s is closed without a reply.
+- **Do not half-close.** Keep your write side open until you have read the response: over TCP the
+  service treats read EOF as a disconnect and cancels an in-flight `knowledge_process_chunk`.
+- **Never log the token**, and do not copy it anywhere less protected than its file. Anyone who
+  can read it can call every method; see the
+  [threat model](operations.md#loopback-tcp-listener-threat-model). For read-only access, use an
+  MCP helper with `--scope=read` (below); the TCP listener itself has no scopes.
+
+**4. An MCP helper inside the sandbox.** If the app reaches the service through an
+`--mcp-stdio` helper it spawns, point the helper at the TCP listener:
+
+```sh
+liminis-context-graph --mcp-stdio --connect tcp://127.0.0.1:44100 \
+    --tcp-token-file "<the same token file>" --scope=read
+```
+
+The helper authenticates on every dial (re-reading the token file each time), keeps its `--scope`
+restriction, and is subject to the daemon's `--writable-groups`. A wrong or unreadable token file
+makes the `tools/call` fail with an error naming the file, never the token. Use a fixed port: a
+helper cannot follow a port-`0` daemon across restarts.
+
+This path has been exercised by automated tests outside the sandbox; the sandboxed-app steps above
+(entitlement, App Group or bookmark access) have not been verified from a real sandboxed app.
 
 ## Discover the server
 

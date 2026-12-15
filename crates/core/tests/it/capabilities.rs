@@ -238,7 +238,11 @@ fn reference_lists_every_feature_and_nothing_else() {
         .map(|f| f.to_string())
         .collect();
     let undocumented: Vec<_> = registry.difference(&documented).collect();
-    let stale: Vec<_> = documented.difference(&registry).collect();
+    // `tcp_listener` (#1042) is documented once but compiled only into Unix builds.
+    let stale: Vec<_> = documented
+        .difference(&registry)
+        .filter(|f| cfg!(unix) || f.as_str() != "tcp_listener")
+        .collect();
     assert!(
         undocumented.is_empty(),
         "feature strings missing from the `#### Feature strings` table in \

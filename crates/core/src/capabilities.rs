@@ -88,6 +88,10 @@ pub const FEATURES: &[&str] = &[
     "short_name_resolution_document",
     "status_episode_breakdown",
     "strict_params",
+    // Build support for the opt-in loopback TCP listener (#1042), reported whether or not it is
+    // enabled; absent on Windows builds, which have no TCP listener.
+    #[cfg(unix)]
+    "tcp_listener",
     "test_providers",
     "unchanged_noop",
     "unknown_method_degraded",
@@ -170,6 +174,11 @@ pub fn with_version_fields(mut v: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_listener_is_advertised_exactly_on_unix_builds() {
+        assert_eq!(features().contains(&"tcp_listener"), cfg!(unix));
+    }
 
     #[test]
     fn features_are_sorted_unique_lower_snake_case() {
