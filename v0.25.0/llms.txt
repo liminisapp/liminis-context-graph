@@ -1,0 +1,59 @@
+# liminis-context-graph
+
+> A local-first context graph engine. One Rust binary that turns a stream of text into a
+> queryable graph of entities, relationships, and episodes — combining property-graph
+> storage, HNSW vector search, and full-text search in a single embedded service, built on
+> LadybugDB.
+
+## Getting Started
+
+- [Getting Started](https://docs.liminis.app/liminis-context-graph/getting-started): Install on macOS, Linux or Windows, runtime requirements (OpenSSL 3), first run, build from source, and bundle in downstream apps.
+
+## Integrator Guide
+
+- [Integrator Guide](https://docs.liminis.app/liminis-context-graph/integrator-guide): Building a client: the transport, the nine-method minimal client profile, groups, ingest/update/retire/delete, search and neighbours, provenance, and health checks.
+
+## Configuration
+
+- [Configuration](https://docs.liminis.app/liminis-context-graph/configuration): Every environment variable and CLI flag, with defaults, plus the embedder-sidecar and extractor local-vs-hosted selection rules.
+- [Embedding Options](https://docs.liminis.app/liminis-context-graph/embedding-options): Which embedding backend to run on each platform (Core ML sidecar, Infinity, Ollama, vLLM/TEI, hosted OpenAI-compatible), what each costs and supports, and why switching embedders on an existing workspace is not a drop-in swap.
+
+## IPC & MCP Reference
+
+- [IPC & MCP Reference](https://docs.liminis.app/liminis-context-graph/ipc-mcp-reference): The JSON-RPC method surface and the Model Context Protocol (`--mcp-stdio`) transport, scopes, and tools.
+
+## Telemetry
+
+- [Telemetry](https://docs.liminis.app/liminis-context-graph/telemetry): Structured JSONL events emitted on stderr, with field-level schemas for each event type.
+
+## Ontology
+
+- [Ontology](https://docs.liminis.app/liminis-context-graph/ontology): The optional workspace-scoped entity/relation type vocabulary, its YAML format, and type-hierarchy rules.
+
+## Operations
+
+- [Operations](https://docs.liminis.app/liminis-context-graph/operations): WAL administration, degraded-mode startup, and autonomous self-healing recovery.
+
+## Testing & Evaluation
+
+- [Testing & Evaluation](https://docs.liminis.app/liminis-context-graph/testing-and-evaluation): LLM record/replay cassettes and the `lcg-eval` extraction-quality harness.
+- [Test Providers](https://docs.liminis.app/liminis-context-graph/test-providers): `--embedder test` / `--extractor test` — built-in deterministic, offline providers and the stable fact-line contract for consumers' tests.
+- [Full-Corpus Benchmark Runbook](https://docs.liminis.app/liminis-context-graph/eval-full-corpus-runbook): Maintainer-run, scripted procedure for the full-corpus extraction comparison (hosted model twice against a local model, freeform and ontology arms).
+- [Extraction-Quality Evaluation](https://docs.liminis.app/liminis-context-graph/extraction-quality-evaluation): What the `lcg-eval` extraction harness measures, how to run it, and the latest recorded results (July 2026).
+- [Retrieval-Quality Evaluation](https://docs.liminis.app/liminis-context-graph/retrieval-quality-evaluation): `lcg-eval retrieval` and `lcg-eval graph-qa` on the `retrieval-v2` fixture — what is measured (nDCG@10, graph QA accuracy), how to run it, latest recorded results, question format and fixture.
+- [Graph-Integrity Evaluation](https://docs.liminis.app/liminis-context-graph/graph-integrity-evaluation): `lcg-eval graph-integrity` — deterministic score of an extracted graph against a fixture skeleton (typing, links, direction, value facts, junk, signature marks); how to run it, latest recorded results, metric definitions and mapping format.
+- [Retrieval Experiments](https://docs.liminis.app/liminis-context-graph/retrieval-experiments): The dated record of retrieval, graph-QA and graph-integrity experiments, and the current-standing results table.
+
+## Release Process
+
+- [Release Process](https://docs.liminis.app/liminis-context-graph/release-process): Verifying CI before tagging, release assets and post-merge packaging, and docs publishing and republishing.
+
+## Architecture Decision Records
+
+- [ADR Index](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/index.md): Historical decision records — each is immutable and reflects reasoning at the time it was made, not necessarily current behavior.
+
+## Other repository documentation
+
+- [README](https://github.com/liminisapp/liminis-context-graph/blob/main/README.md): Short project overview, install, and a standalone quickstart.
+- [CONTRIBUTING](https://github.com/liminisapp/liminis-context-graph/blob/main/CONTRIBUTING.md): Filing issues, submitting pull requests, and the maintainer release runbook.
+- [CLAUDE.md](https://github.com/liminisapp/liminis-context-graph/blob/main/CLAUDE.md): Agent guidance for contributors working in this repository with Claude Code — not user documentation, and not published on the site.
