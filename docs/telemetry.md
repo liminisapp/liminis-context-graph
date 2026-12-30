@@ -55,12 +55,12 @@ Example:
 
 ### `token_usage`
 
-Emitted after every successful Anthropic API call from `extractor.rs`. This is a **hot-path event** for `knowledge_add_episode` calls.
+Emitted after every successful LLM call from `extractor.rs`, by both `AnthropicExtractor` and `OaiExtractor` (the OpenAI-compatible HTTP and UDS path). This is a **hot-path event** for `knowledge_add_episode` calls. On the OpenAI-compatible path the event is skipped when the response has no `usage` object, the cache fields are always `0`, and `estimated_cost_usd` is `null` unless the model is in the pricing table.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `role` | string | Which LLM use-case produced these tokens (`"extraction"`, `"dedup"` — the LLM dedup check, #652) |
-| `model` | string | Anthropic model identifier (e.g. `claude-haiku-4-5-20251001`) |
+| `role` | string | Which LLM use-case produced these tokens: `"extraction"`, `"dedup"` (the LLM dedup judge, #652), `"classify"` (entity/relation classification, #936) or `"consolidate"` (entity-summary consolidation, #991) |
+| `model` | string | Model identifier (e.g. `claude-haiku-4-5-20251001`) |
 | `input_tokens` | u64 | Input tokens billed by the API |
 | `output_tokens` | u64 | Output tokens billed by the API |
 | `cache_read_tokens` | u64 | Tokens served from the prompt cache (cheaper rate) |
@@ -72,21 +72,57 @@ Example:
 {"type":"token_usage","ts_ms":1716100000001,"role":"extraction","model":"claude-haiku-4-5-20251001","input_tokens":512,"output_tokens":128,"cache_read_tokens":384,"cache_creation_tokens":0,"estimated_cost_usd":0.000512}
 ```
 
+### `short_call_cap_hit`
+
+Emitted when the **first** request of a short-answer Anthropic call (summary consolidation, the LLM dedup judge, entity or relation classification) stops on the output-token limit and so triggers the one-shot cap retry (#975, #936). One event per call, first attempt only — a second-attempt hit is not counted. Emitted for every Anthropic model, so a non-thinking model gives a before/after baseline (#991). For consolidation and the judge the trigger is a `max_tokens` stop with no `text` block (thinking spent the budget); for classification it is any `max_tokens` stop, matching the retry.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `call` | string | `"consolidate_summary"`, `"judge_duplicates"`, `"classify_entities"` or `"classify_relations"` |
+| `model` | string | Model identifier |
+| `max_tokens` | u32 | The first-attempt cap that was hit |
+| `thinking_default` | bool | `true` when the model thinks by default (the larger cap and `LCG_SHORT_CALL_EFFORT` applied) |
+
+Example:
+```json
+{"type":"short_call_cap_hit","ts_ms":1716100000003,"call":"consolidate_summary","model":"claude-haiku-5-5","max_tokens":2048,"thinking_default":true}
+```
+
+### `llm_retry`
+
+Emitted for each transient-failure retry and each give-up of an extractor call, on every extractor backend (#1015, [ADR-1015](adr/1015-shared-transient-retry-for-extractor-backends.md); policy: `LCG_EXTRACTION_RETRIES`, `LCG_EXTRACTION_RETRY_MAX_BACKOFF_MS`). A retry that then succeeds is invisible to the caller, so this is how an operator sees that a backend is throttling or the network is unreliable, and whether to lower `LCG_EXTRACTION_CONCURRENCY` / `LCG_CONSOLIDATION_CONCURRENCY`. A call that fails with a non-retryable error emits nothing.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `call` | string | `"extract_entities"`, `"extract_edges"`, `"consolidate_summary"`, `"judge_duplicates"`, `"classify_entities"` or `"classify_relations"` |
+| `backend` | string | `"anthropic"`, `"oai_http"` or `"oai_uds"` |
+| `reason` | string | `"rate_limited"` (HTTP 429, 503, or 529 on Anthropic) or `"transport"` (no HTTP response arrived) |
+| `status` | u16 \| null | The HTTP status for `rate_limited`; `null` for `transport` |
+| `outcome` | string | `"retry"` (a wait then another attempt) or `"give_up"` (the retry or wait budget is spent; the call fails) |
+| `attempt` | u32 | For `retry`, the number of the retry about to be made (1-based); for `give_up`, the number of retries already made |
+| `delay_ms` | u64 | For `retry`, the wait before the next attempt (including any `Retry-After`); `0` for `give_up` |
+
+Example:
+```json
+{"type":"llm_retry","ts_ms":1716100000004,"call":"extract_entities","backend":"oai_http","reason":"rate_limited","status":429,"outcome":"retry","attempt":1,"delay_ms":1180}
+```
+
 ### `extraction_truncated`
 
-Emitted when `do_extract` detects a `stop_reason: "max_tokens"` response and triggers a budget-doubling retry. Emitted once per chunk, after the retry resolves (either with success or with a second budget overflow). If `retry_succeeded` is `false`, the chunk was lost and an error was returned to the caller.
+Emitted when an entity or edge extraction call stops on the output-token limit (`stop_reason: "max_tokens"` on Anthropic, `finish_reason: "length"` on the OpenAI-compatible path) and triggers a budget-doubling retry; both `AnthropicExtractor` and `OaiExtractor` emit it. Emitted once per affected call, after the retry resolves (either with success or with a second budget overflow), or straight away with `retry_succeeded: false` when the budget cannot be raised further. If `retry_succeeded` is `false`, the chunk was lost and an error was returned to the caller.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `ts_ms` | integer | Unix timestamp in milliseconds |
-| `model` | string | Anthropic model identifier that triggered the overflow |
+| `model` | string | Model identifier that triggered the overflow |
 | `chunk_len_bytes` | integer | Length of the episode body chunk in bytes |
 | `initial_max_tokens` | integer | The `max_tokens` value used for the first (overflowing) attempt |
-| `retry_succeeded` | bool | `true` if the doubled-budget retry produced a valid result; `false` if the retry also overflowed |
+| `retry_succeeded` | bool | `true` if the doubled-budget retry produced a valid result; `false` if the retry also overflowed or could not be made |
+| `chunk_key` | string or null | The episode name (production) or corpus chunk title (`lcg-eval`), or `null` |
 
 Example:
 ```json
-{"type":"extraction_truncated","ts_ms":1716100000050,"model":"claude-sonnet-4-6","chunk_len_bytes":12480,"initial_max_tokens":8192,"retry_succeeded":true}
+{"type":"extraction_truncated","ts_ms":1716100000050,"model":"claude-sonnet-4-6","chunk_len_bytes":12480,"initial_max_tokens":8192,"retry_succeeded":true,"chunk_key":"notes-0001"}
 ```
 
 ### `llm_fallback`
@@ -108,7 +144,7 @@ Example:
 
 ### `wal_append`
 
-Emitted after each WAL entry is written. **Not yet emitted** — pending issue #3 (WAL implementation).
+Intended to be emitted after each WAL entry is written. **Not currently emitted**: the event type is defined, but the WAL writer does not emit it, so only tests construct it.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -127,8 +163,8 @@ Emitted when the daemon changes operational state: on degraded startup, after su
 | Field | Type | Description |
 |-------|------|-------------|
 | `state` | string | One of `"degraded"`, `"healthy"`, `"shutting_down"`, or `"stopped"` |
-| `reason` | string or absent | Machine-readable reason code (e.g. `"lbug_wal_corrupt"`). Present when `state = "degraded"`. |
-| `detail` | JSON value or absent | Structured detail, typically a string carrying the lbug error. Present when `state = "degraded"` |
+| `reason` | string or absent | Machine-readable reason code (e.g. `"lbug_wal_corrupt"`). Present when `state = "degraded"`, and as `"startup_auto_recovery"` on the `"healthy"` event that follows a successful automatic recovery at startup. |
+| `detail` | JSON value or absent | Structured detail. When `state = "degraded"`, a string carrying the error. When `state = "stopped"`, `{"drained": N, "cancelled": M}`: the connection tasks drained at shutdown and the in-flight ingests the shutdown cancelled ([ADR-0013](adr/0013-cancellation-token-shutdown.md)). |
 
 Degraded example (emitted at startup when lbug WAL is corrupt):
 ```json
@@ -145,9 +181,9 @@ Shutting-down example (emitted at the start of graceful shutdown, before in-flig
 {"type":"service_state","ts_ms":1716523270000,"state":"shutting_down"}
 ```
 
-Stopped example (emitted immediately before `exit(0)`, after initiating the WAL checkpoint; if the inner shutdown timeout was exceeded, in-flight tasks may still be winding down and the checkpoint is best-effort):
+Stopped example (emitted immediately before `exit(0)`, after initiating the WAL checkpoint; if the shutdown timeout, `LCG_SHUTDOWN_TIMEOUT_MS`, was exceeded, in-flight tasks were aborted and the checkpoint is best-effort):
 ```json
-{"type":"service_state","ts_ms":1716523271000,"state":"stopped"}
+{"type":"service_state","ts_ms":1716523271000,"state":"stopped","detail":{"drained":2,"cancelled":0}}
 ```
 
 The renderer uses this event to update the recovery UI state without polling `knowledge_status`. On every clean exit, the telemetry stream ends with `"shutting_down"` → `"stopped"`.
@@ -179,21 +215,51 @@ Example:
 
 ### `structured_output_parse`
 
-Emitted by `OaiExtractor` for every entity/edge extraction response on the local /
-OpenAI-compatible path, recording whether the model's structured output was usable as-is.
+Emitted by both `AnthropicExtractor` and `OaiExtractor` for every entity/edge extraction response
+(the Anthropic path has emitted it since #342), recording whether the model's structured output was
+usable as-is.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `model` | string | Model that produced the response |
 | `call_type` | string | `"entities"` or `"edges"` |
-| `outcome` | string | `"clean"` (valid JSON as returned), `"recovered"` (needed fence/prefix stripping), `"malformed"` (not valid JSON at all), or `"schema_invalid"` (valid JSON that failed schema/field validation on a genuinely required field, [ADR-0314](adr/0314-missing-summary-salvage-and-schema-invalid-classification.md)) |
+| `outcome` | string | `"clean"` (valid JSON as returned), `"recovered"` (needed fence/prefix stripping; OpenAI-compatible path only, since Anthropic tool-use responses are never fence-wrapped), `"salvaged"` (parsed, but one or more items were dropped by per-item salvage; takes precedence over `"recovered"`), `"malformed"` (not valid JSON at all), or `"schema_invalid"` (valid JSON that failed schema/field validation on a genuinely required field, [ADR-0314](adr/0314-missing-summary-salvage-and-schema-invalid-classification.md)) |
 
-A high `"recovered"` or `"malformed"` rate is the main signal that a local model is a poor fit for
-extraction. The Anthropic path uses tool-use and does not emit this event.
+A high `"recovered"`, `"salvaged"` or `"malformed"` rate is the main signal that a local model is a
+poor fit for extraction. A string-encoded array that was repaired is reported separately, by
+[`structured_output_repair`](#structured_output_repair).
 
 Example:
 ```json
 {"type":"structured_output_parse","ts_ms":1716100000060,"model":"qwen3.6-27b","call_type":"edges","outcome":"recovered"}
+```
+
+### `structured_output_repair`
+
+Emitted *in addition to* the normal `structured_output_parse` event (#1056) when a recoverable
+defect in the model's output was repaired before parsing. Today the only repair is
+`"decoded_string_array"`: some Claude models occasionally return a nested array tool parameter as
+a JSON-encoded string (`{"entities": "[{\"name\": …}]"}`) instead of a real array. The extractor
+decodes that string once, and only if it holds a JSON array; the items then go through the normal
+per-item salvage. Any other string (an object, invalid JSON, a non-array value, a double-encoded
+string) is not repaired and still fails as `"schema_invalid"`.
+
+It is a separate event rather than an `outcome` value so the repair is never hidden by `"salvaged"`
+or `"recovered"`: a response that was both fence-recovered or salvaged *and* string-array decoded
+reports both. A repaired response is a success, so it is never retried and writes no
+`extraction_failure` record.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `model` | string | Model that produced the response |
+| `call_type` | string | `"entities"` or `"edges"` |
+| `repair` | string | `"decoded_string_array"` |
+
+The `lcg-eval` report counts these as `structured_output.decoded_string_array`.
+
+Example:
+```json
+{"type":"structured_output_repair","ts_ms":1716100000061,"model":"claude-haiku-5-5","call_type":"entities","repair":"decoded_string_array"}
 ```
 
 ### `entities_missing_summary`
@@ -364,14 +430,16 @@ The JSON schema matches the built-in table:
 }
 ```
 
-Rates are in USD per million tokens. Models not present in the table produce `"estimated_cost_usd": null`.
+Rates are in USD per million tokens. Models not present in the table produce `"estimated_cost_usd": null`. Cache-read and cache-creation tokens are priced at their own rates.
+
+The built-in table includes `claude-haiku-5-5` (input $0.10, output $0.50, cache read $0.01, 5-minute cache write $0.125 per MTok). Anthropic prices Haiku 5.5 by prompt length, and the table is flat, so it carries only the rates for prompts up to 100,000 tokens. A request whose prompt is over 100,000 tokens (counting cache reads and writes) is billed at 5x those rates and is under-estimated here; extraction prompts are normally far below that. Lookup is an exact match on the model string.
 
 ---
 
 ## Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LIMINIS_LLM_COST_TABLE_PATH` | *(built-in)* | Path to a JSON pricing table; overrides the compiled-in defaults |
-| `LIMINIS_TELEMETRY_SOCKET` | *(unset)* | UNIX socket path for telemetry output (**not yet implemented**) |
-| `LCG_SHUTDOWN_TIMEOUT_MS` | `30000` | Inner shutdown timeout in milliseconds; process aborts in-flight tasks after this and exits (best-effort WAL checkpoint). Sized to leave headroom under the liminis-app outer budget of 60 s. |
+Two variables affect telemetry, both described in
+[Configuration](configuration.md#environment-variables): `LIMINIS_LLM_COST_TABLE_PATH` (the
+pricing-table override above) and `LCG_SHUTDOWN_TIMEOUT_MS`, the shutdown grace period (default
+5000 ms) after which in-flight tasks are aborted and the `stopped` event is emitted.
+`LIMINIS_TELEMETRY_SOCKET` is not implemented (see [Transport](#transport)).

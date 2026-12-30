@@ -52,6 +52,7 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -105,6 +106,13 @@ fn extract_request_value(opts: &ExtractOptions<'_>) -> Value {
         value["document_context"] = json!(ctx);
     }
     value
+}
+
+/// The cassette key a `RecordingExtractor`/`ReplayingExtractor` uses for an `extract` call with
+/// these options (#1031). Public so `lcg-eval`'s coverage guard computes exactly the key replay
+/// will look up — one key function, no copy that can drift.
+pub fn extract_request_key(opts: &ExtractOptions<'_>) -> String {
+    request_key(&extract_request_value(opts))
 }
 
 fn classify_entities_request_value(
@@ -168,7 +176,7 @@ pub struct CassetteRecord {
     /// SHA-256 hex digest of the canonical request value — see the module doc for scope.
     pub key: String,
     /// Which `Extractor` method produced this record: `"extract"`, `"classify_entities"`,
-    /// `"classify_relations"`, or `"consolidate_summary"`.
+    /// `"classify_relations"`, `"consolidate_summary"`, or `"judge_duplicates"`.
     pub call_type: String,
     pub provider: String,
     pub model: String,
@@ -181,27 +189,64 @@ pub struct CassetteRecord {
     pub response: Value,
 }
 
-/// Parses a cassette file into its raw records, rejecting corruption and duplicate keys
-/// rather than tolerating either (#279 FR-002/FR-003). Shared by [`ReplayingExtractor::load`]
-/// and, in `lcg_eval`, by the `--dry-run`/guard resolution path — one implementation of
-/// "what is a valid cassette line," used twice instead of twice over.
+/// An exact-duplicate key found while loading a cassette (#1010): the same `key` with an equal
+/// parsed response on more than one line. Tolerated, but worth a warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DuplicateNote {
+    pub key: String,
+    /// Line of the record that was kept.
+    pub first_line: usize,
+    /// Lines of the extra copies that were dropped.
+    pub extra_lines: Vec<usize>,
+}
+
+/// Parses a cassette file into its raw records, rejecting corruption and conflicting duplicate
+/// keys (#279 FR-002/FR-003). Shared by [`ReplayingExtractor::load`] and, in `lcg_eval`, by the
+/// `--dry-run`/guard resolution path — one implementation of "what is a valid cassette line,"
+/// used twice instead of twice over.
 ///
 /// Deliberately NOT used for the post-report cassette-count check (FR-006,
 /// `lcg_eval::report::validate_recorded_cassette`) — see [`count_records`] for why that
 /// check needs a different, more permissive function.
 ///
 /// Malformed JSON, a non-object record, a record missing `key`, and a record whose `key` is
-/// not a string are all reported as [`Error::CassetteCorrupt`]. A repeated `key` is reported
-/// as [`Error::CassetteDuplicateKey`], naming the file, the key, and both line numbers — a
-/// distinct diagnosis from corruption, not just a distinct exit code.
+/// not a string are all reported as [`Error::CassetteCorrupt`]. A repeated `key` whose parsed
+/// `response` differs is reported as [`Error::CassetteDuplicateKey`], naming the file, the key,
+/// and both line numbers — replay could not tell which answer is right.
+///
+/// A repeated `key` with an *equal* parsed response (#1010) is harmless: replay would serve the
+/// same answer either way. It loads, keeping the first record (so the result holds one record
+/// per key), and a warning naming the file, the key and the line numbers goes to stderr.
 pub fn load_records(path: impl AsRef<Path>) -> Result<Vec<CassetteRecord>, Error> {
     let path = path.as_ref();
+    let (records, notes) = load_records_inner(path)?;
+    for note in &notes {
+        let extras: Vec<String> = note.extra_lines.iter().map(|l| l.to_string()).collect();
+        eprintln!(
+            "warning: cassette {}: key '{}' at line {} is repeated with an identical response at line(s) {}; \
+             keeping the first",
+            path.display(),
+            note.key,
+            note.first_line,
+            extras.join(", ")
+        );
+    }
+    Ok(records)
+}
+
+/// [`load_records`] without the warning side effect: returns the records plus one
+/// [`DuplicateNote`] per exact-duplicated key, in first-seen order.
+pub(crate) fn load_records_inner(
+    path: &Path,
+) -> Result<(Vec<CassetteRecord>, Vec<DuplicateNote>), Error> {
     let content = std::fs::read_to_string(path).map_err(|e| {
         Error::CassetteCorrupt(format!("failed to read cassette {}: {e}", path.display()))
     })?;
 
-    let mut records = Vec::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut records: Vec<CassetteRecord> = Vec::new();
+    let mut notes: Vec<DuplicateNote> = Vec::new();
+    // key -> (first line, index into `records`, index into `notes` once a duplicate is seen)
+    let mut seen: HashMap<String, (usize, usize, Option<usize>)> = HashMap::new();
     for (i, line) in content.lines().enumerate() {
         let line_no = i + 1;
         let line = line.trim();
@@ -238,19 +283,42 @@ pub fn load_records(path: impl AsRef<Path>) -> Result<Vec<CassetteRecord>, Error
         let record: CassetteRecord = serde_json::from_value(value).map_err(|e| {
             Error::CassetteCorrupt(format!("cassette {} line {line_no}: {e}", path.display()))
         })?;
-        if let Some(first_line) = seen.insert(record.key.clone(), line_no) {
-            return Err(Error::CassetteDuplicateKey(format!(
-                "cassette {} line {line_no}: key '{}' duplicates the one at line {first_line}",
-                path.display(),
-                record.key
-            )));
+        match seen.get_mut(&record.key) {
+            None => {
+                seen.insert(record.key.clone(), (line_no, records.len(), None));
+                records.push(record);
+            }
+            Some((first_line, idx, note_idx)) => {
+                if records[*idx].response != record.response {
+                    return Err(Error::CassetteDuplicateKey(format!(
+                        "cassette {} line {line_no}: key '{}' duplicates the one at line \
+                         {first_line} with a different response",
+                        path.display(),
+                        record.key
+                    )));
+                }
+                match note_idx {
+                    Some(n) => notes[*n].extra_lines.push(line_no),
+                    None => {
+                        *note_idx = Some(notes.len());
+                        notes.push(DuplicateNote {
+                            key: record.key.clone(),
+                            first_line: *first_line,
+                            extra_lines: vec![line_no],
+                        });
+                    }
+                }
+            }
         }
-        records.push(record);
     }
-    Ok(records)
+    Ok((records, notes))
 }
 
 /// Counts the non-blank lines in a cassette file — no JSON parsing, no uniqueness check.
+///
+/// Since #1010 `RecordingExtractor` skips repeated keys, so the line count equals the number of
+/// distinct-key writes; the eval adds `CassetteWriter::skipped_repeats` when comparing it to the
+/// number of successful calls.
 ///
 /// Used by `lcg_eval::report::validate_recorded_cassette` (FR-006) to check that a
 /// `RecordingExtractor` write completed, which deliberately must NOT go through
@@ -259,7 +327,7 @@ pub fn load_records(path: impl AsRef<Path>) -> Result<Vec<CassetteRecord>, Error
 /// `classify_entities_request_value`/`classify_relations_request_value`), so two distinct
 /// chunks that legitimately extract the same content — most commonly two chunks that both
 /// extract nothing — produce the same key. `load_records` correctly rejects that as
-/// unreplayable (FR-002), but rejecting it *here* would abort a live `--record-cassette` run
+/// unreplayable when the responses differ (FR-002), but rejecting it *here* would abort a live `--record-cassette` run
 /// and discard its already-computed, already-paid-for report over a future-replay concern
 /// that has nothing to do with whether this run's capture completed (handarbeit-pruefer
 /// review finding on PR #280). A cassette this flags as complete may still fail
@@ -279,6 +347,12 @@ pub fn count_records(path: impl AsRef<Path>) -> Result<usize, Error> {
 /// accumulates rather than discarding prior entries.
 pub struct CassetteWriter {
     file: Mutex<std::fs::File>,
+    /// Keys written by [`append_unique`](Self::append_unique) in this process (#1010). Held
+    /// across the write so check, write and mark are one atomic step.
+    written: Mutex<std::collections::HashSet<String>>,
+    /// Count of records [`append_unique`](Self::append_unique) skipped because the key was
+    /// already written. Lets the eval's post-recording count check account for them (FR-008).
+    skipped_repeats: std::sync::atomic::AtomicUsize,
 }
 
 impl CassetteWriter {
@@ -292,15 +366,43 @@ impl CassetteWriter {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Self {
             file: Mutex::new(file),
+            written: Mutex::new(std::collections::HashSet::new()),
+            skipped_repeats: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
+    /// Appends `record` unconditionally, with no repeat-key check.
     pub fn append(&self, record: &CassetteRecord) -> Result<(), Error> {
         let line = serde_json::to_string(record)?;
         let mut file = self.file.lock().unwrap();
         writeln!(file, "{line}")?;
         file.flush()?;
         Ok(())
+    }
+
+    /// Appends `record` unless this writer has already written a record with the same key
+    /// (#1010). Returns `Ok(true)` if it wrote, `Ok(false)` if it skipped a repeat.
+    ///
+    /// The replay index is a non-consuming lookup, so one record serves every repeat of a
+    /// request. The first record for a key wins. The key is marked only after the write
+    /// succeeds, so a failed write does not suppress a later retry, and the whole step runs
+    /// under one lock so concurrent callers get an atomic first-writer-wins (ADR-0900).
+    pub fn append_unique(&self, record: &CassetteRecord) -> Result<bool, Error> {
+        let mut written = self.written.lock().unwrap();
+        if written.contains(&record.key) {
+            self.skipped_repeats
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(false);
+        }
+        self.append(record)?;
+        written.insert(record.key.clone());
+        Ok(true)
+    }
+
+    /// How many records [`append_unique`](Self::append_unique) skipped as repeats.
+    pub fn skipped_repeats(&self) -> usize {
+        self.skipped_repeats
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -315,9 +417,6 @@ pub struct RecordingExtractor {
     provider: String,
     model: String,
     writer: Arc<CassetteWriter>,
-    /// Keys of `judge_duplicates` records already written by this process. A repeat of the same
-    /// request must not append the same key again, or `load_records` rejects the cassette.
-    judged_keys: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl RecordingExtractor {
@@ -332,10 +431,12 @@ impl RecordingExtractor {
             provider: provider.into(),
             model: model.into(),
             writer,
-            judged_keys: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
+    /// The single funnel for every call type. A key this writer already wrote is skipped
+    /// (#1010): a repeat of a byte-identical request would otherwise add a second line with
+    /// the same key, which replay does not need. The caller still gets its live result.
     fn record(
         &self,
         call_type: &str,
@@ -343,7 +444,7 @@ impl RecordingExtractor {
         request: Value,
         response: &Value,
     ) -> Result<(), Error> {
-        self.writer.append(&CassetteRecord {
+        self.writer.append_unique(&CassetteRecord {
             key,
             call_type: call_type.to_string(),
             provider: self.provider.clone(),
@@ -351,7 +452,8 @@ impl RecordingExtractor {
             timestamp: chrono::Utc::now().to_rfc3339(),
             request,
             response: response.clone(),
-        })
+        })?;
+        Ok(())
     }
 }
 
@@ -436,10 +538,8 @@ impl Extractor for RecordingExtractor {
             // recorded `Unknown` would shadow it (the key is the same) and replay would diverge
             // from the live run. Left unrecorded, replay takes the miss path, which is an insert
             // plus a warning, the same outcome `Unknown` has. A repeat of an already-recorded
-            // key is forwarded live but not re-appended (duplicate keys fail `load_records`).
-            if !result.contains(&DedupVerdict::Unknown)
-                && self.judged_keys.lock().unwrap().insert(key.clone())
-            {
+            // key is forwarded live but not re-appended (`record` skips repeats for every call type).
+            if !result.contains(&DedupVerdict::Unknown) {
                 self.record("judge_duplicates", key, request, &response)?;
             }
             Ok(result)
@@ -453,6 +553,10 @@ impl Extractor for RecordingExtractor {
     fn is_test_provider(&self) -> bool {
         self.inner.is_test_provider()
     }
+
+    fn extraction_identity(&self) -> Option<String> {
+        self.inner.extraction_identity()
+    }
 }
 
 // ── ReplayingExtractor ───────────────────────────────────────────────────────
@@ -464,12 +568,62 @@ impl Extractor for RecordingExtractor {
 /// (`LlmRouter` with primary/fallback, or a bare extractor) — matching by request-content hash
 /// alone means replay needs no router-specific logic (User Story 4).
 ///
-/// Duplicate keys are rejected at load time by [`load_records`] (#279 FR-002) — this index
+/// A key repeated with a different response is rejected at load time by [`load_records`]
+/// (#279 FR-002), and an exact duplicate collapses to one record (#1010) — this index
 /// is therefore a plain map, not a per-key queue, and a key requested twice at runtime
 /// replays the same value both times rather than draining toward a miss.
 #[derive(Debug)]
 pub struct ReplayingExtractor {
     index: HashMap<String, Value>,
+    misses: Arc<MissCounters>,
+}
+
+/// Cassette misses by call type (issue #1006, ADR-1006). The dedup adapter and
+/// `consolidation::finish_consolidation` swallow a [`Error::CassetteMiss`] into "not a duplicate"
+/// / the summary fallback, so without a counter a graph divergence caused by a miss is silent
+/// (ADR-0900). The count is taken where the miss is created, before anything can swallow it.
+#[derive(Debug, Default)]
+pub struct MissCounters {
+    extract: AtomicU64,
+    consolidate_summary: AtomicU64,
+    judge_duplicates: AtomicU64,
+    other: AtomicU64,
+}
+
+/// A snapshot of [`MissCounters`]; `other` is `classify_entities` + `classify_relations`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct MissCounts {
+    pub extract: u64,
+    pub consolidate_summary: u64,
+    pub judge_duplicates: u64,
+    pub other: u64,
+    pub total: u64,
+}
+
+impl MissCounters {
+    fn bump(&self, call_type: &str) {
+        let c = match call_type {
+            "extract" => &self.extract,
+            "consolidate_summary" => &self.consolidate_summary,
+            "judge_duplicates" => &self.judge_duplicates,
+            _ => &self.other,
+        };
+        c.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> MissCounts {
+        let extract = self.extract.load(AtomicOrdering::Relaxed);
+        let consolidate_summary = self.consolidate_summary.load(AtomicOrdering::Relaxed);
+        let judge_duplicates = self.judge_duplicates.load(AtomicOrdering::Relaxed);
+        let other = self.other.load(AtomicOrdering::Relaxed);
+        MissCounts {
+            extract,
+            consolidate_summary,
+            judge_duplicates,
+            other,
+            total: extract + consolidate_summary + judge_duplicates + other,
+        }
+    }
 }
 
 impl ReplayingExtractor {
@@ -479,13 +633,20 @@ impl ReplayingExtractor {
         for record in records {
             index.insert(record.key, record.response);
         }
-        Ok(Self { index })
+        let misses = Arc::new(MissCounters::default());
+        Ok(Self { index, misses })
+    }
+
+    /// This extractor's miss counters (for in-process tests).
+    pub fn misses(&self) -> Arc<MissCounters> {
+        Arc::clone(&self.misses)
     }
 
     /// Returns the recorded response for `key`, or a [`Error::CassetteMiss`] identifying the
     /// call type and key when no recorded entry matches (FR-003/SC-002).
     fn pop(&self, call_type: &str, key: &str) -> Result<Value, Error> {
         self.index.get(key).cloned().ok_or_else(|| {
+            self.misses.bump(call_type);
             Error::CassetteMiss(format!(
                 "no cassette record for {call_type} call with key {key}"
             ))
@@ -494,11 +655,20 @@ impl ReplayingExtractor {
 }
 
 impl Extractor for ReplayingExtractor {
+    /// A recorded response is a pure function of its request key (issue #998).
+    fn extraction_identity(&self) -> Option<String> {
+        Some("cassette-replay".to_string())
+    }
+
+    fn cassette_miss_counts(&self) -> Option<MissCounts> {
+        Some(self.misses.snapshot())
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,
     ) -> BoxFuture<'a, Result<ExtractionOutcome, Error>> {
-        let key = request_key(&extract_request_value(&opts));
+        let key = extract_request_key(&opts);
         Box::pin(async move {
             let response = self.pop("extract", &key)?;
             Ok(serde_json::from_value(response)?)
@@ -615,6 +785,15 @@ mod tests {
     }
 
     #[test]
+    fn extract_request_key_matches_internal_key() {
+        let o = opts("Alice works at Acme.");
+        assert_eq!(
+            extract_request_key(&o),
+            request_key(&extract_request_value(&o))
+        );
+    }
+
+    #[test]
     fn extract_key_stable_across_calls() {
         let a = request_key(&extract_request_value(&opts("Alice works at Acme.")));
         let b = request_key(&extract_request_value(&opts("Alice works at Acme.")));
@@ -655,6 +834,7 @@ mod tests {
                 parent: None,
                 identity: false,
                 extract: true,
+                short_name_resolution: false,
             }],
             relation_types: vec![],
             ancestor_map: std::collections::HashMap::new(),
@@ -974,6 +1154,37 @@ mod tests {
         );
     }
 
+    /// Issue #1006: every miss is counted by call type where it is created, including the ones the
+    /// dedup adapter and the summary merge swallow, so a zero count is evidence of a complete replay.
+    #[tokio::test]
+    async fn replay_counts_misses_by_call_type() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cassette.jsonl");
+        CassetteWriter::open(&path).unwrap();
+        let rep = ReplayingExtractor::load(&path).unwrap();
+        let misses = rep.misses();
+        assert_eq!(misses.snapshot(), MissCounts::default());
+        assert!(rep.extract(opts("never recorded")).await.is_err());
+        assert!(rep.consolidate_summary("Bob", "old", "new").await.is_err());
+        assert!(rep.consolidate_summary("Bob", "a", "b").await.is_err());
+        assert!(rep
+            .judge_duplicates(&[judge_pair("Bob", "Robert")])
+            .await
+            .is_err());
+        assert!(rep.classify_entities(&[("a", "b")], None).await.is_err());
+        let c = misses.snapshot();
+        assert_eq!(
+            (
+                c.extract,
+                c.consolidate_summary,
+                c.judge_duplicates,
+                c.other,
+                c.total
+            ),
+            (1, 2, 1, 1, 5)
+        );
+    }
+
     #[tokio::test]
     async fn replay_rejects_duplicate_keys_at_load_time() {
         let dir = TempDir::new().unwrap();
@@ -1096,6 +1307,188 @@ mod tests {
         let path = write_lines(&dir, &[&make("first"), &make("second")]);
         let err = load_records(&path).unwrap_err();
         assert!(matches!(err, Error::CassetteDuplicateKey(_)), "got {err:?}");
+    }
+
+    fn dup_line(key: &str, response: Value) -> String {
+        serde_json::to_string(&CassetteRecord {
+            key: key.to_string(),
+            call_type: "consolidate_summary".to_string(),
+            provider: "mock".to_string(),
+            model: "mock-model".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            request: json!({}),
+            response,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn load_records_exact_duplicate_loads_once_with_a_note() {
+        let dir = TempDir::new().unwrap();
+        let line = dup_line("dup", json!("same"));
+        let other = dup_line("other", json!("x"));
+        let path = write_lines(&dir, &[&line, &other, &line]);
+        let (records, notes) = load_records_inner(&path).unwrap();
+        assert_eq!(records.len(), 2, "one record per key");
+        assert_eq!(records[0].key, "dup");
+        assert_eq!(
+            notes,
+            vec![DuplicateNote {
+                key: "dup".to_string(),
+                first_line: 1,
+                extra_lines: vec![3],
+            }]
+        );
+        // The public wrapper loads it too.
+        assert_eq!(load_records(&path).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn load_records_many_copies_yield_one_note_listing_every_extra_line() {
+        let dir = TempDir::new().unwrap();
+        let line = dup_line("dup", json!("same"));
+        let path = write_lines(&dir, &[&line, &line, &line]);
+        let (records, notes) = load_records_inner(&path).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].first_line, 1);
+        assert_eq!(notes[0].extra_lines, vec![2, 3]);
+    }
+
+    #[test]
+    fn load_records_duplicate_with_different_response_names_both_lines() {
+        let dir = TempDir::new().unwrap();
+        let path = write_lines(
+            &dir,
+            &[&dup_line("dup", json!("a")), &dup_line("dup", json!("b"))],
+        );
+        match load_records_inner(&path).unwrap_err() {
+            Error::CassetteDuplicateKey(msg) => {
+                assert!(msg.contains("line 2"), "{msg}");
+                assert!(msg.contains("line 1"), "{msg}");
+                assert!(msg.contains("'dup'"), "{msg}");
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_records_duplicate_compares_parsed_values_not_text() {
+        let dir = TempDir::new().unwrap();
+        let a = dup_line("dup", json!({"a": 1, "b": 2}));
+        let b = dup_line("dup", json!({"b": 2, "a": 1}));
+        assert_ne!(a, b, "the raw text differs by field order");
+        let path = write_lines(&dir, &[&a, &b]);
+        let (records, notes) = load_records_inner(&path).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn load_records_without_repeats_has_no_notes() {
+        let dir = TempDir::new().unwrap();
+        let path = write_lines(
+            &dir,
+            &[&dup_line("a", json!("x")), &dup_line("b", json!("x"))],
+        );
+        let (records, notes) = load_records_inner(&path).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(notes.is_empty());
+    }
+
+    // ── CassetteWriter::append_unique (#1010) ────────────────────────────────────
+
+    #[test]
+    fn append_unique_skips_a_repeated_key_and_counts_it() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cassette.jsonl");
+        let writer = CassetteWriter::open(&path).unwrap();
+        let rec = |key: &str| CassetteRecord {
+            key: key.to_string(),
+            call_type: "extract".to_string(),
+            provider: "mock".to_string(),
+            model: "m".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            request: json!({}),
+            response: json!("r"),
+        };
+        assert!(writer.append_unique(&rec("k1")).unwrap());
+        assert!(!writer.append_unique(&rec("k1")).unwrap());
+        assert!(writer.append_unique(&rec("k2")).unwrap());
+        assert_eq!(writer.skipped_repeats(), 1);
+        assert_eq!(count_records(&path).unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn recorder_writes_a_repeated_consolidate_summary_once_and_replays_both() {
+        struct Fixed;
+        impl Extractor for Fixed {
+            fn extract<'a>(
+                &'a self,
+                _: ExtractOptions<'a>,
+            ) -> BoxFuture<'a, Result<ExtractionOutcome, Error>> {
+                unimplemented!()
+            }
+            fn classify_entities<'a>(
+                &'a self,
+                _: &'a [(&'a str, &'a str)],
+                _: Option<&'a [String]>,
+            ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+                unimplemented!()
+            }
+            fn classify_relations<'a>(
+                &'a self,
+                _: &'a [(&'a str, &'a str)],
+                _: &'a [(String, Option<String>)],
+            ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+                unimplemented!()
+            }
+            fn consolidate_summary<'a>(
+                &'a self,
+                _: &'a str,
+                existing: &'a str,
+                _: &'a str,
+            ) -> BoxFuture<'a, Result<String, Error>> {
+                // The model returns the existing summary unchanged (#1006's trigger).
+                let out = existing.to_string();
+                Box::pin(async move { Ok(out) })
+            }
+        }
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cassette.jsonl");
+        let writer = Arc::new(CassetteWriter::open(&path).unwrap());
+        let recorder = RecordingExtractor::new(Arc::new(Fixed), "mock", "m", writer.clone());
+        for _ in 0..2 {
+            assert_eq!(
+                recorder
+                    .consolidate_summary(
+                        "Sable Core",
+                        "kept.",
+                        "Project responsible for compliance"
+                    )
+                    .await
+                    .unwrap(),
+                "kept.",
+                "a skipped record still returns the live response"
+            );
+        }
+        assert_eq!(count_records(&path).unwrap(), 1);
+        assert_eq!(writer.skipped_repeats(), 1);
+
+        let replayer = ReplayingExtractor::load(&path).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                replayer
+                    .consolidate_summary(
+                        "Sable Core",
+                        "kept.",
+                        "Project responsible for compliance"
+                    )
+                    .await
+                    .unwrap(),
+                "kept."
+            );
+        }
     }
 
     #[test]

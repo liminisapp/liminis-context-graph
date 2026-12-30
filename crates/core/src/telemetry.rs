@@ -33,6 +33,36 @@ pub enum TelemetryEvent {
         fallback_model: String,
         error_reason: String,
     },
+    /// A short-answer call (#991) whose *first* request stopped on the output-token limit and
+    /// therefore triggers the one-shot cap retry (#975 / #936). Emitted once per call, only for the
+    /// first attempt, on every Anthropic model (so a non-thinking model gives a before/after
+    /// baseline). `call` is `"consolidate_summary"`, `"judge_duplicates"`, `"classify_entities"` or
+    /// `"classify_relations"`; `max_tokens` is the cap that was hit; `thinking_default` is whether
+    /// the model thinks by default (the larger cap and effort were applied).
+    ShortCallCapHit {
+        ts_ms: u64,
+        call: String,
+        model: String,
+        max_tokens: u32,
+        thinking_default: bool,
+    },
+    /// A transient-failure retry or give-up on an extractor call (#1015, ADR-1015). `call` is
+    /// `extract_entities`, `extract_edges`, `consolidate_summary`, `judge_duplicates`,
+    /// `classify_entities` or `classify_relations`; `backend` is `anthropic`, `oai_http` or
+    /// `oai_uds`; `reason` is `rate_limited` (HTTP 429/503/529, `status` set) or `transport` (no
+    /// response arrived, `status` absent); `outcome` is `retry` (`attempt` is the retry about to
+    /// be made, `delay_ms` the wait before it) or `give_up` (`attempt` is the number of retries
+    /// already made).
+    LlmRetry {
+        ts_ms: u64,
+        call: String,
+        backend: String,
+        reason: String,
+        status: Option<u16>,
+        outcome: String,
+        attempt: u32,
+        delay_ms: u64,
+    },
     WalAppend {
         ts_ms: u64,
         duration_us: u64,
@@ -77,12 +107,26 @@ pub enum TelemetryEvent {
     /// precedence over `"recovered"` when a response is both defensively re-parsed and has
     /// dropped items — the two are orthogonal axes (whole-body re-parse vs. per-item defects),
     /// and a single `outcome` string can't represent both, so item-level data loss is treated as
-    /// the more actionable signal. `call_type` is `"entities"` or `"edges"`.
+    /// the more actionable signal. A repaired response additionally emits a
+    /// [`TelemetryEvent::StructuredOutputRepair`]. `call_type` is `"entities"` or `"edges"`.
     StructuredOutputParse {
         ts_ms: u64,
         model: String,
         call_type: String,
         outcome: String,
+    },
+    /// Emitted *in addition to* a normal `StructuredOutputParse` event when a structurally
+    /// recoverable defect in the model output was repaired before parsing (#1056). Today the only
+    /// `repair` value is `"decoded_string_array"`: the `entities`/`edges` array arrived as a
+    /// JSON-encoded string and was decoded once. Kept as a separate event, not an `outcome`
+    /// value, so the repair is never hidden by `"salvaged"` or `"recovered"` — the orthogonal
+    /// axes ADR-0342 §5 noted a single `outcome` string cannot represent. `call_type` is
+    /// `"entities"` or `"edges"`.
+    StructuredOutputRepair {
+        ts_ms: u64,
+        model: String,
+        call_type: String,
+        repair: String,
     },
     /// The heavier, complete-body sibling of `ExtractionTruncated`/`StructuredOutputParse`
     /// (#306 FR-001/FR-002) — emitted at all three extraction-call failure sites (HTTP error,
@@ -336,11 +380,37 @@ mod tests {
     }
 
     #[test]
+    fn cost_for_usage_haiku_alias_matches_dated_id() {
+        // #1010: the `claude-haiku-4-5` alias must be priced, not reported as 0.
+        let alias = cost_for_usage("claude-haiku-4-5", 1_000_000, 500_000, 250_000, 100_000);
+        let dated = cost_for_usage(
+            "claude-haiku-4-5-20251001",
+            1_000_000,
+            500_000,
+            250_000,
+            100_000,
+        );
+        assert!(alias.is_some_and(|c| c > 0.0));
+        assert_eq!(alias, dated);
+    }
+
+    #[test]
     fn cost_for_usage_cache_tokens() {
         // 1M cache-read tokens at $0.08/MTok
         let cost = cost_for_usage("claude-haiku-4-5-20251001", 0, 0, 1_000_000, 0);
         assert!(cost.is_some());
         assert!((cost.unwrap() - 0.08).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cost_for_usage_haiku_5_5_prices_cache_tokens() {
+        // Published <=100K-token rates (#961): input $0.10, output $0.50, cache read $0.01,
+        // 5-minute cache write $0.125 per MTok.
+        // 2M input + 1M output + 4M cache-read + 800K cache-write
+        //   = 0.20 + 0.50 + 0.04 + 0.10 = 0.84
+        let cost = cost_for_usage("claude-haiku-5-5", 2_000_000, 1_000_000, 4_000_000, 800_000)
+            .expect("haiku 5.5 must have a price entry");
+        assert!((cost - 0.84).abs() < 1e-9, "got {cost}");
     }
 
     #[test]

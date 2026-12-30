@@ -147,6 +147,9 @@ impl LlmRouter {
                 .await
             {
                 Ok(result) => return Ok(result),
+                // A cut-off classification batch is a property of the batch, not of the primary
+                // model: never latch the permanent fallback or demote extraction (#936, ADR-0936).
+                Err(err @ Error::ClassifyTruncated { .. }) => return Err(err),
                 Err(err) => {
                     if let Some(fb) = &self.fallback {
                         if self
@@ -235,6 +238,9 @@ impl LlmRouter {
         {
             match self.primary.classify_relations(edges, allowed_types).await {
                 Ok(result) => return Ok(result),
+                // A cut-off classification batch is a property of the batch, not of the primary
+                // model: never latch the permanent fallback or demote extraction (#936, ADR-0936).
+                Err(err @ Error::ClassifyTruncated { .. }) => return Err(err),
                 Err(err) => {
                     if let Some(fb) = &self.fallback {
                         if self
@@ -411,6 +417,20 @@ impl Extractor for LlmRouter {
 
     fn is_test_provider(&self) -> bool {
         self.primary.is_test_provider()
+    }
+
+    /// `primary|fallback` as configured (issue #998). The runtime latch (`primary_failed`) is not
+    /// part of it: a retry under the same configuration has the same chance of being served by
+    /// the fallback, so a unit the fallback extracted is adoptable (ADR-0998 records the caveat).
+    /// `None` when the primary has no identity of its own, so nothing is adopted.
+    fn extraction_identity(&self) -> Option<String> {
+        let primary = self.primary.extraction_identity()?;
+        let fallback = self
+            .fallback
+            .as_ref()
+            .and_then(|f| f.extraction_identity())
+            .unwrap_or_default();
+        Some(format!("router:{primary}|{fallback}"))
     }
 }
 
@@ -713,5 +733,146 @@ mod tests {
         assert!(!router.primary_failed.load(Ordering::Acquire));
         assert!(sink.events().is_empty());
         assert!(router.is_configured());
+    }
+
+    /// Fails every classify call with `ClassifyTruncated` (or a plain error), counting calls.
+    struct ClassifyFailingExtractor {
+        truncated: bool,
+        calls: AtomicUsize,
+    }
+
+    impl ClassifyFailingExtractor {
+        fn err(&self) -> Error {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.truncated {
+                Error::ClassifyTruncated { max_tokens: 1728 }
+            } else {
+                Error::Ipc("provider down".to_string())
+            }
+        }
+    }
+
+    impl Extractor for ClassifyFailingExtractor {
+        fn extract<'a>(
+            &'a self,
+            _opts: ExtractOptions<'a>,
+        ) -> BoxFuture<'a, Result<ExtractionOutcome, Error>> {
+            Box::pin(async { Err(Error::Ipc("unused".to_string())) })
+        }
+
+        fn classify_entities<'a>(
+            &'a self,
+            _entities: &'a [(&'a str, &'a str)],
+            _allowed_types: Option<&'a [String]>,
+        ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+            Box::pin(async move { Err(self.err()) })
+        }
+
+        fn classify_relations<'a>(
+            &'a self,
+            _edges: &'a [(&'a str, &'a str)],
+            _allowed_types: &'a [(String, Option<String>)],
+        ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+            Box::pin(async move { Err(self.err()) })
+        }
+    }
+
+    fn classify_router(
+        truncated: bool,
+    ) -> (
+        LlmRouter,
+        Arc<ClassifyFailingExtractor>,
+        Arc<SucceedingExtractor>,
+        Arc<CaptureSink>,
+    ) {
+        let primary = Arc::new(ClassifyFailingExtractor {
+            truncated,
+            calls: AtomicUsize::new(0),
+        });
+        let fallback = Arc::new(SucceedingExtractor::new());
+        let sink = Arc::new(CaptureSink::new());
+        let router = LlmRouter::new(
+            Arc::clone(&primary) as Arc<dyn Extractor>,
+            "primary-model".to_string(),
+            Some(Arc::clone(&fallback) as Arc<dyn Extractor>),
+            "fallback-model".to_string(),
+            Arc::clone(&sink) as Arc<dyn TelemetrySink>,
+        );
+        (router, primary, fallback, sink)
+    }
+
+    #[tokio::test]
+    async fn classify_truncation_does_not_latch_or_call_the_fallback() {
+        let (router, primary, fallback, sink) = classify_router(true);
+        let allowed = vec![("WORKS_AT".to_string(), None)];
+
+        let e = router.classify_entities(&[("A", "a")], None).await;
+        assert!(matches!(e, Err(Error::ClassifyTruncated { .. })));
+        let r = router.classify_relations(&[("f", "")], &allowed).await;
+        assert!(matches!(r, Err(Error::ClassifyTruncated { .. })));
+
+        assert!(!router.primary_failed.load(Ordering::SeqCst));
+        assert_eq!(primary.calls.load(Ordering::SeqCst), 2);
+        assert!(sink
+            .events()
+            .iter()
+            .all(|ev| !matches!(ev, TelemetryEvent::LlmFallback { .. })));
+        // The fallback was never consulted for either classify route.
+        assert_eq!(fallback.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn classify_other_error_still_latches_the_fallback() {
+        let (router, primary, fallback, _sink) = classify_router(false);
+        let got = router.classify_entities(&[("A", "a")], None).await.unwrap();
+        assert!(got.is_empty());
+        assert!(router.primary_failed.load(Ordering::SeqCst));
+        assert_eq!(primary.calls.load(Ordering::SeqCst), 1);
+        let _ = fallback;
+    }
+
+    /// Issue #998: the router's identity is its configured `primary|fallback`, and is `None` — so
+    /// nothing is adopted — when the primary cannot name its model.
+    #[test]
+    fn extraction_identity_is_the_configured_primary_and_fallback() {
+        let sink: Arc<dyn TelemetrySink> = Arc::new(CaptureSink::new());
+        let anthropic = |m: &str| -> Arc<dyn Extractor> {
+            Arc::new(AnthropicExtractor::with_model(
+                m.to_string(),
+                String::new(),
+                Arc::clone(&sink),
+            ))
+        };
+        let both = LlmRouter::new(
+            anthropic("m1"),
+            "m1".to_string(),
+            Some(anthropic("m2")),
+            "m2".to_string(),
+            Arc::clone(&sink),
+        );
+        assert_eq!(
+            both.extraction_identity().as_deref(),
+            Some("router:anthropic:m1|anthropic:m2")
+        );
+        let alone = LlmRouter::new(
+            anthropic("m1"),
+            "m1".to_string(),
+            None,
+            String::new(),
+            Arc::clone(&sink),
+        );
+        assert_eq!(
+            alone.extraction_identity().as_deref(),
+            Some("router:anthropic:m1|")
+        );
+        assert_ne!(both.extraction_identity(), alone.extraction_identity());
+        let nameless = LlmRouter::new(
+            Arc::new(FailingExtractor::new("x")),
+            "p".to_string(),
+            None,
+            String::new(),
+            sink,
+        );
+        assert_eq!(nameless.extraction_identity(), None);
     }
 }

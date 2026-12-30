@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_mark_chunk_removed: the chunk's episodes superseded.",
+  "properties": {
+    "chunk_id": {
+      "description": "The `chunk_id` the request named, echoed.",
+      "type": "string"
+    },
+    "success": {
+      "description": "Always `true`; failures are JSON-RPC errors.",
+      "type": "boolean"
+    },
+    "superseded_at": {
+      "description": "The instant belief ended (service clock, UTC). Always present, even when\n`superseded_count` is `0`.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": "string"
+    },
+    "superseded_count": {
+      "description": "Number of episodes superseded (`superseded_uuids.len()`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "superseded_uuids": {
+      "description": "UUIDs of the episodes superseded by this call.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "chunk_id",
+    "superseded_count",
+    "superseded_uuids",
+    "superseded_at"
+  ],
+  "title": "knowledge_mark_chunk_removed result",
+  "type": "object"
+}

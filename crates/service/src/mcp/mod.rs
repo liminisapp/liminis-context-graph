@@ -5,6 +5,8 @@
 
 pub mod attached;
 pub mod backend;
+#[cfg(test)]
+mod params_contract;
 pub mod scope;
 pub mod server;
 pub mod tools;

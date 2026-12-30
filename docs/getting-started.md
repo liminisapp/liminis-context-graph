@@ -15,13 +15,29 @@ and [Operations](operations.md) for how groups work in practice.
 
 ## Install prebuilt binary
 
-No Rust toolchain required:
+No Rust toolchain required. On macOS and Linux:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/liminisapp/liminis-context-graph/releases/latest/download/lcg-service-installer.sh | sh
 ```
 
-Prebuilt binaries are published for **macOS (Apple Silicon)**, **Linux x86_64**, and **Linux ARM64** on every tagged release.
+On Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/liminisapp/liminis-context-graph/releases/latest/download/lcg-service-installer.ps1 | iex"
+```
+
+Both installers put `liminis-context-graph` in `$CARGO_HOME/bin` (default `~/.cargo/bin`) and add it to your `PATH`.
+
+Prebuilt binaries are published for **macOS (Apple Silicon)**, **Linux x86_64**, **Linux ARM64**, and **Windows x86_64** on every tagged release.
+
+> **Runtime requirements.** Released binaries link OpenSSL 3 **dynamically** on macOS and Linux, so it must be installed: `brew install openssl@3` on macOS (the published Apple Silicon binary looks for Homebrew's `openssl@3`), `apt install libssl3` on Debian/Ubuntu (normally present already). See [ADR-0550](adr/0550-openssl-dynamic-linkage-via-rpath.md), and the README's [troubleshooting](https://github.com/liminisapp/liminis-context-graph/blob/main/README.md#troubleshooting) for the error you get without it. On Windows, OpenSSL is linked **statically** and nothing needs installing for it, but the `.exe` needs the Visual C++ runtime (`vcruntime140.dll` and friends), which is not bundled — see [ADR-0581](adr/0581-windows-static-openssl.md).
+
+<!-- -->
+
+> **Installer vs archive.** The installers install the binary only. The release archive also carries a `.lbdb/` bundle of lbug's vector and full-text extensions (on Windows, plus the two OpenSSL DLLs those extensions load), which the binary finds next to itself. Without it, lbug downloads the extensions on first use, which needs network access. For an offline machine, unpack the archive (see [Bundling in downstream apps](#bundling-in-downstream-apps)) and keep `.lbdb/` beside the binary, or point `LCG_LBUG_HOME` at a copy — see the README's [offline startup](https://github.com/liminisapp/liminis-context-graph/blob/main/README.md#offline--air-gapped-startup) notes.
+
+<!-- -->
 
 > **macOS Gatekeeper note**: If macOS blocks the downloaded binary, clear the quarantine attribute before running:
 > ```sh
@@ -41,9 +57,22 @@ cd your-workspace/            # the directory whose content you're indexing
 liminis-context-graph         # creates .lcg/, binds .lcg/service.sock
 ```
 
+On Windows the service serves a named pipe instead of a Unix socket and writes the pipe's name to
+`.lcg/service.endpoint`; see [Windows: named pipe](ipc-mcp-reference.md#windows-named-pipe).
+
+Ingest needs an extraction provider: set `ANTHROPIC_API_KEY`, or point `--extractor-uds` /
+`--extractor-http` at a local model. Without one the service still starts and serves reads, and
+ingest calls return an error naming what to configure — see
+[Extractor: local or hosted](configuration.md#extractor-local-or-hosted). For your own tests,
+`--embedder test --extractor test` runs the real engine with no sidecar, no LLM and no network;
+the test extractor reads `SRC -> DST: fact text` lines rather than prose
+([Test Providers](test-providers.md)).
+
 ## Talk to it
 
-The service speaks newline-delimited JSON-RPC 2.0 over the socket — from any language:
+The service speaks newline-delimited JSON-RPC 2.0 over the socket — from any language
+(this Python example uses a Unix socket; on Windows, open the pipe named in `.lcg/service.endpoint`
+as the [named-pipe example](ipc-mcp-reference.md#windows-named-pipe) shows):
 
 ```python
 import socket, json
@@ -98,10 +127,12 @@ non-default sidecar socket instead of the default, see
 
 Requires [Rust/Cargo](https://rustup.rs/), a C++20 compiler, and OpenSSL 3. The first build downloads a prebuilt lbug bundle (LadybugDB bindings), so the graph engine itself is never compiled — no `cmake` build step and no C++ dependency tree. lbug's `build.rs` does still compile its own small cxx FFI bridge locally at `-std=c++2a`, which is why a C++20 compiler is needed (GCC 13+ / a recent Clang; Ubuntu 22.04's GCC 11 is too old, as it lacks `<format>`). The bundle statically ships its other third-party dependencies, but since lbug 0.18.0 it links OpenSSL externally, so you also need `openssl@3` (macOS: `brew install openssl@3`; Debian/Ubuntu: `apt install libssl-dev`).
 
-This applies to building from source only. Released binaries link OpenSSL statically and require nothing installed — see [ADR-0398](adr/0398-openssl-linkage-for-release-artifacts.md):
+On Windows, lbug's OpenSSL link needs an OpenSSL 3 install (for example vcpkg's) staged with `scripts/stage-openssl-windows.sh` from Git Bash; see [ADR-0581](adr/0581-windows-static-openssl.md). Released binaries need OpenSSL at runtime too, on macOS and Linux — see [Runtime requirements](#install-prebuilt-binary) above.
+
+The workspace has three crates: `lcg-core` (the library), `lcg-service` (the `liminis-context-graph` binary) and `lcg-eval` (the `lcg-eval` evaluation harness, see [Testing & Evaluation](testing-and-evaluation.md)):
 
 ```bash
-cargo build --release                         # build both crates
+cargo build --release                         # build all three crates
 cargo test -p lcg-core                        # integration tests (LadybugDB round-trip)
 cargo run --example basic_ingest -p lcg-core  # example: ingest 3 docs, search, print
 cargo run -p lcg-service                      # run the service binary
@@ -118,7 +149,14 @@ tar -xJf lcg-service-aarch64-apple-darwin.tar.xz
 # binary is at: lcg-service-aarch64-apple-darwin/liminis-context-graph
 ```
 
-Release artifacts are named after the `lcg-service` package (`lcg-service-<target>.tar.xz`); the binary *inside* is `liminis-context-graph`. Targets: `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`. The archive layout is set by cargo-dist 0.32.0; if cargo-dist is upgraded, verify the layout before updating consumer scripts. Each release includes a `.sha256` companion file for verification (`shasum -a 256 -c <file>.sha256`). The macOS Gatekeeper note above applies to script-downloaded binaries too.
+Release artifacts are named after the `lcg-service` package; the binary *inside* is `liminis-context-graph` (`liminis-context-graph.exe` on Windows), next to the `.lbdb/` extension bundle. Targets:
+
+- `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`: `lcg-service-<target>.tar.xz`, unpacking into a `lcg-service-<target>/` directory as above.
+- `x86_64-pc-windows-msvc`: `lcg-service-x86_64-pc-windows-msvc.zip`, with the binary and `.lbdb/` at the top level of the archive (no enclosing directory).
+
+The archive layout is set by cargo-dist 0.32.0; if cargo-dist is upgraded, verify the layout before updating consumer scripts. Each archive has a `.sha256` companion file for verification (`shasum -a 256 -c <file>.sha256`), and `sha256.sum` lists the checksums of every archive in the release. The installers are `lcg-service-installer.sh` and `lcg-service-installer.ps1`. The macOS Gatekeeper note above applies to script-downloaded binaries too.
+
+Each release also ships the `lcg-eval` evaluation harness on the same four targets, with its own archives (`lcg-eval-<target>.tar.xz`, `lcg-eval-x86_64-pc-windows-msvc.zip`) and installers (`lcg-eval-installer.sh`, `lcg-eval-installer.ps1`). See [Testing & Evaluation](testing-and-evaluation.md).
 
 Discover the latest release tag programmatically:
 

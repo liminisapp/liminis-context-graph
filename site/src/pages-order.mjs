@@ -23,6 +23,7 @@ export const PAGES = [
   ['ontology', 'Ontology'],
   ['operations', 'Operations'],
   ['testing-and-evaluation', 'Testing & Evaluation'],
+  ['test-providers', 'Test Providers'],
   ['eval-full-corpus-runbook', 'Full-Corpus Benchmark Runbook'],
   ['extraction-quality-evaluation', 'Extraction-Quality Evaluation'],
   ['retrieval-quality-evaluation', 'Retrieval-Quality Evaluation'],

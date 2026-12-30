@@ -58,9 +58,14 @@ fn create_node_tables(conn: &Conn<'_>, dim: usize) -> Result<(), Error> {
          summary_embedding FLOAT[{dim}], \
          lookup_key STRING, \
          kind STRING, \
-         ingested_at TIMESTAMP\
+         ingested_at TIMESTAMP, \
+         aliases STRING[]\
          )"
     ))?;
+    // `Entity.aliases` (issue #959, ADR-0959) is another additive, nullable divergence from
+    // graphiti's kuzu_driver.py: the alternative names an entity answers to, recorded by a
+    // short-name merge, by merging entities, or supplied by the host. NULL reads as empty, so a
+    // pre-existing row or a pre-feature WAL replay needs no backfill. Not indexed.
     // `attributes` (issue #528) is a deliberate divergence from graphiti's kuzu_driver.py
     // schema-parity rule, like `Entity.summary_embedding`/`Entity.lookup_key` above: it holds
     // caller-supplied structured metadata (a JSON object serialized to a string, matching
@@ -111,7 +116,8 @@ fn create_node_tables(conn: &Conn<'_>, dim: usize) -> Result<(), Error> {
          heading_path STRING[], \
          chunk_hash STRING, \
          source_file STRING, \
-         chunk_id STRING\
+         chunk_id STRING, \
+         extraction_fingerprint STRING\
          )"
     ))?;
     conn.raw_query(&format!(
@@ -495,8 +501,13 @@ pub fn migrate(conn: &Conn<'_>, dim: usize) {
         // Source identity (issue #853, ADR-0853). NULL = legacy row; no backfill.
         ("Episodic", "source_file", "STRING"),
         ("Episodic", "chunk_id", "STRING"),
+        // Document-mode extraction fingerprint (issue #998, ADR-0998). NULL = never adopted; no
+        // backfill.
+        ("Episodic", "extraction_fingerprint", "STRING"),
         ("RelatesToNode_", "warrant", "STRING"),
         ("RelatesToNode_", "valid_at_source", "STRING"),
+        // Entity aliases (issue #959, ADR-0959). NULL reads as empty; no backfill.
+        ("Entity", "aliases", "STRING[]"),
     ] {
         if conn
             .raw_query(&format!(

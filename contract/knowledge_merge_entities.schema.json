@@ -1,0 +1,141 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "MergeAliasPlan": {
+      "description": "What a dry-run merge would do with one alias.",
+      "properties": {
+        "active_edges": {
+          "description": "Active edges that would be moved onto the canonical entity.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duplicate_edges": {
+          "description": "Edges that would be invalidated instead of moved because the canonical already has an\nequivalent edge (or the move would create a self-loop).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "foreign_edges_skipped": {
+          "description": "Edges owned by a different group, left untouched.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The alias entity's name.",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "The alias entity's UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "name",
+        "active_edges",
+        "duplicate_edges",
+        "foreign_edges_skipped"
+      ],
+      "type": "object"
+    },
+    "MergePlanResult": {
+      "description": "The dry-run plan of a merge.",
+      "properties": {
+        "aliases": {
+          "description": "One entry per not-yet-merged alias that would be merged.",
+          "items": {
+            "$ref": "#/definitions/MergeAliasPlan"
+          },
+          "type": "array"
+        },
+        "total_edges_collapsed": {
+          "description": "Total edges that would be collapsed into existing equivalents.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_edges_rewritten": {
+          "description": "Total edges that would be moved onto the canonical entity.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_foreign_edges_skipped": {
+          "description": "Total edges in other groups that would be left untouched.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "aliases",
+        "total_edges_rewritten",
+        "total_edges_collapsed",
+        "total_foreign_edges_skipped"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_merge_entities: success flag, counters, errors and (dry run) the merge plan.",
+  "properties": {
+    "canonical_uuid": {
+      "description": "UUID of the resolved canonical entity. The empty string when the canonical could not be\nresolved.",
+      "type": "string"
+    },
+    "edges_deduplicated": {
+      "description": "Edges invalidated instead of moved because the canonical already had an equivalent.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "edges_rewritten": {
+      "description": "Edges moved onto the canonical entity (on a dry run, that would be).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "errors": {
+      "description": "Human-readable problems; may be non-empty on a successful merge (unmatched aliases).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "foreign_edges_skipped": {
+      "description": "Edges owned by a different group, left untouched (a merge never writes another group's\ndata).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "merged_count": {
+      "description": "Aliases merged (on a dry run, aliases that would be merged).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "plan": {
+      "$ref": "#/definitions/MergePlanResult",
+      "description": "Present only on a dry run that got as far as planning."
+    },
+    "skipped": {
+      "description": "Aliases skipped because they were already merged.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "description": "`true` when `errors` holds only soft problems (an alias name or uuid that matched nothing);\n`false` on a hard failure (no canonical or aliases supplied, canonical not found, ambiguous\nname, foreign group, mixed kinds, write failure).",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "canonical_uuid",
+    "merged_count",
+    "skipped",
+    "edges_rewritten",
+    "edges_deduplicated",
+    "foreign_edges_skipped",
+    "errors"
+  ],
+  "title": "knowledge_merge_entities result",
+  "type": "object"
+}

@@ -140,3 +140,12 @@ than current:
 none of the new engine capabilities; `get_entity_by_name_ci` still resolves through ADR-0038's
 in-process `NameIndex`. Replacing it with a materialized column plus an ART index remains
 tracked by **#221**, which is no longer blocked.
+
+## Amendment (2026-12-02, issue #1005)
+
+The TOCTOU race this ADR accepted for v1 is **closed for exact-name and alias matches**: Phase C now
+re-resolves every entity Phase B decided to insert, under the write lock, and binds it to the one live
+committed entity that now holds its name or alias. See
+[ADR-1005](1005-commit-time-exact-name-re-resolution.md). Near-duplicates that only the embedding
+candidates or the LLM judge would catch remain possible under concurrency, as does a stale or missing
+`lookup_key`; the rest of this ADR's decision is unchanged.

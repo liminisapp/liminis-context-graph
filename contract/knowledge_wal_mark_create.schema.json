@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_wal_mark_create: a named WAL position was recorded.",
+  "properties": {
+    "generation": {
+      "description": "The WAL stream generation the checkpoint was taken against, or `null` when the stream has\nnone recorded yet.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "group_id": {
+      "description": "The group the checkpoint belongs to (`liminis` when the request omitted it).",
+      "type": "string"
+    },
+    "name": {
+      "description": "The checkpoint name as requested (letters, digits, `_` and `-`).",
+      "type": "string"
+    },
+    "seq": {
+      "description": "WAL line number the checkpoint was taken at (the group's `applied_seq`, inclusive), or\n`null` when nothing had been applied (a fresh, empty group).",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "success": {
+      "description": "Always `true`.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "name",
+    "group_id",
+    "seq",
+    "generation"
+  ],
+  "title": "knowledge_wal_mark_create result",
+  "type": "object"
+}

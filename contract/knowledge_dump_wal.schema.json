@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_dump_wal: the graph was dumped to a fresh compacted WAL. A failed dump (non-empty target_dir, write error) is a JSON-RPC error.",
+  "properties": {
+    "edges_dumped": {
+      "description": "Number of edges written to the dump.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "files_written": {
+      "description": "Number of `.jsonl` WAL files in `target_dir` after the dump.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nodes_dumped": {
+      "description": "Number of nodes written to the dump (entities, episodes and relationship nodes).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "description": "Always `true` (a failure is a JSON-RPC error and the partial output is removed).",
+      "type": "boolean"
+    },
+    "target_dir": {
+      "description": "Directory the dump was written to: the request's `target_dir`, or by default\n`<parent of the database directory's parent>/wal-compacted` (an absolute or\nworkspace-relative filesystem path, as the service sees it).",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "nodes_dumped",
+    "edges_dumped",
+    "files_written",
+    "target_dir"
+  ],
+  "title": "knowledge_dump_wal result",
+  "type": "object"
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_strip_wal_embeddings. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "dry_run": {
+      "default": false,
+      "description": "Compute the same statistics (files that would be rewritten, bytes that would be reclaimed, records that would be touched) without modifying any file.",
+      "type": "boolean"
+    },
+    "group_id": {
+      "description": "Restrict stripping to a single group's own WAL directory (issue #378). Omit to process every group directory under the WAL root, plus any legacy flat-layout files at the root itself.",
+      "type": "string"
+    }
+  },
+  "title": "knowledge_strip_wal_embeddings params",
+  "type": "object"
+}

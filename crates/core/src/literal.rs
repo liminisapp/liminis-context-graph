@@ -67,6 +67,61 @@ pub fn is_suspected_misattachment(fact: &str, src_name: &str, dst_name: &str) ->
     states_literal_value(fact) && !(fact_names(fact, src_name) && fact_names(fact, dst_name))
 }
 
+/// An entity of the same episode that a literal-object self-loop's fact names (#950).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiteralCandidate {
+    /// UUID of the resolved entity (all extracted names that resolved to it are one candidate).
+    pub uuid: String,
+    /// The extracted name that matched in the fact text.
+    pub name: String,
+}
+
+fn name_words(name: &str) -> Vec<String> {
+    normalize_name(name)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether the words of `inner` appear as a contiguous run inside the words of `outer`.
+fn words_contained_in(inner: &[String], outer: &[String]) -> bool {
+    !inner.is_empty() && outer.windows(inner.len()).any(|w| w == inner)
+}
+
+/// The *other* entities a literal-object self-loop's fact names (#950).
+///
+/// `entities` is every `(extracted name, resolved uuid)` of the episode. A name matches when the
+/// fact names it as whole words, case-insensitively, with a possessive allowed ([`fact_names`]).
+/// Two extracted names that resolved to one entity are its name and alias(es) and count as a
+/// single candidate. Excluded: anything resolving to `subject_uuid` (the subject's own name and
+/// aliases) and any name whose words are contained in the subject's name — "Marlin Core" is not
+/// a candidate for a fact about "Marlin Core Platform".
+pub fn literal_candidates(
+    fact: &str,
+    subject_name: &str,
+    subject_uuid: &str,
+    entities: &[(&str, &str)],
+) -> Vec<LiteralCandidate> {
+    let subject_words = name_words(subject_name);
+    let mut out: Vec<LiteralCandidate> = Vec::new();
+    for (name, uuid) in entities {
+        if *uuid == subject_uuid || out.iter().any(|c| c.uuid == *uuid) {
+            continue;
+        }
+        if words_contained_in(&name_words(name), &subject_words) {
+            continue;
+        }
+        if fact_names(fact, name) {
+            out.push(LiteralCandidate {
+                uuid: (*uuid).to_string(),
+                name: (*name).to_string(),
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +188,65 @@ mod tests {
             "Marlin Core",
             "Tomas Kowalski"
         ));
+    }
+
+    #[test]
+    fn candidates_match_whole_words_with_possessive_and_alias() {
+        let ents = [
+            ("Marlin Core", "u1"),
+            ("Lena Moreau", "u2"),
+            ("L. Moreau", "u2"),
+        ];
+        // One candidate, possessive form.
+        let c = literal_candidates("Lena Moreau's role on Marlin Core", "Basalt", "u0", &ents);
+        assert_eq!(
+            c.iter().map(|c| c.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["u1", "u2"]
+        );
+        // Alias matches, and name + alias of one entity count once.
+        let c = literal_candidates("L. Moreau and Lena Moreau signed", "Basalt", "u0", &ents);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].uuid, "u2");
+        assert_eq!(c[0].name, "Lena Moreau");
+    }
+
+    #[test]
+    fn candidates_are_whole_word_only() {
+        let ents = [("Lena", "u1")];
+        assert!(literal_candidates("Lenanalytics runs on $4", "Basalt", "u0", &ents).is_empty());
+        assert_eq!(
+            literal_candidates("Lena's budget is $4", "Basalt", "u0", &ents).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn candidates_exclude_subject_and_names_contained_in_it() {
+        let ents = [
+            ("Marlin Core Platform", "u0"),
+            ("Marlin Core", "u1"),
+            ("Platform Marlin", "u2"),
+        ];
+        let fact = "Marlin Core Platform has a monthly budget of $4,200";
+        // "Marlin Core" is contained in the subject's name; the subject itself is excluded.
+        assert!(literal_candidates(fact, "Marlin Core Platform", "u0", &ents).is_empty());
+        // The subject's alias (same uuid) is excluded too.
+        let ents = [("Marlin Core Platform", "u0"), ("MCP", "u0")];
+        assert!(literal_candidates("MCP costs $4", "Marlin Core Platform", "u0", &ents).is_empty());
+    }
+
+    #[test]
+    fn candidates_report_several_distinct_entities() {
+        let ents = [("Lena Moreau", "u1"), ("Tomas Kowalski", "u2")];
+        let c = literal_candidates(
+            "Lena Moreau and Tomas Kowalski co-own it",
+            "Basalt Supply",
+            "u0",
+            &ents,
+        );
+        assert_eq!(c.len(), 2);
+        assert!(
+            literal_candidates("joined as CEO in 2017", "Basalt Supply", "u0", &ents).is_empty()
+        );
     }
 }

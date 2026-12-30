@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/RelationClassifyingFrame"
+    },
+    {
+      "$ref": "#/definitions/RelationWritingStartFrame"
+    },
+    {
+      "$ref": "#/definitions/RelationWritingFrame"
+    }
+  ],
+  "definitions": {
+    "RelationClassifyingFrame": {
+      "description": "The classification pass over edges, in LLM batches: sent every 5000 edges (never for\nfewer, and never an opening frame).",
+      "properties": {
+        "phase": {
+          "const": "classifying",
+          "description": "Always `classifying`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "RelationWritingFrame": {
+      "description": "The write pass, in batches: sent every 5000 mutations.",
+      "properties": {
+        "phase": {
+          "const": "writing",
+          "description": "Always `writing`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "RelationWritingStartFrame": {
+      "description": "The write pass is starting (not sent for a dry run).",
+      "properties": {
+        "phase": {
+          "const": "writing",
+          "description": "Always `writing`.",
+          "type": "string"
+        },
+        "total_mutations": {
+          "description": "How many mutations the phase will apply.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "total_mutations"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_reprocess_relation_types: `classifying`, `writing`.",
+  "title": "knowledge_reprocess_relation_types progress frame"
+}

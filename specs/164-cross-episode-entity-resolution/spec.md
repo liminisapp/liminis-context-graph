@@ -3,11 +3,11 @@
 **Feature Branch**: `fabrik/issue-164`
 **Created**: 2026-06-22
 **Status**: Draft
-**Input**: User description: "Ingestion is creating duplicate entities for the same real-world thing (53 nodes named 'Brett', 15 'Tyto', 13 'Ben'…). graphiti normally dedupes extracted entities by name + embedding within a group at `add_episode`; these numbers mean that resolution is NOT collapsing across episodes/sessions in liminis-context-graph."
+**Input**: User description: "Ingestion is creating duplicate entities for the same real-world thing (53 nodes named 'Brett', 15 'Project X', 13 'Ben'…). graphiti normally dedupes extracted entities by name + embedding within a group at `add_episode`; these numbers mean that resolution is NOT collapsing across episodes/sessions in liminis-context-graph."
 
 ## Background
 
-A functioning knowledge graph must converge on one node per real-world entity. liminis-context-graph's ingest pipeline instead accumulates duplicates: production workspaces show 53 nodes named "Brett", 15 named "Tyto", 13 named "Ben" — names that are clearly the same real-world person, not 53 different people.
+A functioning knowledge graph must converge on one node per real-world entity. liminis-context-graph's ingest pipeline instead accumulates duplicates: production workspaces show 53 nodes named "Brett", 15 named "Project X", 13 named "Ben" — names that are clearly the same real-world person, not 53 different people.
 
 The upstream Python `graphiti_core` service solves this with a `resolve_extracted_nodes` / `dedupe_nodes` step inside `add_episode`: before a newly-extracted entity is persisted, it is compared against existing nodes in the same group (by name and by embedding similarity). If a match above threshold is found, the episode is attached to the existing node rather than creating a new one.
 

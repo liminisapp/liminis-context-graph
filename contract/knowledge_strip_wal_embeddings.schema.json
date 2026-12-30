@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "StripFileError": {
+      "description": "A file the strip could not process.",
+      "properties": {
+        "error": {
+          "description": "What went wrong (I/O error, malformed vector value).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path of the WAL file or directory.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "error"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_strip_wal_embeddings (a real run or a dry run).",
+  "properties": {
+    "bytes_after": {
+      "description": "Total size in bytes after stripping (what it would be, for a dry run).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "bytes_before": {
+      "description": "Total size of the scanned files in bytes before stripping.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "dry_run": {
+      "description": "Echo of the request's `dry_run`: when `true`, nothing was written.",
+      "type": "boolean"
+    },
+    "errors": {
+      "description": "Per-file errors; empty when everything succeeded.",
+      "items": {
+        "$ref": "#/definitions/StripFileError"
+      },
+      "type": "array"
+    },
+    "files_processed": {
+      "description": "WAL files scanned.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "files_rewritten": {
+      "description": "Files that contained embedding vectors and were (or, in a dry run, would be) rewritten.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "files_unchanged": {
+      "description": "Files with nothing to strip.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "records_rewritten": {
+      "description": "WAL records whose embedding parameters were removed.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "description": "Always `true`; per-file problems are listed in `errors` instead.",
+      "type": "boolean"
+    },
+    "unparseable_lines": {
+      "description": "Lines that were not valid JSON and were left untouched.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "dry_run",
+    "files_processed",
+    "files_rewritten",
+    "files_unchanged",
+    "bytes_before",
+    "bytes_after",
+    "records_rewritten",
+    "unparseable_lines",
+    "errors"
+  ],
+  "title": "knowledge_strip_wal_embeddings result",
+  "type": "object"
+}

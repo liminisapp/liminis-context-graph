@@ -15,9 +15,9 @@ contract, tested in lcg's own CI. See [Test Providers](test-providers.md).
 
 ## Checking your types against lcg's response schemas
 
-lcg publishes a JSON Schema for the result of each method a client typically reads, attached to every
-release and versioned with it (see the
-[response contract](ipc-mcp-reference.md#response-contract-json-schemas-issue-852)). In your own fast unit
+lcg publishes JSON Schemas for the params, the result and (for streaming methods) the progress frames of
+every method, attached to every release and versioned with it (see the
+[response contract](ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937)). In your own fast unit
 tests, fetch the schemas at the lcg version you pin, record a response (for example from
 `--embedder test --extractor test`, above), and validate it with a stock draft-07 validator, or generate
 your types from the schemas. This needs no running engine and takes seconds, so a shape drift fails your
@@ -36,9 +36,14 @@ free — with no network access — for as long as the recorded calls still matc
 
 Set `LCG_RECORD_LLM=<path>` and run a real ingest (`ANTHROPIC_API_KEY` or a local extractor must
 still be configured normally — recording wraps whichever provider is resolved). Every extraction
-call — `knowledge_add_episode`'s entity/edge extraction, and the `knowledge_reprocess_*` type
-classification calls — appends one line to `<path>`. Re-running recording against an existing
-path always **appends**, never truncates, matching the WAL's convention.
+call — `knowledge_add_episode`'s entity/edge extraction, the type classification calls of
+`knowledge_reprocess_entity_types` and `knowledge_reprocess_relation_types`, entity-summary
+consolidation, and the LLM duplicate judge (with `LCG_DEDUP_LLM` on) — appends one line to `<path>`. A request key the recording process has already written is
+written only once: replay looks keys up without consuming them, so one record serves every
+repeat, and the live caller still gets its response. Re-running recording against an existing
+path always **appends**, never truncates, matching the WAL's convention. The repeat check is per
+process, so an appended re-recording can still leave an exact duplicate line, which loads with a
+warning (see Guards below).
 
 ### Replaying
 
@@ -61,7 +66,7 @@ new cassette replays cleanly.
 concurrently. Not every key is independent of that. `extract` and `classify_*` hash only the chunk
 and call arguments, so they replay exactly in any order. `consolidate_summary` hashes the entity's
 *existing* summary and `judge_duplicates` hashes the candidate pairs, so both depend on the order
-chunks committed in. `crates/core/tests/cassette_concurrent_record_replay.rs` measures it with a
+chunks committed in. `crates/core/tests/it/cassette_concurrent_record_replay.rs` measures it with a
 stub extractor: a cassette recorded with four chunks in flight and replayed one at a time had 0
 `extract` and 0 `classify_*` misses and 3 of 3 `consolidate_summary` misses (a sequential cassette
 replayed sequentially had none). A `consolidate_summary` or `judge_duplicates` miss does not fail
@@ -70,11 +75,36 @@ the replay; the service degrades it silently, so the harness marks the cassette'
 [ADR-0900](adr/0900-ingest-concurrency-connection-pool-and-cassette-rule.md) and
 [Ingest concurrency](retrieval-quality-evaluation.md#ingest-concurrency).
 
+### The ordered path: replay at N > 1 (issue #1006)
+
+`lcg-eval retrieval --ordered-ingest --ingest-concurrency N` sends the same chunk calls through
+`knowledge_process_batch` (batches of `--ordered-batch-size`, default 128). The service extracts up
+to N chunks at once but resolves and commits them in manifest order, so every
+`consolidate_summary` and `judge_duplicates` key sees the recorded state: this path **keeps N
+under `--replay-cassette`** (the pool path is still forced to 1), and a cassette it records is the
+N = 1 cassette. After ingest the run reads `knowledge_status.cassette_misses` and **fails on any
+miss**, then writes `graph_fingerprint.json` (the `lcg_core::graph_fingerprint` snapshot: entity
+names, kinds, aliases and summaries; edges by source, relation, target and fact; episodes) beside
+`report.json` and records its hash in the report. Two runs built the same graph exactly when their
+fingerprints match. `crates/core/tests/it/ordered_equivalence.rs` is the in-process version: it
+records at N = 1 and replays through the batch at N = 4 and 8 with zero misses and an equal
+fingerprint. See [ADR-1006](adr/1006-ordered-extraction-pipeline.md).
+
+The ordered replay is also equivalent at any `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)): consolidations for different
+entities in one unit run concurrently, but each entity's chain stays serial in decision order, so
+every `consolidate_summary` key is the one a run at `1` produces. A cassette recorded at a limit
+above 1 writes its `consolidate_summary` records in completion order rather than decision order;
+that is harmless, because replay looks records up by key, never by position.
+`crates/core/tests/it/consolidation_concurrency.rs` records at 1 and replays at 1 and 8 with zero
+misses and an equal fingerprint.
+
 ### Format
 
 A cassette is plain, uncompressed JSONL — one JSON object per line, no envelope. Each record
 carries a `key` (a SHA-256 hex digest used for matching), `call_type` (`extract`,
-`classify_entities`, or `classify_relations`), `provider`, `model`, an RFC 3339 `timestamp`,
+`classify_entities`, `classify_relations`, `consolidate_summary`, or `judge_duplicates`),
+`provider`, `model`, an RFC 3339 `timestamp`,
 the human-readable `request` content, and the call's `response`. Records are matched by `key`
 alone, independent of file order — a cassette assembled from multiple recording runs (or, for
 `LlmRouter`, from more than one primary/fallback leaf) replays correctly as a single flat file.
@@ -84,7 +114,9 @@ Two calls with identical semantic content are served FIFO, in the order they wer
 and edge system/user prompts plus `episode_body`/`group_id`/`reference_time`/
 `custom_instructions`/`source_type` — rendering the prompts (not just hashing the raw options)
 means editing a prompt template or the injected ontology correctly invalidates stale cassette
-entries. For `classify_entities`/`classify_relations`, the raw call arguments only. Timestamps,
+entries. For `classify_entities`/`classify_relations`, the raw call arguments only. For
+`consolidate_summary`, the rendered consolidation prompts plus the entity name and its existing
+and incoming summaries; for `judge_duplicates`, the candidate pairs. Timestamps,
 request nonces, and anything transport-specific (headers, API keys, URLs) are never part of the
 key, and never reach the cassette at all — the record/replay seam sits at the `Extractor` trait
 boundary, strictly above HTTP request construction, so there is nothing credential-shaped for it
@@ -122,11 +154,12 @@ Each record is a JSON object with:
 | `model` | The model name in force for this call |
 | `call_type` | `"entities"` or `"edges"` |
 | `chunk_key` | The episode name (production) or corpus chunk title (`lcg-eval`), or `null` |
-| `classification` | `"http_error"`, `"truncation"`, or `"malformed"` |
+| `classification` | `"http_error"`, `"truncation"`, `"malformed"` (the body never parsed as JSON), or `"schema_invalid"` (valid JSON that failed schema or required-field validation) |
 | `raw_body` | The **complete** raw response body — never truncated to a prefix. May echo back source-text content from the failing call; treat sidecar files with the same review-before-sharing care as cassettes above. |
 | `finish_reason` | The provider's stop/finish reason, or `null` for an HTTP-level failure |
 | `completion_tokens` | Output token count, or `null` if unavailable |
 | `max_tokens` | The `max_tokens` value in force for the failing call |
+| `entities_extracted` | For an edge-call failure, how many entities had already been extracted for the chunk before the failure discarded them; `null` for an entity-call failure |
 
 A single sidecar file is capped at 20MB; once appending would exceed that, it's rotated to a
 numbered `<cassette-path>.failures.N.jsonl` file (matching the WAL's own byte-size rotation
@@ -142,10 +175,10 @@ engine's own prompts and extractor clients — no captured/copied prompts, so a 
 either updates the eval or breaks its build. It closes the gap noted in
 [ADR 0041](adr/0041-local-openai-compatible-extraction-adapter.md): the local extraction
 adapter's quality claim used to rest on a manual-testing caveat instead of anything
-measurable. See [extraction-quality-evaluation.md](extraction-quality-evaluation.md) for the prior
-research findings this harness re-baselines, and
-[eval-full-corpus-runbook.md](eval-full-corpus-runbook.md) for the maintainer-run full-corpus model
-comparison (hosted Anthropic vs. local qwen3.6-27b) built on top of it, with the exact commands.
+measurable. See [Extraction-Quality Evaluation](extraction-quality-evaluation.md) for the latest
+recorded results (the July 2026 hosted-against-local run), and the
+[Full-Corpus Benchmark Runbook](eval-full-corpus-runbook.md) for the scripted, maintainer-run
+full-corpus comparison (hosted Anthropic against a local qwen3.6-27b) built on top of it.
 
 This harness measures **extraction** only. For **retrieval** quality — whether the read side
 returns the right notes and evidence, compared with qmd — see
@@ -158,8 +191,6 @@ scored deterministically against a fixture skeleton, see
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...   # hosted baseline + LLM-as-judge scoring
-# (lcg-eval always targets api.anthropic.com: it does not honor the service's
-#  ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN / LCG_ANTHROPIC_* gateway settings)
 cargo run --release -p lcg-eval -- \
   --backend baseline=anthropic \
   --backend local=oai-http:url=http://127.0.0.1:8765/v1/chat/completions,model=local \
@@ -170,9 +201,22 @@ This runs both backends over the default corpus subset (the first 50 chunks of t
 English Wikipedia fixture,
 `crates/core/tests/fixtures/real_corpus_wal/corpus_prose.jsonl`) and prints a report with, per
 backend: strict-string and LLM-as-judge F1 for entities/edges/summaries, latency percentiles,
-error rate, and structured-output reliability (clean/recovered/malformed JSON parse counts).
+error rate, and structured-output reliability (clean/recovered/malformed/schema-invalid/salvaged
+parse counts).
 Pass `--output report.json` to also write the report as JSON. Run `cargo run -p lcg-eval --
 --help` for the full flag reference.
+
+The two kinds of model call resolve their endpoint differently:
+
+- **The judge** resolves its endpoint the way the service does
+  ([Anthropic-compatible gateways](configuration.md#anthropic-compatible-gateways-bedrock-openrouter-litellm)):
+  it honours `ANTHROPIC_BASE_URL`, `LCG_ANTHROPIC_ENDPOINT`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_API_KEY`, `LCG_ANTHROPIC_OMIT_MODEL`, `LCG_ANTHROPIC_VERSION` and
+  `LCG_ANTHROPIC_VERSION_IN`, so it can run through a gateway or the subscription bridge without
+  an API key. It is built whenever any of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL` or `LCG_ANTHROPIC_ENDPOINT` is set.
+- **An `anthropic` extraction backend** does not: it reads only `ANTHROPIC_API_KEY` (and fails at
+  startup without it) and always calls `api.anthropic.com`.
 
 Each candidate also carries a `truncated` count — `retry_succeeded` (a doubled `max_tokens`
 retry recovered) and `exhausted` (it didn't) — surfaced separately from `clean`/`recovered`/
@@ -185,9 +229,12 @@ with `--record-cassette` to get the exact raw response for any exhausted call fr
 [failure-record sidecar](#failure-record-sidecar).
 
 To validate the judge itself rather than compare backends, point `--reference` and a second
-`--backend` at the *same* spec (a baseline-vs-itself run): the judged score should land near
-1.0 (pure wording-variance noise floor) while the strict-string score is materially lower —
-this is what the `eval.yml` workflow's on-demand smoke pass checks.
+`--backend` at the *same* spec (a baseline-vs-itself run): the judged score should be high while
+the strict-string score is materially lower, purely from wording variance — this is what the
+`eval.yml` workflow's on-demand smoke pass checks. On the full corpus the July 2026 run measured
+judged F1 0.956 / 0.882 / 0.942 (entities / edges / summaries) against strict-string edge F1 0.380
+for two `claude-haiku-4-5-20251001` samples (see
+[Extraction-Quality Evaluation](extraction-quality-evaluation.md#latest-recorded-results-july-2026)).
 
 ### Previewing a run (`--dry-run`)
 
@@ -207,15 +254,16 @@ decision, a cassette backend's on-disk record count, and the requested scope (`-
 or the full corpus) — and prints the plan without making a single outbound call. It also
 names any guard that would abort a real run: two backends resolving to the same cassette
 (by path or by byte-identical content), or a cassette that's corrupt or has a duplicate
-key. `--dry-run` itself always exits 0 for a syntactically valid invocation, even when the
+key with a different response. `--dry-run` itself always exits 0 for a syntactically valid invocation, even when the
 plan shows a guard that would abort a real run — the point is to see the plan, not to run
 the guard as a separate pass-fail check. Combining `--dry-run` with `--record-cassette`
 writes nothing.
 
 These are the same guards a real run enforces unconditionally before touching the network:
-a duplicate-keyed or otherwise corrupt cassette is rejected at load time (distinguishable by
-error type — `Error::CassetteDuplicateKey` vs. `Error::CassetteCorrupt` — not just by exit
-code), and two cassette backends that would make the comparison degenerate (identical path
+a cassette that repeats a key with a *different* response, or is otherwise corrupt, is rejected
+at load time (distinguishable by error type — `Error::CassetteDuplicateKey` vs.
+`Error::CassetteCorrupt` — not just by exit code). A repeated key with an identical parsed
+response is harmless: it loads once and a warning names the file, the key and the line numbers, and two cassette backends that would make the comparison degenerate (identical path
 or identical content) are rejected before any extraction happens. A cassette covering fewer
 chunks than the requested scope is not an abort condition — it's reported as a coverage
 note, since the shortfall already shows up honestly in `error_rate`. `--dry-run` and a real
@@ -253,8 +301,8 @@ Add `--record-cassette NAME=PATH` to wrap a configured backend in a cassette rec
 (see [Record/replay cassettes](#recordreplay-cassettes) above) so a single corpus pass yields
 both the eval report and a recorded cassette. To replay a cassette recorded this way on a
 later run without paying for the extraction calls again, use a `cassette:path=<PATH>` backend
-spec instead — see [eval-full-corpus-runbook.md](eval-full-corpus-runbook.md)'s "Resuming a
-partial run" section for a worked example.
+spec instead — see the [Full-Corpus Benchmark Runbook](eval-full-corpus-runbook.md#running-it-by-hand)
+for the rules (never replay one cassette into both legs of a noise-floor pair).
 
 ### Running under an ontology (`Open`/`Strict`)
 
@@ -284,9 +332,11 @@ The report's top-level `ontology_mode` field records which regime produced it
 outside the ontology's declared vocabulary, tracked separately from
 `structured_output.{clean,recovered,malformed}` so a model producing syntactically valid JSON
 that simply ignores the closed type list isn't scored as if its structured-output reliability
-were perfect. See [eval-full-corpus-runbook.md](eval-full-corpus-runbook.md)'s "Running the
-ontology mode matrix" section for the full freeform/`Open`/`Strict` three-command comparison
-procedure and `crates/eval/scripts/run_mode_matrix.sh` for a runnable version of it.
+were perfect. See the runbook's
+[Running the ontology mode matrix](eval-full-corpus-runbook.md#running-the-ontology-mode-matrix-266)
+section for the full freeform/`Open`/`Strict` comparison, scripted by
+`crates/eval/scripts/06-ontology-matrix.sh` (with a noise floor per mode) and
+`crates/eval/scripts/run_mode_matrix.sh` (without).
 
 ### Blind pairwise judging (`--judge-mode`)
 
@@ -345,11 +395,13 @@ cargo run --release -p lcg-eval -- \
   conditional on which pair is the calibration control. Neither warning blocks the run; both
   are stderr-only, so the report artifact itself stays pure data. See
   [ADR-0050](adr/0050-blind-pairwise-judging.md) for the rationale behind both numbers.
-- A degenerate pair — two backends whose specs resolve to the *identical* `cassette:path=`
-  — is rejected at CLI parse time, before any judge call, naming the offending backend names.
-  This does **not** reject the same *live* spec (e.g. `anthropic:model=X`) configured twice
-  under different names — that's the calibration pattern above, which produces two
-  independently-sampled, non-degenerate outputs and must keep working.
+- A degenerate pair — two cassette backends with the same path or byte-identical content — is
+  rejected before any outbound call, in every `--judge-mode`, naming the offending backend
+  names. This is the plan-resolution guard described under
+  [Previewing a run](#previewing-a-run---dry-run), not a CLI parse check. It does **not** reject
+  the same *live* spec (e.g. `anthropic:model=X`) configured twice under different names —
+  that's the calibration pattern above, which produces two independently-sampled,
+  non-degenerate outputs and must keep working.
 - Pairwise mode reuses the same `run_results` reference mode already produced — it makes
   **zero additional extraction calls**, whether the backends are live or `cassette:path=`
   replays, and reuses `--judge-cache` under a disjoint `prompt_name` family so pairwise and
@@ -366,13 +418,16 @@ under test. The **on-disk judge cache is mandatory, not optional**: pass `--judg
 corpus and backends make zero new judge calls — always reuse the same cache path across
 repeated runs rather than deleting it. The default corpus subset (50 chunks, override with
 `--limit N` / `--all`) is sized to keep a default run affordable; widening it multiplies cost
-roughly linearly in chunk count. Without `ANTHROPIC_API_KEY` set, the harness still runs and
-reports strict-string F1, but skips judge scoring entirely (no cost, no judged F1 in the
-report).
+roughly linearly in chunk count. Reference-mode judging scores every configured backend against
+the reference, **including the reference against itself** (always a perfect score, but still
+three real judge calls per chunk). With no Anthropic provider configured (none of
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or `LCG_ANTHROPIC_ENDPOINT`
+set), the harness still runs and reports strict-string F1, but skips judge scoring entirely (no
+cost, no judged F1 in the report).
 
 `--judge-mode pairwise`/`both` multiplies judge-call volume further: every unordered backend
 pair (C(N,2), not N-1) is judged in both slot orders across all three axes — a 3-backend
 `pairwise` run costs 3 pairs × 2 orders × 3 axes = 18 judge calls per chunk, versus reference
-mode's 2 candidates × 1 order × 3 axes = 6. Still **zero extraction calls** either way — the
+mode's 3 backends (the reference included) × 1 order × 3 axes = 9. Still **zero extraction calls** either way — the
 judge cache applies identically, so a re-run against the same `--judge-cache` path costs
 nothing.

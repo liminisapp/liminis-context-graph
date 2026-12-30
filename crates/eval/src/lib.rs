@@ -3,7 +3,7 @@
 //! corpus (#217), scores the results against a reference backend with both a strict
 //! string-match metric and an LLM-as-judge, and emits a comparison report.
 //!
-//! See `README.md`'s "Extraction-quality eval harness" section for usage, and
+//! See `docs/testing-and-evaluation.md`'s "Extraction-quality eval harness" section for usage, and
 //! `docs/adr/` for the architecture rationale.
 
 pub mod backend;

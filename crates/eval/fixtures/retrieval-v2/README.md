@@ -5,13 +5,14 @@ no real or private data. Design record: [ADR-0788](../../../../docs/adr/0788-ret
 usage and the full description: [docs/retrieval-quality-evaluation.md](../../../../docs/retrieval-quality-evaluation.md).
 The 31-note `../retrieval/` fixture (v1) stays beside it as the fast smoke corpus and never changes.
 
-**Status: rendered, human review pending.** Structure is generated deterministically; the prose was
+**Status: rendered and human-reviewed (2026-11-18).** Structure is generated deterministically; the prose was
 rendered once by an LLM and is checked in (`render.json`: `claude-sonnet-5-5`, prompt
 `retrieval-v2-render-1`, 631 calls, 0 check errors). It was rendered through the offline exchange
 (`retrieval-render --export-prompts`, replies written by Claude Code subagents on a Claude subscription,
 then `--replies`), so no API key was used; the prompts are byte-identical to an API render. Three
 incidental sentences were reworded by hand after the first check run because they tripped the
-negative-question rule ("renewed the certificate", "people joined" ×2). Template prose is never checked in.
+negative-question rule ("renewed the certificate", "people joined" ×2). Template prose is never checked in. The stratified question sample (`review.json`) was reviewed by
+Brett Adam on 2026-11-18 with an error rate of 0 (threshold 5 %).
 
 **Cassette:** recorded 2026-11-18 with lcg's default production extractor, `claude-haiku-4-5-20251001`
 (what Liminis Notes ships), and the BGE-base-en-v1.5 sidecar embedder. It took 3,350 extraction calls
@@ -46,7 +47,7 @@ ontology-v3.1.yaml    hand-copied from the E13 probe (pre-#816 schema; not writt
 e13-v5-plans.json     hand-copied from the E13 probe (not written by any command): the recorded route-v5
                       plans (129, keyed by question id) and their reference scores (mean 0.915, test half
                       0.940); `graph-qa --plans` reads it
-review.json           human-review template (pending, empty verdicts)
+review.json           human-review record (status `reviewed`, reviewer and date recorded, error_rate 0)
 --- written by `retrieval-render` ---
 manifest.json  notes/*.md  questions.jsonl  questions.meta.json  render.json
 cassette.jsonl        maintainer-recorded ingest extraction (claude-haiku-4-5-20251001, BGE-base-en-v1.5
@@ -72,10 +73,11 @@ target/release/lcg-eval retrieval-render --dir crates/eval/fixtures/retrieval-v2
 1. **Render** as above, then commit the rendered files. `render.json` records the model and prompt
    version. Re-rendering later means bumping `corpus_version`/`questions_version` in `scenario.json`
    and regenerating the skeleton.
-2. **Human review: PENDING, and the reviewer is Brett.** `review.json` holds a stratified sample
-   (6 per category) with empty verdicts. After rendering it also carries the question texts and the
-   question-set hash. Fill every verdict, set `status` to `reviewed`, and record `reviewer`,
-   `reviewed_on` and `error_rate`. Above 5 % errors, correct or re-render the affected categories
+2. **Human review: done (Brett Adam, 2026-11-18; `status: reviewed`, `error_rate` 0).** `review.json`
+   holds a stratified sample (6 per category) with the question texts, the question-set hash and a
+   verdict per question. Re-rendering the corpus or questions invalidates it: the review must be
+   redone (empty the verdicts, fill every one, set `status` to `reviewed`, and record `reviewer`,
+   `reviewed_on` and `error_rate`). Above 5 % errors, correct or re-render the affected categories
    and re-review. Nobody else writes verdicts.
 3. **Record the cassette** with a local extractor, not in CI:
    `LCG_EVAL_EMBEDDER_HTTP=… LCG_EVAL_RECORD_CASSETTE=crates/eval/fixtures/retrieval-v2/cassette.jsonl

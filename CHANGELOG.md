@@ -9,6 +9,724 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-15
+
+**A minor release that makes reads lean and pageable, and adds detached ingest jobs, a one-call entity context read and an opt-in loopback TCP listener.** It changes default reply shapes, so it is **BREAKING for raw-socket and MCP clients** in three places, each detectable by a feature string: edge reads drop endpoint mention lists and entity mention lists are capped (`lean_reads`, #1033), passage search leaves out superseded passages (`passages_exclude_superseded`, #1054), and read replies are capped at `LCG_RESPONSE_MAX_BYTES` with cursor paging on seven more reads (`read_paging`, #1034). Most of it comes from community requests (#1022, #1023, #925, #841, #834, #1052, #1053, #1017). No storage migration, lbug stays 0.21.2, and `PROTOCOL_VERSION` stays 1: as in 0.20.0 and 0.21.0, the breaking changes are announced through feature strings rather than a protocol bump. Full release notes: [`docs/releases/0.25.0.md`](docs/releases/0.25.0.md).
+
+### Upgrading
+
+- **BREAKING for raw-socket and MCP clients (#1033): edge reads no longer return endpoint mentions
+  by default, and entity mention lists are capped.** A client that reads
+  `edge["episode_uuids"]` / `edge["source_descriptions"]`, or expects a complete `episode_uuids` on
+  an entity, must change. To get the old edge shape pass
+  `include: ["endpoint_mentions"]` on `knowledge_get_entity_neighbors`,
+  `knowledge_list_relationships`, `knowledge_find_relationships`, `knowledge_get_edges_by_group`
+  or `knowledge_get_edges_by_uuids`. To get (up to) the old entity lists pass
+  `mentions_limit: 500` (the maximum); to read every mention page `knowledge_get_episodes` with
+  `entity_uuid`. Detect the new behaviour with the `lean_reads` feature string in
+  `knowledge_capabilities`. The edge's own provenance (`episodes`,
+  `episode_source_descriptions`, `belief`) is unchanged.
+
+### Upgrade notes
+
+- **Read replies are now capped at `LCG_RESPONSE_MAX_BYTES` (#1034, implements #1023).** This is the
+  one behavioural change for existing callers, and it is not **BREAKING** for any client whose
+  replies stay under the 16 MiB default. A pageable read whose reply would pass the ceiling is now
+  cut at an item boundary and returned with `truncated: true` and a `next_cursor`, instead of being
+  emitted whole; a read that cannot be paged fails with JSON-RPC `-32007`
+  (`error.data.reason: "response_too_large"`) and the oversized line is never written. Raw-socket
+  clients, the liminis Electron app (`graphiti_service.py`) and `--mcp-stdio` / `--connect` MCP
+  clients that read very large replies (a hub's neighbors, a whole group) must follow `next_cursor`
+  or handle the error. A call with no `cursor` whose reply is under the ceiling returns exactly what
+  it did before, and unpaged `knowledge_list_relationships` and `knowledge_get_entity_neighbors`
+  keep their order. A cut unpaged `knowledge_list_relationships` call continues only through the
+  rows its own `num_results` selected. Detect the new behaviour with the `read_paging` feature
+  string in `knowledge_capabilities`.
+- **`num_results` is now validated on the paged reads (#1034, FR-010).** A value that is zero,
+  negative or not an integer is invalid-params (`-32602`, `reason: "invalid_params"`) with or without
+  a `cursor`. Before, `knowledge_find_entities`, `knowledge_find_relationships` and
+  `knowledge_get_entity_neighbors` read it with a lenient parse (`0` returned an empty page, a
+  negative or non-integer value fell back to the default), and `knowledge_list_relationships`
+  answered `num_results <= 0` with `-32000`. `knowledge_walk` previously ignored `num_results` and now
+  validates it too. Callers that pass such a value must stop; valid positive values behave as before.
+  `knowledge_get_edges_by_group` and `knowledge_get_nodes_by_group` are the exception: without a
+  `cursor` they still ignore `num_results` and return the whole group, as before.
+- **`knowledge_get_edges_by_group` and `knowledge_get_nodes_by_group` now return in a defined order
+  (#1034):** `created_at`, then `uuid`. It was previously unspecified.
+
+- **`health_check` is `busy` for the whole of a detached ingest job (#1039).** Not **BREAKING**, but
+  observable: while a job started with `knowledge_process_batch` `detach: true` runs (possibly hours),
+  `health_check` answers `ok: true, healthy: false, state: "busy", ready_for_reads: true,
+  activity: "ingesting"` with `job_id` and `progress {done, total, elapsed_seconds}`, even while the
+  job is only extracting and the write lock is free. `knowledge_status` carries the same `activity`,
+  `job_id` and `progress` while a rebuild or ingest job runs. Raw-socket clients, the liminis Electron
+  app (`graphiti_service.py`) and supervisors that gate on `healthy` before sending writes keep
+  waiting, as for a rebuild; probes that gate on `ok` or `ready_for_reads` are unaffected. Nothing
+  changes unless a client opts in with `detach`. Do not restart the service for `busy`: a restart
+  loses the job. `activity` gains the value `ingesting`; clients that switch on it should tolerate it.
+
+- **BREAKING for raw-socket clients: `knowledge_search_passages` no longer returns superseded
+  passages by default (#1054, implements #1052).** A passage whose episode is no longer believed
+  at the query instant (a revised chunk's old text, a `chunk_removed` or retired chunk, a replaced
+  document, an uncommitted document revision) is now left out of every mode (`vector`, `hybrid`,
+  `rerank` / `expand`, `queries`) and whatever `belief_aware` or `LCG_PASSAGE_BELIEF_AWARE` says.
+  Before, the stale text came back ranked about 1e-9 below its replacement, so a client that
+  quoted the top passages could quote text that had been replaced. The exclusion runs before
+  `num_results` is applied, so you still get up to `num_results` current passages. A supersession
+  scheduled for a future instant is still believed and is still returned. Raw-socket clients, the
+  liminis Electron app (`graphiti_service.py`) and `--mcp-stdio` / `--connect` MCP clients that
+  show history or audit views must send **`include_superseded: true`** to get the old results
+  back. Detect the new behaviour with the `passages_exclude_superseded` feature string in
+  `knowledge_capabilities`.
+
+### Added
+
+- **`lcg-eval graph-qa --rescore <graph-qa.json>` (#915).** Re-scores a recorded report with the
+  current scorer, offline, and prints old, new and delta per runner. No raw-socket client is
+  affected: this is an `lcg-eval` change only.
+
+- **`lcg-eval --min-coverage <PERCENT>` and a baseline recorder (#1031).** `--min-coverage` refuses
+  to run, before any outbound call, when a `cassette:` backend holds the `extract` keys of fewer than
+  PERCENT of the requested chunks (by key, so a cassette recorded under a different ontology counts as
+  uncovered); `--dry-run` previews the refusal. `04-full-run.sh` now passes `--min-coverage 90`, so a
+  25-chunk qwen capture is no longer replayed over the full corpus; set `LCG_EVAL_ALLOW_PARTIAL=1` to
+  run anyway (the shortfall is printed). New `crates/eval/scripts/03b-record-baseline.sh [LIMIT]`
+  records the hosted baseline cassette `04` replays, with no judge calls.
+
+- **`fields` projection on the edge reads, `knowledge_walk` and the entity reads (#1033).**
+  Only the named keys are returned. Naming `episode_uuids` or `source_descriptions` on an edge
+  without `include: ["endpoint_mentions"]` is rejected with `-32000` (like any other invalid `fields`). `knowledge_get_entity_neighbors`
+  takes `fields` for edges and `node_fields` for nodes.
+- **`entity_uuid` filter on `knowledge_get_episodes` (#1033).** Pages every episode that mentions an
+  entity, newest first, with `cursor` and `fields`.
+- **`lean_reads` feature string (#1033).** Listed by `knowledge_capabilities`.
+
+- **Cursor paging on seven more reads (#1034).** `knowledge_list_relationships`,
+  `knowledge_get_edges_by_group`, `knowledge_get_nodes_by_group`, `knowledge_get_entity_neighbors`,
+  `knowledge_walk`, `knowledge_find_relationships` and `knowledge_find_entities` take `cursor`
+  (`""` starts) and return `next_cursor` (`null` at the end), in the ADR-0667 shape, with
+  `num_results` as the page size (default per read, at most 10,000).
+  - List reads order by `created_at` then `uuid` and push the keyset and `LIMIT` into the query.
+  - Ranked searches and the walk page one snapshot of the first page's ranking, so a walk yields
+    each hit exactly once even while the graph changes.
+  - `knowledge_get_entity_neighbors` pages the hub's *edges*, with the nodes each page reaches.
+  - A malformed cursor, one from another read, or one replayed with different membership params is
+    invalid-params (`-32602`, `reason: "invalid_cursor"`). `knowledge_get_episodes` and
+    `knowledge_list_entities` keep their `-32000` cursor errors.
+- **Filters on `knowledge_list_relationships` (#1034, absorbs #691).** `relation_types`,
+  `source_uuid`, `target_uuid`, `endpoint_uuid`, `source_kind`, `target_kind`, `valid_at` and
+  `invalid_at`, composing with each other, with `cursor` and with `fields`. A full walk with `fields`
+  yields `relationship_count` edges on a well-formed graph.
+- **`LCG_RESPONSE_MAX_BYTES` (#1034).** The reply ceiling (default 16 MiB, 4 KiB to 2 GiB), validated
+  at startup, applied on the socket, the named pipe and `--mcp-stdio`. `knowledge_get_episodes` and
+  `knowledge_list_entities` are cut at an item boundary under it too.
+- **`limits` in `knowledge_capabilities` and the `read_paging` feature (#1034).** Reports
+  `response_max_bytes`, `row_ceiling` (always `null`), `max_page_size` and the
+  `default_page_size` of each of the seven paged reads (`knowledge_get_episodes` and
+  `knowledge_list_entities` keep their own page parameters and are not clamped or listed).
+  Over `--mcp-stdio` a `response_too_large` error still reports the configured `limit_bytes`; its
+  message gives the lower effective limit that leaves room for the wire encoding.
+
+- **Detached `knowledge_process_batch`: a job id, status and cancel that survive a disconnect (#1039,
+  implements #925).** With `detach: true` the call validates the request as before, returns
+  `{job_id, total}` at once and runs the batch in the background; a disconnect does not cancel it.
+  Without `detach` nothing changes. A detached run builds the same graph and result as a connected
+  run of the same list. Feature string `detached_batch`.
+  - `knowledge_job_status` (read) returns `state` (`running`, `completed`, `cancelled`, `failed`),
+    `counts`, `extraction_concurrency`, the entries completed so far in list order (paged with
+    `cursor` / `next_cursor`) and, once finished, `success`, `duration_seconds` and
+    `deadline_exceeded`.
+  - `knowledge_job_cancel` (write) stops a running job as a disconnect stops a connected batch: a
+    commit in flight finishes, unstarted items are `not_run`. The job keeps the one-job slot until
+    that commit ends, so poll `knowledge_job_status` until `state` leaves `running` before
+    resubmitting.
+  - One detached job runs per service; a second is refused (`-32000`, `reason: "ingest_job_running"`,
+    the running `job_id`). Finished records are kept 1 hour, the last 16.
+  - Jobs live in memory. After a restart the old id gives `job_not_found` with `service_started_at`;
+    resubmit the same batch (committed units are adopted, unchanged documents are no-ops).
+  - Over `--connect` `detach` is forwarded to the daemon; a standalone `--mcp-stdio` process refuses
+    it (`-32602`) because it exits with its client.
+  - New MCP tools `knowledge_job_status` and `knowledge_job_cancel` (64 in total); published params
+    and result schemas for both, and `knowledge_process_batch`'s result schema becomes a union with
+    the `{job_id, total}` reply. See [ADR-1039](docs/adr/1039-detached-ingest-jobs.md).
+
+- **`knowledge_entity_context`: one LLM-free read of an entity's excerpts, facts and neighbours (#1041, implements #841).**
+  A read-scope method and MCP tool that replaces the multi-call recipe clients used for caller-side
+  synthesis (`knowledge_find_entities`, a scan of recent episodes, substring-matching the entity's
+  name against their text, and a `knowledge_get_entity_neighbors` call per seed). Give `entity_uuid`,
+  or `name` plus an optional `kind` (resolved exactly as `knowledge_resolve_entity`; an unresolved
+  name is `found: false`). The reply holds the entity with capped mentions; `excerpts`, the newest
+  live episodes that stored-`MENTIONS` the entity (never text-matched), each with a bounded `text`
+  passage; `facts`, the entity's top edges ranked believed, then `corroboration`, then newest, with
+  their own provenance and `belief` and no endpoint mentions; and `neighbors`, the distinct entities
+  at the other end of those facts with the `relation_types` that link them. `max_excerpts`
+  (10), `max_facts` (20), `max_neighbors` (20) and `excerpt_chars` (400) bound it; every list has
+  `counts` (`total`, `returned`, `truncated`) and a cut list a `next` hint naming the paged read
+  that continues it. The reply fits `LCG_RESPONSE_MAX_BYTES` by cutting lists at item boundaries,
+  never failing. A fixed number of read queries per call, independent of the entity's mention
+  count. Additive: no existing method, storage, WAL or migration changes, and no LLM call
+  (ADR-0820). Detect it with the `entity_context` feature string in `knowledge_capabilities`.
+  Raw-socket clients (the liminis Electron app's `graphiti_service.py`) are unaffected; MCP clients
+  gain one read-scope tool.
+
+- **Opt-in loopback TCP listener with token authentication, for sandboxed clients (#1042,
+  implements #834).** The macOS App Sandbox blocks a sandboxed app (and every helper it spawns)
+  from opening the Unix socket, which used to need a hand-made `socat` bridge open to every local
+  process. `--listen-tcp <ip>:<port>` / `LCG_LISTEN_TCP` now also serves the same JSON-RPC on a
+  loopback TCP port, beside the socket. It is **off by default**: without it nothing is bound and
+  no file is created, so nothing changes for existing raw-socket clients, the liminis Electron app
+  (`graphiti_service.py`) or MCP clients.
+  - Only loopback IP literals are accepted (`127.0.0.0/8`, `[::1]`; port `0` picks a free port).
+    A wildcard, any other address, an IPv4-mapped address, a hostname, an empty value or a port
+    already in use fails startup naming the setting. macOS and Linux only: setting it on Windows
+    fails startup.
+  - Every TCP connection starts with a **mutual challenge-response handshake**, so the token
+    never crosses the connection:
+    - the server greets with `auth_challenge` and a fresh 32-byte nonce;
+    - the client answers `auth` with its own nonce and an HMAC-SHA256 proof keyed with the token;
+    - the server replies with its own proof, which the client checks before sending any request.
+
+    After that the connection behaves exactly like a socket connection: every method, streaming,
+    deadlines and `--writable-groups`. Two new error codes close the connection: **`-32008`**
+    (`auth_required`: the first line was not an `auth` request) and **`-32009`** (`auth_failed`:
+    a wrong, malformed or missing proof). Before authenticating, a connection gets 10 s from
+    accept to send one line of at most 4096 bytes, and at most 64 connections may wait at once.
+    The wire format is in `docs/ipc-mcp-reference.md`.
+  - The token file (default `.lcg/service.token`, beside the socket; `--tcp-token-file` /
+    `LCG_TCP_TOKEN_FILE` to move it) is created `0600` with a random token if absent and reused
+    across restarts. A file readable by other users, a symlink, a directory, another user's file or
+    a malformed one fails startup (never tightened).
+  - The endpoint file `.lcg/service.tcp.json` records the bound address, port and the token file's
+    absolute path (never the token), and is removed on graceful shutdown.
+  - Attached MCP mode reaches the listener too: `--mcp-stdio --connect tcp://127.0.0.1:<port>
+    --tcp-token-file <path>`, running the handshake on every dial, forwarding nothing to a peer
+    that cannot prove it holds the token, and keeping its `--scope`.
+  - `auth` is also answered on the Unix socket and named pipe, as a no-op success (it used to be
+    `Method not found`); it is never required there. Not **BREAKING**: no existing method changes.
+  - Detect support with the new `tcp_listener` feature string in `knowledge_capabilities`
+    (reported on macOS and Linux builds whether or not the listener is enabled).
+  - Over TCP there is no half-close: read EOF cancels an in-flight `knowledge_process_chunk` /
+    `knowledge_process_document`, so a TCP client must keep its write side open until it has read
+    the response. See [ADR-1042](docs/adr/1042-opt-in-loopback-tcp-listener-token-auth.md) and the
+    integrator guide's "Sandboxed macOS apps" section.
+
+- **`include_superseded` on `knowledge_search_passages` (#1054).** Optional boolean, default
+  `false`; `true` returns the superseded passages too, each ranked below its successor when
+  `belief_aware` is on. Also an MCP tool parameter.
+- **`belief` on every passage (#1054).** `current` or `superseded` whenever the episode's
+  supersession state is known, not only on a reranked passage. A superseded passage also carries
+  `superseded_at`, `superseded_by` and `supersession_reason`. A revised chunk keeps its `name`, so
+  cite and de-duplicate by `uuid`, not `name`. The response schema gains the three fields.
+
+### Fixed
+
+- **Cassette recordings no longer write the same key twice, and exact-duplicate lines load (#1010).**
+  `LCG_RECORD_LLM` and `lcg-eval --record-cassette` now write one record per request key for every
+  call type (`consolidate_summary` could previously repeat), so a live recording replays instead
+  of failing with `CassetteDuplicateKey`.
+  - Cassettes already recorded with a repeated key and an identical response now load, with a
+    warning naming the file, key and lines. A repeated key with a *different* response still fails.
+  - The `lcg-eval` post-recording record-count check accounts for the skipped repeats.
+  - The `claude-haiku-4-5` model alias is now priced like `claude-haiku-4-5-20251001`, so
+    `estimated_cost_usd` is no longer 0 for it.
+
+- **A document revision now supersedes doc-less chunk-mode episodes of the same source (#1055,
+  implements #1053).** `knowledge_process_document` found the chunk-mode episodes to replace by
+  `doc_id` alone, so a client that called `knowledge_process_chunk` with a `source_file` and no
+  `doc_id` ended up with the old episodes live beside the document's, and the same text counted
+  twice. Each revision now also supersedes live, chunk-mode episodes of the same group that have no
+  `doc_id` and whose stored `source_file` equals the document's `doc_id` (or, for legacy rows with
+  no stored `source_file`, that `knowledge_delete_by_source` attributes to it), and lists them in
+  `mode_transition_superseded_episode_uuids`. This includes strays written in chunk mode after an
+  earlier revision. Exact identity only: no prefix or substring match, and episodes with a different
+  `doc_id`, document-mode episodes and other groups are never touched. Not **BREAKING**: the
+  response field and its type are unchanged, and no storage, WAL or contract change is involved.
+  Clients that worked around this by calling `knowledge_delete_by_source` can stop; that call also
+  removes document-mode rows.
+
+- **Extraction no longer fails when a model string-encodes the `entities`/`edges` array (#1056, #1017).**
+  Claude models occasionally return that array as a JSON-encoded string
+  (`{"entities": "[{...}]"}`) instead of a real array; the unit was classified `schema_invalid`
+  and committed nothing even though the data was complete. The array is now decoded once (never
+  recursively, and only when the string holds a JSON array) and goes through the normal per-item
+  salvage. Any other string still fails as `schema_invalid`. Each repair emits a new
+  `structured_output_repair` telemetry event (`repair: "decoded_string_array"`) alongside the usual
+  `structured_output_parse`, and `lcg-eval` reports it as `structured_output.decoded_string_array`.
+  No change to prompts, tool schemas, retry policy or storage.
+
+### Changed
+
+- **`lcg-eval graph-qa` scores answers one to one on whole tokens (#915).** A returned answer is
+  now credited against at most one gold answer and each gold answer at most once (maximum
+  bipartite matching), and a prediction matches a gold answer only on equal or contiguous whole
+  tokens, not a raw substring. A single generic answer such as `["Core"]` no longer scores F1 = 1.0
+  against a five-project list (it scores 1/3). **graph-qa scores are not comparable across this
+  boundary:** scores recorded before this change were produced
+  by scorer v1. Re-scoring the recorded `lcg-eval graph-qa` runs (E17, g110, graph-gold v6, PR #913
+  validate) under v2 changed no score, so those figures hold under v2; E13 was a local probe with
+  no report in this format and stays scorer v1. Every report now names its scorer (`graph-qa-score-v2`) in the
+  header and in `meta.scorer_version`. See ADR-0915.
+
+- **The reference backend is no longer judged against itself (#1031).** In reference judge mode
+  `lcg-eval` skips the reference's self-comparison (three judge calls per chunk, always 1.0), so the
+  reference's `judged_*` fields in the JSON report are `null` (`n/a` in the text report) and a run with
+  only the reference makes no judge calls. Strict F1 is unchanged. Readers of `baseline.judged_*` in a
+  report must expect `null`. Existing judge caches stay valid.
+- **`eval.yml` no longer sets `LBUG_BUILD_FROM_SOURCE` (#1031),** matching `ci.yml`, `release.yml` and
+  `bench.yml`.
+
+- **Lean edge and entity reads (#1033, implements #1022).** A `knowledge_get_entity_neighbors`
+  reply with `num_results: 150` on a hub entity was 7-50 MB because every edge repeated both
+  endpoints' mention lists; it is now a few kilobytes per edge.
+  - Edge reads omit `episode_uuids` and `source_descriptions` unless `include:
+    ["endpoint_mentions"]` is given. On `knowledge_find_relationships`,
+    `knowledge_get_edges_by_group` and `knowledge_get_edges_by_uuids` they were always `[]`, so the
+    include returns `[]` there. `knowledge_walk` edges never carried them and are unchanged.
+  - Entity reads (`knowledge_get_entity_neighbors` nodes, `knowledge_list_entities`,
+    `knowledge_get_entities_by_source`) return at most 20 mentions, newest first (the order was
+    previously unspecified), plus `mention_count` and, when cut, `mentions_truncated: true`.
+    `knowledge_find_entities` with `include_episodes` keeps its existing default of 50 live
+    episodes (`episodes_truncated`, ADR-0857) and also reports `mention_count` and
+    `mentions_truncated`. `mentions_limit` raises or lowers the cap on every entity read, up to 500.
+
+- **A demoted passage's `score` is not materially lowered (#1054).** ADR-0806 said it "is lowered
+  as well"; it is set to just below its successor (a margin of about 1e-9). The documentation and
+  the MCP tool text now say so; read `belief` to tell a superseded passage from a current one.
+- **The eval harness's `lcg-passages*` configurations send `include_superseded: true` (#1054)** so
+  the committed baselines stay comparable.
+
+### Security
+
+- **What enabling `--listen-tcp` changes (#1042).** Any local process that can read the token file
+  can connect, with the full method surface; the socket's filesystem-permission check does not
+  apply to TCP clients. There is no TLS (loopback only) and one token per service. A browser's
+  request to the port (including through DNS rebinding) is refused before anything runs, because
+  the first line must be a JSON `auth` request with a proof made from the token. The token never
+  crosses the connection: a process that binds the port while the service is down learns nothing
+  about the token. Both proofs also cover the service's port (the client's dialled port, the
+  service's own bound port), so such a process cannot relay a client's session to the service
+  restarted on another port either; the client gets an authentication failure. Proofs are
+  compared in constant time, and the token
+  is never logged, returned or written to the endpoint file. To rotate it, stop the service, delete
+  or replace the token file, and restart. Known limit: any local process can occupy the 64
+  pre-authentication slots and lock TCP clients out (the socket is unaffected). Refusals are
+  logged at most 10 per 10 s, with the rest counted by reason in a summary line, so a connection
+  flood cannot grow the log without bound. See the threat model in `docs/operations.md`.
+
+### Response schemas
+
+- **Result schemas for the edge and entity reads (#1033).** `episode_uuids` and `source_descriptions`
+  on `GraphEdge` / `RelationshipEdge` are optional; entities gain optional `mention_count` and
+  `mentions_truncated`; every affected method's params schema gains `include`, `fields`,
+  `node_fields`, `mentions_limit` or `entity_uuid` as listed above.
+
+- **Paged result fields (#1034).** The seven reads' results gain optional `next_cursor` and
+  `truncated`; `knowledge_get_entity_neighbors` and `knowledge_walk` results are described per page;
+  the params schemas gain `cursor`, `num_results` where missing and the `knowledge_list_relationships`
+  filters; the `knowledge_capabilities` result gains `limits`.
+
+- **New `contract/knowledge_entity_context.schema.json` and
+  `contract/params/knowledge_entity_context.params.schema.json` (#1041).**
+
+### Documentation
+
+- **Complete refresh of the published documentation site (#1024).** Every page in the site's
+  sidebar, and the landing page, was re-read and checked against the code; wrong statements were
+  fixed and removed features deleted. Corrections a reader would notice:
+  - Getting Started: released macOS and Linux binaries link OpenSSL 3 dynamically and need it
+    installed (only Windows links it statically); Windows install (PowerShell installer, `.zip`,
+    named-pipe endpoint) is documented, and `lcg-eval` is noted as shipping.
+  - Configuration is the single list of environment variables and CLI flags. It adds
+    `LCG_LBUG_HOME` and `--connect-eager` and states missing defaults; telemetry no longer gives a
+    30 s `LCG_SHUTDOWN_TIMEOUT_MS` default (it is 5000 ms).
+  - IPC & MCP Reference: ten streaming methods, not six; `knowledge_process_batch` heartbeats and
+    is not bridged to MCP; `summary_embedding` (#470) is live; unknown params produce a `warnings`
+    entry rather than being silently ignored; the non-existent `knowledge_graph_search` is gone.
+  - The evaluation pages lead with what each `lcg-eval` evaluation measures, how to run it, and the
+    latest recorded result with its source run, instead of "pending" sections. The full-corpus
+    runbook describes the current scripts. Superseded material (the April 2026 Python-pipeline
+    rankings, the July 2026 run narrative, the #823 acceptance plan) moved to `docs/history/`.
+  - Links to the old `verveguy/liminis-context-graph` repository now point at
+    `liminisapp/liminis-context-graph`, and links to unpublished files that 404'd on the site now
+    use GitHub URLs. `docs/llms.txt` lists every sidebar page.
+  No page URL changed. No raw-socket client behaviour changed.
+
+- **Docs cleanup after #1024 (#1025, absorbing #1028 and #1029).** Text-only; no behaviour change.
+  - `lcg-eval --help` now points at `docs/testing-and-evaluation.md` (and its published page)
+    instead of a README section that no longer exists. The same stale pointer is fixed in the
+    `lcg-eval` module docs and the eval scripts README, which also no longer claims `04` re-verifies
+    the model server (`03`, and `06` with a live qwen leg, do).
+  - The `lcg-eval` pairwise-judging skip message now names every accepted Anthropic provider
+    setting (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`) rather than only
+    `ANTHROPIC_API_KEY`.
+  - The MCP server's `instructions` text now points at the "MCP-over-stdio transport" section of
+    the IPC & MCP Reference rather than the README's MCP section.
+  - The retrieval-v2 fixture README records `review.json` as reviewed (2026-11-18); the
+    `06-ontology-matrix.sh` header quotes the recorded Haiku self-agreement figures (0.956 judged
+    entity F1, 0.380 strict edge F1); comment and example fixes in `cassette.rs`, `batch.rs` and
+    `scripts/stage-contract-assets.sh`.
+  - Test Providers now has a sidebar entry after Testing & Evaluation; its claims were checked
+    against the code and needed no correction.
+  - `docs/examples/ontology.example.yaml` now agrees with `docs/ontology.md` on strict mode (nothing
+    is dropped for its type alone) and on relation signatures (enforced at ingest in both modes),
+    and shows `aliases`, `inverse_aliases`, `symmetric`, list-valued signatures and
+    `short_name_resolution`, naming the fields it omits.
+
+- **Read paging guide (#1034).** `docs/ipc-mcp-reference.md` (protocol, filters, ceiling,
+  `response_too_large`), `docs/integrator-guide.md` (walking a group or a hub) and
+  `docs/configuration.md` (`LCG_RESPONSE_MAX_BYTES`), with
+  [ADR-1034](docs/adr/1034-read-paging-and-response-size-guard.md).
+
+- **`docs/ipc-mcp-reference.md`** documents the method, its params, ranking, excerpt rule and size
+  behaviour; **`docs/integrator-guide.md`** replaces the multi-call caller-side synthesis recipe with
+  this call.
+
+- **Chunk-to-document guidance (#1055).** `docs/integrator-guide.md` tells chunk-mode clients that
+  may later switch to send `doc_id` (or a `source_file` equal to the future `doc_id`) and states what
+  the fallback matches and excludes; [ADR-1055](docs/adr/1055-document-mode-adopts-docless-chunk-rows.md)
+  records the decision and amends ADR-0785 FR-023.
+
+### Internal
+
+- **CI runs the binary it ships, and the post-test checks run in parallel (#1021).**
+  `cargo test --release` used to recompile the release graph with a different feature set (a dev-dependency
+  enabled `tokio/test-util`, `serde_json/float_roundtrip`, and features on `hashbrown`, `num-traits`,
+  `regex-automata`) and overwrite `target/release/liminis-context-graph`, so the suite and the e2e jobs
+  did not exercise the shipped binary. The two feature sets now agree, and a CI guard
+  (`scripts/assert-test-build-reused.sh`) fails the build, naming the crate, if the test compile
+  rebuilds anything the release build built. R-003, the bench compile-check and clippy moved to a new
+  `post-test-checks` job that runs alongside `test`. The paused-time tests moved behind the lcg-core
+  feature `paused-time-tests`; run the suite with `scripts/cargo-test-all.sh`.
+  - **Shipped binary:** gains `serde_json/float_roundtrip` (JSON floats parse round-trip-exact, slightly
+    slower; the IPC wire format is unchanged) and crate-internal features on `hashbrown`, `num-traits`
+    and `regex-automata`. It gains no `tokio/test-util`. Raw-socket clients (the Electron app via
+    `graphiti_service.py`): no change.
+
+- **Docs CI catches off-site links and runs the Rust tests when a doc they parse changes (#1026, #1027).**
+  CI and site tooling only; no change to the IPC contract or to any client.
+  - The docs link check now fails a same-host link that leaves the docs base (for example a
+    relative `../native/...` link from a published page), on both the root and versioned builds. It
+    used to pass them although they 404 on the site. A regression test for the checker runs in the
+    existing `Build site and check internal links` job.
+  - A PR touching only `docs/ipc-mcp-reference.md`, `docs/integrator-guide.md`,
+    `docs/test-providers.md`, or another file that Rust reads at compile time (prompts, the pricing
+    table, `LBUG_EXTENSION_VERSION`, eval fixtures) now runs the Rust job instead of taking the
+    docs-only fast path. A new guard in the `changes` job fails when an `include_str!`/`include_bytes!`
+    target is not classified that way. No required status-check names change.
+
+- **The paused-time tests build and run in their own parallel CI job (#1058).** #1021 left the
+  paused-time pass (tokio `test-util`) inside `build-release`, where it recompiled tokio's closure and
+  lcg-core's lib on the critical path and reran every lib test. `build-release` now compiles only the
+  release feature set, and a new `paused-time tests (ubuntu-latest)` job, which `test (ubuntu-latest)`
+  needs, runs only the 25 `start_paused` unit tests (now in a `paused_time` module in each of four
+  `mod tests`) and `extractor_retry`. `scripts/cargo-test-all.sh` gains `--only=suite|paused`; with no
+  flag it runs everything, as the local pre-commit gate does. `scripts/assert-paused-time-coverage.sh`
+  fails the job if a `start_paused` test exists that was not run. No change to the shipped binary or to
+  any required check name.
+
+## [0.24.2] - 2026-12-04
+
+**A patch release that makes extraction ride out throttling and dropped connections (#1015).** Every extractor backend (Anthropic, OpenAI-compatible HTTP and the UDS sidecar) now retries HTTP 429/503 (and 529 on Anthropic), and a request that fails before any response arrives, with jittered exponential backoff that honours `Retry-After`. That covers all six call types. A throttled run builds the same graph as an unthrottled one, so the 0.24.x extraction and consolidation concurrency is safe on a rate-limited endpoint. No storage migration, `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no feature string or response field is added. Full release notes: [`docs/releases/0.24.2.md`](docs/releases/0.24.2.md).
+
+### Upgrading
+
+- **Drop-in from 0.24.1.** Nothing to migrate. Retry is on by default (`LCG_EXTRACTION_RETRIES=3`, `0` disables it). If you match on extractor error text, see Changed below: after a retry the final error names the retries, and the Anthropic classify, judge and consolidation errors now read `chat completion HTTP <status>: <body>`.
+
+### Added
+
+- **Every extractor backend retries throttling and transient connection failures (#1015, [ADR-1015](docs/adr/1015-shared-transient-retry-for-extractor-backends.md)).** The OpenAI-compatible backend (`LCG_EXTRACTION_URL` / `--extractor-http`, and the UDS sidecar) used to fail a call on the first HTTP 429; the Anthropic backend retried only 429/529 on fixed delays, ignoring `Retry-After`. Now one policy covers both backends and all six call types (entity and edge extraction, summary consolidation, the dedup judge, entity and relation classification): HTTP 429 and 503 (and 529 on Anthropic) and a request that fails before any response arrives (refused or reset connection, DNS or TLS failure, the peer closing early) are retried with jittered exponential backoff, honouring `Retry-After`. A client-side timeout, 502/504 and every other 4xx/5xx are not retried. A throttled run now builds the same graph as an unthrottled one, so raising `LCG_EXTRACTION_CONCURRENCY` / `LCG_CONSOLIDATION_CONCURRENCY` against a rate-limited endpoint is safe, and an integrator no longer needs to pin extraction concurrency to 1 for that reason.
+  - New `LCG_EXTRACTION_RETRIES` (default `3`, `0` disables retry) and `LCG_EXTRACTION_RETRY_MAX_BACKOFF_MS` (default `30000`), read per request; see [Configuration](docs/configuration.md).
+  - New `llm_retry` telemetry event (per retry and per give-up, with call type, backend, reason `rate_limited`/`transport` and status) so an operator can see throttling; see [Telemetry](docs/telemetry.md#llm_retry).
+
+### Changed
+
+- **Final extractor errors name the retries.** After at least one retry an exhausted call fails with e.g. `entity extraction HTTP 429 (after 3 retries)` or `entity extraction failed after 3 retries: transport error: …`; with no retry the text is unchanged. The Anthropic classify, judge and consolidation calls now report `chat completion HTTP <status>: <body>` instead of the HTTP client's `HTTP status client error` text. Clients matching on the old strings should match the status instead.
+
+## [0.24.1] - 2026-12-03
+
+**A patch release that speeds up summary consolidation without changing the graph (#1012).** After 0.24.0 moved extraction off the critical path, consolidation became the bottleneck of an ordered rebuild: a unit merged its entities' summaries one at a time. Merges into different entities never depend on each other, so they now run up to four at once, and merges into one entity stay in order. Every request sent to the model is byte-identical to 0.24.0, so the graph is the same and recorded cassettes replay unchanged. No storage migration, `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no feature string is added. Full release notes: [`docs/releases/0.24.1.md`](docs/releases/0.24.1.md).
+
+### Upgrading
+
+- **Drop-in from 0.24.0.** Nothing to migrate or configure. A backend can now see up to `LCG_EXTRACTION_CONCURRENCY` + `LCG_CONSOLIDATION_CONCURRENCY` calls at once (8 at the defaults). Lower `LCG_CONSOLIDATION_CONCURRENCY` (or set it to `1` for 0.24.0's timing) if your endpoint accepts fewer.
+
+### Changed
+
+- **Summary consolidation runs for up to N entities at once within a unit, with the same graph
+  (#1012).** When a unit merges extracted entities into several existing entities, their summary
+  consolidations (ADR-0651) now overlap, up to N = `LCG_CONSOLIDATION_CONCURRENCY` (default `4`,
+  clamped to `1`–`32`, read per request; an unparseable value warns and uses the default). The
+  consolidations for any one entity still run one at a time in decision order, each on the
+  previous result, so every consolidation request and every summary is the one a serial run
+  produces, and recorded cassettes replay with no misses and no re-recording. `1` reproduces the
+  old call order and timing. Applies to `knowledge_process_chunk`, `knowledge_add_episode`,
+  document units and `knowledge_process_batch` items. Units still resolve and commit one at a time
+  in order (ADR-1006). A backend can now see up to `LCG_EXTRACTION_CONCURRENCY` +
+  `LCG_CONSOLIDATION_CONCURRENCY` calls at once (8 at the defaults); lower either for a tight
+  backend. See [ADR-1012](docs/adr/1012-concurrent-consolidation-of-distinct-entities.md).
+  No client action is needed and nothing is breaking.
+
+### Response schemas
+
+- `contract/knowledge_status.schema.json` gains the top-level integer `consolidation_concurrency`
+  (1–32) in every status shape: the effective `LCG_CONSOLIDATION_CONCURRENCY` (#1012). Additive;
+  raw-socket clients (the Liminis app's `graphiti_service.py`) can ignore it. Not breaking.
+
+## [0.24.0] - 2026-12-03
+
+**A minor release: parallel ingest that builds the same graph (#956).** Extraction, the LLM call, now runs for up to four units at once, while resolution and commit stay one unit at a time and in order. The graph is exactly the one a serial ingest builds. `knowledge_process_document` does this inside a document by default, and the new `knowledge_process_batch` does it across documents and chunks. Separately, concurrent ingests on separate connections no longer create exact-name duplicate entities. On the `retrieval-v2` corpus, ingest at N = 4 was 2.6× faster than at N = 1, and the graph was identical. lbug stays 0.21.2, `PROTOCOL_VERSION` stays 1, and there is no storage migration.
+
+### Upgrading
+
+- **Nothing to do.** 0.24.0 opens a 0.23.x database as it is, with no storage migration, and a 0.23.x WAL replays unchanged. Every response change is additive.
+- **`knowledge_process_document` now extracts up to 4 units at once by default.** The graph is the same as before, and a large document needs fewer deadline-bounded calls. Set `extraction_concurrency: 1` on the call, or `LCG_EXTRACTION_CONCURRENCY=1`, for the old timing. Lower it too if your extraction endpoint allows fewer than 4 requests at a time.
+- **Ingesting many documents in parallel:** send them in order in one `knowledge_process_batch` (feature `ordered_ingest`), which gives the serial graph. Requests on N separate connections no longer create exact-name duplicates, but which surface form becomes the canonical entity then follows completion order. See the host contract in [`docs/integrator-guide.md`](docs/integrator-guide.md#ingesting-faster-parallel-extraction-in-order-commit).
+
+### Added
+
+- **Parallel extraction with in-order commit (#1006, [ADR-1006](docs/adr/1006-ordered-extraction-pipeline.md)).** Extraction (the LLM call) now runs for up to N units at once while resolution and commit stay one at a time, in order, so the graph is exactly the one a serial ingest builds.
+  - `knowledge_process_document` takes an optional `extraction_concurrency` (default `LCG_EXTRACTION_CONCURRENCY`, else 4; clamped to 1–32). Units commit in document order; `units_done` and `extracting` frames count committed units only; at a deadline, extractions that finished but were not committed are discarded and redone on retry. Large documents need fewer deadline-bounded calls. At `extraction_concurrency: 1` behaviour, call order and the graph are unchanged.
+  - New method `knowledge_process_batch` (write scope, streams, feature `ordered_ingest`): an ordered list of `document` and `chunk` items, each with the existing method's params, extracted up to `extraction_concurrency` at once and committed in list order. Per-item results (`ok`, `error`, `blocked`, `not_run`); a failed item blocks only later items it conflicts with: the same `chunk_id`, or a document item and any item of its `doc_id` (two chunk items that only share a `doc_id` do not conflict). Params, result and progress schemas are published under `contract/`.
+  - `knowledge_status` reports `cassette_misses` (per call type) while replaying a cassette.
+  - `lcg_core::graph_fingerprint`: a reusable snapshot and hash of a graph's entities, edges and episodes, without uuids or timestamps.
+  - `lcg-eval retrieval --ordered-ingest [--ordered-batch-size N]` ingests through the batch method, may replay a cassette at N > 1 (the pool path stays at 1), fails on any cassette miss and writes `graph_fingerprint.json`.
+  - Raw-socket clients (the Liminis app's `graphiti_service.py`, `--connect` attached clients): additive only; no existing method changes. The new `knowledge_process_document` param is optional and its default changes timing, not results.
+
+### Changed
+
+- **Concurrent ingests no longer create exact-name duplicate entities (#1005).** Two requests in flight that mention the same new entity both used to insert it; Phase C now re-checks new entities under the write lock and binds each to the one live committed entity that holds its name or alias.
+  - The re-check uses Phase B's exact-match rules (same group and kind, case-insensitive name, then aliases) in one batched indexed lookup. Everything in the episode that pointed at the would-be entity (MENTIONS, edge endpoints, provenance) points at the match, and the WAL records only the existing statements, so a rebuild reproduces the graph. No LLM or embedder call runs under the lock: a rebind whose summaries both carry text links the episode and leaves the stored summary as it is.
+  - Several live holders are ambiguous: the entity is inserted as before and counted. Near-duplicates that only embedding candidates or the LLM judge would catch can still be created by concurrent ingests, and duplicates already in a graph are not repaired ([ADR-1005](docs/adr/1005-commit-time-exact-name-re-resolution.md), amending ADR-0029).
+  - Raw-socket clients: additive only. One request at a time is unchanged apart from two counters reading `0`. No storage migration. Minor release.
+- **An edge on an endpoint name held twice under one kind now goes to the earliest-ingested holder (#1005).** An off-list endpoint that the stored graph holds more than once with the same group, kind and case-insensitive name (a race duplicate, or one from before the commit-time re-check) was already stored on one holder, chosen by the extractor's `created_at`, then `uuid`. It is now chosen by commit order (`ingested_at`, then `uuid`) and counted in the new `edges_endpoint_duplicate_tie`. No edge is newly stored or dropped, so `edges_dropped_unresolvable` does not change. A name held under more than one kind is still ambiguous and dropped.
+  - Raw-socket clients: additive only (`edges_endpoint_duplicate_tie` on `knowledge_process_chunk`, summed on `knowledge_process_document`). Graphs with no same-kind duplicates are unchanged; with duplicates, an edge may now attach to a different holder than before.
+
+### Response schemas
+
+- `dedup_paths` on `contract/knowledge_process_chunk.schema.json` and `contract/knowledge_process_document.schema.json` gains `commit_rebind` and `commit_rebind_ambiguous`, and both schemas gain the top-level `edges_endpoint_duplicate_tie` (#1005); `knowledge_process_document` sums them across its chunks.
+
+## [0.23.0] - 2026-12-02
+
+**A minor release: document ingest resumes after a deadline (#996).** A `knowledge_process_document` call that runs out of `deadline_ms` used to leave its work behind as pending rows that no retry ever used, so a document too big for one deadline never committed. A retry now adopts those units and only extracts the rest, and the commit cleans up what it didn't adopt. It is a minor release because of a storage migration (one nullable column). `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no MCP tool is added or removed. Full release notes: [`docs/releases/0.23.0.md`](docs/releases/0.23.0.md).
+
+### Upgrading
+
+- **A storage migration runs on first start.** It adds a nullable `Episodic.extraction_fingerprint` column, with no backfill and nothing to do. A 0.22.x database opens as it is, and a 0.22.x WAL replays unchanged.
+- **Pending rows left by 0.22.x are cleaned up, not reused.** They have no fingerprint, so the next commit of that document extracts its units again and deletes the old pending rows.
+- **Clients can now retry a `partial: true` deadline.** Check for the `document_resume_partial` feature string, then keep retrying while `units_done` in the `-32006` data grows, and stop when it doesn't.
+
+### Added
+
+- **`knowledge_process_document` resumes after a deadline (#996).** A retry adopts the units an abandoned attempt already extracted, and reclaims the rest at commit.
+  - A unit is adopted, with no extractor call, only when its text, rendered context, the ontology in force, the extraction model, the embedding identity, the `attributes`, a client-supplied `reference_time` and the service release all match; otherwise it is extracted again. A pending row written by an earlier release is never adopted.
+  - The commit step hard-deletes the pending rows of earlier attempts it did not adopt, with the edges and entities only they supported, so `knowledge_status` counts match a clean single-attempt ingest. Reclaim and adoption are WAL-replayable ([ADR-0998](docs/adr/0998-resume-partial-document-ingest.md)).
+  - The success result gains `units_adopted` and `units_reclaimed` (`0` on `unchanged`). The `-32006` `error.data` of a document ingest gains `units_done` and `units_remaining`, so a client can retry while `units_done` grows and stop when it does not. The `chunked` progress frame's `units_to_extract` now excludes adopted units and gains `units_adopted`.
+  - Raw-socket clients: additive only. New feature string `document_resume_partial` in `knowledge_capabilities`. New nullable `Episodic.extraction_fingerprint` column, added on open with no backfill (the ADR-0959 pattern); a rebuild from an older WAL leaves it NULL.
+
+### Fixed
+
+- **Deadline error wording for `knowledge_process_document` (#996, #997).** The `-32006` error and the `deadline_ms` descriptions no longer say the units written before the deadline were committed. They are left pending, never believed, and in 0.23.0 a retry of the same document adopts them (see Added).
+
+### Response schemas
+
+- `contract/knowledge_process_document.schema.json` gains `units_adopted` and `units_reclaimed`; `contract/progress/knowledge_process_document.progress.schema.json`'s `chunked` frame gains `units_adopted` (#998).
+
+## [0.22.1] - 2026-12-01
+
+**A patch release for Claude 5-family models.** It stops consolidation, the dedup judge and classification from running out of output tokens on models that think by default, such as Haiku 5.5 (#991). No storage migration, `PROTOCOL_VERSION` stays 1, lbug stays 0.21.2, and no MCP tool or feature string is added. Full release notes: [`docs/releases/0.22.1.md`](docs/releases/0.22.1.md).
+
+### Upgrading
+
+- **Drop-in from 0.22.0.** Nothing to migrate or configure. Requests to models outside the Claude 5 family are byte-identical to 0.22.0. If a gateway in front of the Anthropic API rejects `output_config`, set `LCG_SHORT_CALL_EFFORT=default`: the larger cap is kept and no `output_config` is sent.
+
+### Fixed
+
+- **Short-answer calls no longer run out of output tokens on Claude 5-family models (#991, [ADR-0991](docs/adr/0991-short-call-effort-and-cap-for-thinking-models.md)).** These models think by default and thinking counts toward `max_tokens`, so the old 512/1024-token first-attempt caps were often spent before any answer text was written. On those models only, the first request now uses a cap of at least 2048 and sends `output_config: {"effort": "low"}` (thinking is left unset). `LCG_SHORT_CALL_EFFORT` (`low` default, `medium`, `high`, `default`) tunes it. Requests to every other model are byte-identical. Consolidation `token_usage` events now carry role `consolidate`, and a new `short_call_cap_hit` telemetry event counts first-attempt cap hits per call. No storage migration, no feature string.
+
+## [0.22.0] - 2026-12-01
+
+**A minor release focused on graph quality under an ontology**, built from community reports against real workspaces (#948, #949, #951, #952, #953, #955, #971, #974). It is a minor release because of a storage migration (#959). lbug stays 0.21.2, `PROTOCOL_VERSION` stays 1, and no MCP tool is added or removed. Full release notes: [`docs/releases/0.22.0.md`](docs/releases/0.22.0.md).
+
+### Upgrading
+
+- **Minor release: this adds a storage migration (#959, [ADR-0959](docs/adr/0959-entity-aliases.md)).** The first start adds a nullable `Entity.aliases` column with the existing probe-then-`ALTER` step. There is no backfill and no operator action: a 0.21.x database opens as it is, every entity reads `aliases: []`, and a WAL written by 0.21.x replays unchanged. lbug stays 0.21.2 and `PROTOCOL_VERSION` stays 1. A graph that never gets an alias writes the same WAL statements as before.
+- **Rolling back after aliases exist is unsupported.** A WAL or a `knowledge_dump_wal` that records an alias names the new column, so an older binary cannot rebuild from it: the statement fails to prepare and batched replay drops every row that shares it. Rebuilding from a WAL that predates the aliases is safe. Raw-socket clients are not affected: nothing is removed or retyped.
+
+- **`symmetric: true` relations no longer accept literal self-loops by default (#950).** A symmetric relation such as `COLLABORATES_WITH` now defaults to the new `literal_object: false`, so a self-loop the model puts on it is re-pointed at the entity its fact names, stored on the ontology's `literal_target` relation, or kept and flagged `suspected_misattachment`. Set `literal_object: true` on the relation to keep the old behaviour. Ontology content hashes are unchanged, there is no storage migration, and existing graphs are not repaired (re-extract to pick up the change).
+
+### Added
+
+- **Literal-object self-loops that name another entity are re-pointed or flagged (#950, [ADR-0950](docs/adr/0950-literal-object-repoint-and-flag.md)).** Under an ontology, when an edge would be stored as a `literal_object` self-loop, ingest matches its fact against the other entities of the same chunk. Exactly one match re-points the edge at that entity (stored as an ordinary edge with `attributes.repointed_from_literal = true`, after the usual direction/signature check); several matches keep the self-loop with `suspected_misattachment = true`; no match behaves as before. The ontology-mode extraction prompt now limits the same-entity form to literal values (number, amount, date, duration, status, role or title) and tells the model not to extract value-free descriptions. The free-form prompt is unchanged.
+- **`literal_object` and `literal_target` relation fields (#950).** `literal_object` (default `true`, `false` for `symmetric: true`) says whether a relation may hold a literal self-loop; `literal_target: true` (at most one extractable relation, otherwise the ontology fails to load naming both) names the relation that receives genuine value facts from relations that refuse them, keeping the model's choice in `attributes.original_relation_type`. lcg adds no built-in relation; declare `HAS_ATTRIBUTE` with `literal_target: true` in your own ontology.
+- **Feature string `literal_object_repoint` (#950).** Advertised by `knowledge_status` / `capabilities`.
+
+- **Group statements no longer become pairwise person cliques under an ontology (#957, [ADR-0957](docs/adr/0957-group-statement-collapse.md)).** A sentence such as "A, B, C and D discussed X" was extracted as every pairwise person-to-person edge with one fact text (6 edges for four people, 45 for ten; 26 of 51 edges on one sample meeting note). The ontology-mode edge prompt now asks for one edge per participant to the topic (or the meeting) and no pairwise edges unless the text states a relationship between two specific people. Because models still emit some, ingest also detects each *group clique* (at least three edges sharing one relation and normalised fact text whose endpoints cover every pair of three or more participants): when every participant also has an edge from the same episode to an entity outside the group, the clique's edges are not stored; otherwise they are stored with `attributes.group_statement = true`. Other edges, including two-person pairs with the same fact and explicit pairwise statements, are unaffected. The free-form prompt is unchanged. No storage migration, and existing graphs are not repaired.
+- **Feature string `group_statement_collapse` (#957).** Advertised by `knowledge_status` / `capabilities`.
+
+- **Short-name resolution within an episode (#958, [ADR-0958](docs/adr/0958-short-name-resolution.md)).** An ontology entity type can set `short_name_resolution: true` (default `false`, not inherited through `parent`). When an episode names someone in full and again by first name, the first-name entity is merged into the one same-type entity whose name it is a whole-token prefix of (`Dana` into `Dana Whitfield` or `Dana W.`; `Da` and `Dana Walsh` never match `Dana W.`). Edges and summary facts attached to the short name move to the full-name entity, which then resolves against the graph by the usual steps. Two or more candidates (`Dana Whitfield` and `Dana Brandt`) merge nothing. Only entities of the same episode are compared; cross-episode mentions are out of scope. Opt-in, ontology hashes are unchanged for ontologies that don't set the field, no storage migration, existing graphs are not repaired.
+- **Feature string `short_name_resolution` (#958).** Advertised by `knowledge_status` / `capabilities`.
+
+- **Entity aliases (#959, [ADR-0959](docs/adr/0959-entity-aliases.md); part B of #952).** An entity now carries `aliases`, the alternative names it answers to. Two things record them: `knowledge_merge_entities` and `same_as` corrections record the merged-away name and any aliases it held on the survivor, and `knowledge_assert_entity` accepts an optional `aliases` array (added to the existing set, never replacing it). A short-name merge (#958) records no alias: aliases match group-wide and persist, and a first name is too weak an identifier for that (#972). The exact-match step of entity resolution also matches aliases, case-insensitively, within the same group and entity kind. Exactly one holder: the name resolves to it. Several holders: nothing merges and the case is counted as `alias_ambiguous`. A primary-name match keeps precedence.
+- **A merged-away name resolves to its survivor.** Extracting the name of an entity that was merged into another now resolves to the live survivor instead of landing on the merged tombstone and re-creating the duplicate. This also applies to merges made before this release, and follows chains (B into A, A into C).
+- **Feature string `entity_aliases` (#959).** Advertised by `knowledge_capabilities`.
+
+- **`episode_source_descriptions` on edges, and `episodes` on two edge reads (#960).** `knowledge_list_relationships` and `knowledge_get_entity_neighbors` now return, on every edge that has a producing episode, `episodes` (the episodes that produced the edge, #705) and `episode_source_descriptions`, index-aligned with it. An episode that no longer exists, or has no description, gives `""`. Both keys are omitted for a direct assertion or a legacy row with no producing episode. Only the producing episodes are looked up. Additive: `episode_uuids` and `source_descriptions` keep their values and meaning (episodes mentioning either endpoint, not provenance).
+- **Feature string `edge_provenance_descriptions` (#960).** Advertised by `knowledge_capabilities`.
+
+- **Cost estimate for `claude-haiku-5-5` (#961).** `estimated_cost_usd` is now a number for Haiku 5.5 (rates for prompts up to 100K tokens; cache read and write tokens priced at their own rates).
+- **Opt-in `LCG_EXTRACTION_STABLE_EDGE_TOOL=on` (default `off`) (#961).** Makes the Anthropic edge-extraction tool byte-identical across calls (plain-string `source_name`/`target_name`, entity names in the user message, endpoint salvage unchanged) and marks edge calls with `cache_control`, so consecutive edge calls can hit the prompt cache. Off by default; the gate for flipping it is in ADR-0961 (see #977).
+
+- **Document-scoped short-name resolution (#973, implements #971, [ADR-0973](docs/adr/0973-document-scoped-short-name-resolution.md)).** For an ontology type with `short_name_resolution: true`, a first-name mention in an episode with a `doc_id` now resolves to the one same-type entity, mentioned by a live episode of the same document, whose name it is a strict whole-token prefix of (`Dana` in section 3 resolves to `Dana Whitfield` named in section 1). It runs in Phase B before the exact-name and alias steps and skips the veto, embedding and LLM steps. Two or more qualifying full names (`Dana Whitfield` and `Dana Brandt`) merge nothing and count in `short_name_ambiguous`. Forward references only; no alias is recorded; superseded episodes, other documents and the sections a revision is replacing are never candidates. Accepted risk: two different people sharing a first name in one document, with only one spelled out in full, merge. Opt-in through the existing flag, no storage migration, existing graphs are not repaired (re-ingest fixes them).
+- **Feature string `short_name_resolution_document` (#973).** Advertised by `knowledge_status` / `capabilities`.
+
+- **`knowledge_process_document` reports the per-extraction counters, summed (#976).** The result now carries every integer counter `knowledge_process_chunk` reports (`edges_dropped_unresolvable`, `edges_dropped_self_loop`, `edges_reclassified_unclassified`, `edges_swapped`, `edges_signature_mismatch`, `edges_literal_object`, `edges_literal_repointed`, `edges_literal_misattached`, `edges_group_collapsed`, `edges_group_flagged`, `edges_suspected_misattachment`, `entities_reclassified_unclassified`, `entities_dropped_malformed`, `entities_dropped_source_id`, `edges_dropped_malformed`) and a `dedup_paths` object with the same keys, each summed over the units the call extracted, so a document-mode host can see the 0.22.0 literal re-point, group collapse and short-name/alias fixes working. Unchanged chunks are not extracted and contribute nothing; a `status: unchanged` resubmission reports every counter as `0`. The sum is defined once on the counter types, so a counter added to `dedup_paths` later is summed with no change to document ingest (the published schema and docs still need the new key; a test enforces it). No storage migration and no feature string (the fields are self-describing).
+
+### Fixed
+
+- **Recreate no longer leaves ontology drift behind on the empty graph (#970, community report #948).** `knowledge_clear_all` with `preserve_wal: false` now rewrites the workspace drift record (`.lcg/ontology-hash.json`) and every existing per-group record (`.lcg/ontology-hash/<group>.json`) to the current ontology, and resets the in-memory drift flag, so `knowledge_status` reports `ontology.drifted: false` and no group drift straight away, after a restart, and after `knowledge_assert_entity` / `knowledge_assert_relationship`. With `preserve_wal: true` nothing changes: the replayed data was built under the old ontology, so drift is still reported. No storage migration and no new feature string. Known limit: a group that had no drift record before Recreate gets none, so a group that only ever receives assert-style writes may still report drift after a later restart.
+
+- **Haiku 5.5: consolidation summaries, entity classification, the LLM dedup judge and relation classification no longer fail with "response missing content text" (#975, community report #974).** `claude-haiku-5-5` runs adaptive thinking when a request doesn't set `thinking`, so a reply can start with `thinking` blocks (or spend the whole `max_tokens` on them). These four calls now take the first `text` block by type instead of the first block by position, so every consolidation no longer falls back to the bounded merge on Haiku 5.5.
+  - When thinking used up the cap and the reply has no text block (`stop_reason: "max_tokens"`), consolidation and the dedup judge retry once with 4x `max_tokens` (capped at `LCG_EXTRACTION_MAX_TOKENS_CEILING`); the two classify calls keep their existing one-shot doubling retry.
+  - A reply with no text block now reports `stop_reason=… blocks=[…]` (for example `stop_reason=max_tokens blocks=[thinking]`) in the error and in the existing fallback log lines. Block contents are never logged. A classify call whose reply has no text block at all now surfaces this error instead of `ClassifyTruncated`; a truncated answer that does contain text is unchanged.
+  - First-attempt requests are byte-identical to before (no `thinking` or `effort` added), so Haiku 4.5, Opus 5.5 and Sonnet 5.5 behave as before and recorded cassettes replay without re-recording. No storage migration and no feature string.
+
+### Changed
+
+- **Prompt caching now applies to every Anthropic model, not just Sonnet (#961, [ADR-0961](docs/adr/0961-prompt-caching-all-models-stable-edge-tool.md)).** The stable system prompt of entity-extraction, edge-extraction, dedup-judge, summary and classify calls carries `cache_control` for any model, so Haiku runs now report cache reads on repeated entity-extraction prefixes. Edge-extraction calls are the exception while the edge tool carries its per-batch `enum` (the changing tool would invalidate the prefix every call, so a marker would only add the cache-write premium), so they carry no `cache_control` by default. `LCG_ANTHROPIC_PROMPT_CACHING=off` still sends no `cache_control`. The obsolete `anthropic-beta: prompt-caching-2024-07-31` header is no longer sent in either mode. No storage or protocol change.
+
+### Response schemas
+
+- **`knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached` (#950).** Two additive integer fields beside `edges_literal_object` (always present). Not BREAKING for raw-socket clients: nothing is removed or retyped, and `edges_literal_object` keeps its meaning (every edge stored with `literal_object`, including flagged ones).
+- **`knowledge_get_ontology` relation entries carry `literal_object` and `literal_target` (#950).** Two additive booleans per relation (effective `literal_object`). Not BREAKING; the Liminis app composer can read them.
+
+- **`knowledge_process_chunk` reports `edges_group_collapsed` and `edges_group_flagged` (#957).** Two additive integer fields beside `edges_literal_object` (always present, `0` with no ontology). Not BREAKING for raw-socket clients such as the Liminis app composer (`graphiti_service.py`): nothing is removed or retyped, and a collapsed edge is simply absent from `edges_extracted`.
+
+- **`knowledge_process_chunk` `dedup_paths` gains `short_name` and `short_name_ambiguous` (#958).** Two additive integer fields (always present, `0` without the flag). Not BREAKING for raw-socket clients: nothing is removed or retyped.
+- **`knowledge_get_ontology` entity types carry `short_name_resolution` (#958).** One additive boolean per entity type. Not BREAKING; the Liminis app composer can read it.
+
+- **Entity reads gain `aliases` (#959).** An additive array of strings (`[]` when none) on every entity result: `knowledge_get_nodes_by_group`, `knowledge_resolve_entity`, `knowledge_find_entities`, `knowledge_list_entities` (also selectable in `fields`) and `knowledge_get_entity_neighbors`. Not BREAKING: nothing is removed or retyped.
+- **`knowledge_process_chunk` `dedup_paths` gains `alias` and `alias_ambiguous` (#959).** Two additive integer fields, always present, `0` for a graph with no aliases. Not BREAKING for raw-socket clients.
+- **`knowledge_assert_entity` accepts `aliases` (#959).** An optional array of strings, declared in the params schema and the MCP tool.
+
+- **Edges in `knowledge_list_relationships` and `knowledge_get_entity_neighbors` carry `episodes` and `episode_source_descriptions` (#960).** Two optional array fields on the shared edge schema (`GraphEdge`), regenerated into `contract/`. Not BREAKING for raw-socket clients such as the Liminis app (`graphiti_service.py`): nothing is removed or retyped, and a client that ignores unknown keys is unaffected.
+
+- **`knowledge_process_chunk` and `knowledge_process_document` `dedup_paths` gain `short_name_document` (#973).** One additive integer field (always present, `0` without the flag or a `doc_id`). Not BREAKING for raw-socket clients: nothing is removed or retyped.
+
+- **`knowledge_process_document` result gains the extraction counters and `dedup_paths` (#976).** Sixteen additive, always-present fields with the same names and shapes as on `knowledge_process_chunk` (top-level integers; `dedup_paths` an object of integers). Not BREAKING for raw-socket clients: nothing is removed or retyped, and clients that ignore unknown keys are unaffected.
+
+### Documentation
+
+- `docs/ontology.md` documents the narrowed literal rule, both fields and the `HAS_ATTRIBUTE` pattern; `docs/ipc-mcp-reference.md` lists the new counters and feature string; `docs/graph-integrity-evaluation.md` documents the new `value_facts.self_loop_naming_entity` metric.
+
+- `docs/ontology.md` documents the group-statement rule and the collapse and flag behaviour; `docs/ipc-mcp-reference.md` lists the counters and feature string; `docs/graph-integrity-evaluation.md` documents `value_facts.clique_edges` and the `meetings-v1` fixture.
+
+- `docs/ontology.md` documents the field and its matching and ambiguity rules; `docs/ipc-mcp-reference.md` lists the counters, the ontology field and the feature string.
+
+- `docs/ipc-mcp-reference.md` documents entity aliases (recording, resolution, upgrade and downgrade), the `aliases` input and read field, the counters and the feature string; `docs/ontology.md`, `docs/integrator-guide.md` and `docs/operations.md` cover the host workflow and the migration.
+
+- `docs/ipc-mcp-reference.md` opens a new "Edge fields: provenance vs endpoint mentions" section with a table mapping `episodes` / `episode_source_descriptions` to provenance and `episode_uuids` / `source_descriptions` to endpoint mentions. The `episodes` and `episode_uuids` schema descriptions and the two MCP tool descriptions say the same.
+
+- `docs/ontology.md` covers the document scope, forward references only and the same-first-name risk; `docs/ipc-mcp-reference.md` lists the counter and the feature string.
+
+- `docs/ipc-mcp-reference.md` and the `knowledge_process_document` MCP tool description list the new fields.
+
+- **`LCG_EXTRACTION_STABLE_EDGE_TOOL` stays off by default, and its flip gate is extended (#977, [ADR-0961](docs/adr/0961-prompt-caching-all-models-stable-edge-tool.md#flip-gate)).** The v0.22.0-rc.1 live A/B (#955) passed the endpoint-resolution gate, but `on` inserted about 23% fewer edges (276 against 357 on average), had about 2.5× more `edges_signature_mismatch` (19 against 7.5) and varied more between runs (302 and 249 against 356 and 357). A flip now also needs, averaged over at least two runs per setting on the same corpus: inserted edges down by no more than 5% relative, `edges_signature_mismatch` up by no more than 10% relative, and inserted-edge counts between runs of one setting within 10% of each other, in addition to the existing endpoint-resolution conditions. The option and its behavior are unchanged.
+
+### Internal
+
+- **Integration tests of `lcg-core` and `lcg-service` are consolidated into one test binary per crate (#945).** `crates/<crate>/tests/it/` replaces ~137 per-file test binaries, cutting the CI `cargo test --release --no-run` link step and the `release-build` artifact size. Env-mutating, once-per-process and tooling-named tests stay standalone. Run one former file with `cargo test --release -p lcg-core --test it -- <module>::`. No change to the wire protocol, `contract/` or any test's assertions.
+
+- `lcg-eval graph-integrity` gains `value_facts.self_loop_naming_entity` (self-loops whose fact names another graph entity). Reports from before this change read it as `0/0`.
+
+- `lcg-eval graph-integrity` gains `value_facts.clique_edges` (edges in a pairwise group clique). Reports from before this change read it as `0/0`.
+
+- **The Release workflow retries the cargo-dist install (#980).** GitHub's transient HTTP 618 on the installer download failed six Release runs and needed three reruns of a release-candidate tag run. `plan` and the Linux and macOS builds now install `dist` with `scripts/install-dist.sh` (five attempts with backoff, success only when `dist --version` reports the version pinned in `Cargo.toml`); Windows retries cargo-dist's PowerShell installer the same way. A failed install now fails the `Install dist` step instead of a later `dist: command not found`. No change to the released artifacts.
+
+### Known issues
+
+- **Windows (#719):** unchanged. lbug's CHECKPOINT can silently corrupt some STRING and INT8/UINT8
+  data. The upstream fix shipped in lbug 0.23.0. lcg's upgrade to it (#930) is waiting on an lbug
+  release that builds on Windows: lbug 0.23.1 doesn't include the fix. `knowledge_rebuild_from_wal`
+  restores a graph.
+- **#778** stays open, as in 0.21.1.
+- **The stable edge tool stays off by default (#961, #977).** `LCG_EXTRACTION_STABLE_EDGE_TOOL=on` makes
+  edge extraction calls cacheable. The rc.1 live A/B (#955) found fewer edges and more signature
+  mismatches with it on, so it stays opt-in; ADR-0961 records the gate for reconsidering it.
+
+## [0.21.1] - 2026-11-30
+
+### Upgrading
+
+- **Nothing to do.** No storage or lbug change: lbug stays 0.21.2 and `PROTOCOL_VERSION` stays 1.
+  Every change is additive or a fix. Full notes: [`docs/releases/0.21.1.md`](docs/releases/0.21.1.md).
+- **Partial reprocess runs (#936).** `knowledge_reprocess_entity_types` and
+  `knowledge_reprocess_relation_types` now return `success: true` when only some batches fail, with
+  the counts in `failed_batches` / `failed_count`. Before, any cut-off batch aborted the whole run.
+  A client that needs every batch applied should check `failed_count == 0`.
+- **Unknown request keys are reported (#937)** in a new `warnings` array on the result; the call
+  otherwise behaves as before. `"_strict": true` rejects them instead.
+- **Release assets (#937).** Each release now also carries params and progress schemas, listed in a
+  new `contract-manifest-v2.json`. `contract-manifest.json` keeps its shape (result schemas only).
+
+### Added
+
+- **Unknown params are reported instead of silently dropped (#937).** A request key a method does not read
+  (for example `offset` where lcg reads `cursor`, `group_ids` on `knowledge_reprocess_entity_types`, or
+  `corrections_file`) is named in the result's `warnings` array and the call otherwise proceeds exactly as
+  before; a request with only known keys gets a byte-identical response. Send `"_strict": true` to have such a
+  request rejected with JSON-RPC `-32602` (`data.reason: "unknown_params"`) before any side effect. Affected
+  clients: any raw-socket client or MCP client that sends extra keys will now see `warnings` entries (an
+  additive field). `_strict` is advertised on every MCP tool.
+
+- **Feature strings (#937).** `knowledge_capabilities` advertises `unknown_params_warnings` (unknown params
+  reported in `warnings`), `strict_params` (`"_strict": true` rejects them with `-32602`) and
+  `unknown_method_degraded` (an unknown method answers `Method not found` in degraded mode too).
+
+### Fixed
+
+- **`knowledge_reprocess_entity_types` / `knowledge_reprocess_relation_types` no longer lose the whole run when one classification batch is cut off (#936).** A batch truncated by the output-token limit used to abort the call and discard every batch already classified. The classify token limit now scales with batch size (a full 50-item entity batch asks for more than the old fixed 512), a cut-off response is retried once with a larger limit (never above `LCG_EXTRACTION_MAX_TOKENS_CEILING`), and a batch that still fails is left unchanged while the run continues. Successful batches are applied (or reported in the dry-run plan) regardless of later failures. A cut-off classify batch no longer trips the permanent primary-to-fallback model switch.
+
+- **An unknown method is `Method not found` even in degraded mode (#937).** The existence check now runs
+  before the degraded-mode guard, so a method lcg does not have no longer answers `DbUnavailable` (`-32001`)
+  while the database is down. The code of the unknown-method error is unchanged (`-32000`); existing methods
+  keep their degraded behaviour. Affected clients: raw-socket clients that treated `-32001` for any method as
+  "retry later" will now get a hard `Method not found` for a method that does not exist.
+
+### Changed
+
+- **Classification token-usage records carry role `classify` instead of `extraction` (#936),** so reprocess cost can be separated from ingest cost.
+
+### Response schemas
+
+- **`failed_batches` and `failed_count` added to both reprocess responses (#936).** Additive integers, present (and `0`) on every success-shaped dry-run and apply response, including the empty-scope ones; clients that ignore unknown keys (the Liminis app) are unaffected. `success: false` is now returned only when every batch fails; a partially failed run returns `success: true` with non-zero counts. Items in failed batches are excluded from `reclassified_count`, `would_reclassify_count` and `unchanged_count`. Raw-socket clients can detect this behaviour through the new `reprocess_partial_failure` feature string in `knowledge_capabilities`; since `success: true` can now mean a partial run, clients that need a complete run should check `failed_count == 0`. Not BREAKING.
+
+- **Params, result and progress-frame schemas for every method (#937).** `contract/` and each release now
+  carry a JSON Schema (draft-07) for the `params` and the `result` of **every** method in the dispatch
+  table (before: results for seven), and for the `{"type":"progress",...}` frames of the nine methods that
+  stream (`knowledge_process_chunk`, `knowledge_process_document`, `knowledge_rebuild_from_wal`,
+  `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`,
+  `knowledge_backfill_relation_types`, `knowledge_reembed_missing`,
+  `knowledge_backfill_summary_embeddings`, `knowledge_reprocess_relation_types`). A test fails when a
+  dispatched method lacks one. Files: `<method>.schema.json` (results, unchanged names),
+  `<method>.params.schema.json`, `<method>.progress.schema.json`.
+  - **Release manifests.** `contract-manifest.json` is unchanged: result schemas only, one entry per
+    method, no `kind`. A new `contract-manifest-v2.json` lists the result, params and progress schemas, each
+    entry tagged with its `kind` (`method` repeats across kinds there).
+  - **`warnings` on every result.** Every result schema now declares an optional `warnings` array of strings
+    (additive).
+  - **Formats are documented.** `source_description` is `<source_file>:<chunk_id>` for chunk writes
+    (free-form for `knowledge_add_episode`); each timestamp field states whether it is zone-less
+    (`YYYY-MM-DD HH:MM:SS`, UTC) or RFC 3339 with an offset, with a pattern where real values were verified.
+    Nothing on the wire changed. Affected clients: any raw-socket or MCP client that reads these schemas
+    (Liminis Notes).
+
+### Known issues
+
+- **Windows (#719):** unchanged. lbug's CHECKPOINT can silently corrupt some STRING and INT8/UINT8
+  data. The upstream fix shipped in lbug 0.23.0; lcg's upgrade to it (#930) is waiting on an lbug
+  release that builds on Windows. `knowledge_rebuild_from_wal` restores a graph.
+- **#778** stays open, as in 0.21.0.
+
 ## [0.21.0] - 2026-11-25
 
 ### Upgrading

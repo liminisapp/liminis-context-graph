@@ -82,6 +82,34 @@ expect code 'scripts/generate-docs-llms-full.sh
 crates/core/src/db.rs' 'a docs script alongside code'
 
 echo
+echo "docs and data that Rust reads at compile time must run the suite (#1026):"
+expect code 'docs/ipc-mcp-reference.md' 'read by capabilities.rs and default_group_warning.rs'
+expect code 'docs/integrator-guide.md' 'read by the profile_list_matches_the_guide test'
+expect code 'docs/test-providers.md' 'read by test_providers_contract.rs'
+expect code 'docs/ipc-mcp-reference.md
+changelog.d/1026-x.md' 'a test-read doc with its fragment'
+expect code 'docs/ipc-mcp-reference.md
+docs/configuration.md' 'a test-read doc beside an unrelated doc'
+# --no-renames: a rename or delete reaches the classifier as the old path plus the new one.
+expect code 'docs/test-providers.md
+docs/test-providers-renamed.md' 'a rename of a test-read doc'
+expect code 'docs/integrator-guide.md' 'a deletion of a test-read doc'
+expect code 'assets/llm_pricing.json' 'the pricing table compiled into telemetry.rs'
+expect code 'LBUG_EXTENSION_VERSION' 'the extension version pin compiled into lbug_extension_home.rs'
+expect code 'crates/core/src/prompts/extract_edges.txt' 'a prompt compiled into the binary'
+expect code 'crates/core/src/prompts/testdata/extract_edges_no_ontology.golden.txt' 'a prompt golden file'
+expect code 'crates/eval/fixtures/retrieval-v2/query-variants.prompt.md' 'an eval fixture that looks like prose'
+expect code 'crates/eval/fixtures/retrieval-v2/skeleton.json' 'an eval fixture'
+
+echo
+echo "unrelated docs keep the fast path, so the new entries are anchored (#1026):"
+expect docs 'docs/ipc-mcp-reference-notes.md' 'a near-miss name'
+expect docs 'docs/architecture.md' 'a page no test reads'
+expect docs 'docs/adr/ipc-mcp-reference.md' 'same file name in a subdirectory'
+expect docs 'docs/ipc-mcp-reference.md.bak' 'a suffix on a test-read name'
+expect docs 'crates/core/src/prompts/README.md' 'prose next to the prompts'
+
+echo
 echo "new paths default to code, never to docs:"
 expect code 'scripts/some-new-build-step.sh' 'an unrecognised script'
 expect code '.github/workflows/some-new-workflow.yml' 'an unrecognised workflow'

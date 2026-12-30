@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use lcg_core::cassette::load_records;
 use lcg_core::Error;
 use lcg_eval::cli::{parse_args, CliMode};
+use lcg_eval::corpus::CorpusChunk;
 use lcg_eval::plan::resolve;
 use lcg_eval::report::{
     validate_recorded_cassette, CandidateReport, LatencyPercentiles, StructuredOutputReliability,
@@ -29,28 +30,45 @@ fn write_cassette(dir: &TempDir, name: &str, keys: &[&str]) -> String {
     path.to_string_lossy().to_string()
 }
 
+fn fake_chunks(n: usize) -> Vec<CorpusChunk> {
+    (0..n)
+        .map(|i| CorpusChunk {
+            title: format!("chunk-{i}"),
+            revision_id: i as u64,
+            prose: format!("Prose body number {i}."),
+        })
+        .collect()
+}
+
 fn resolved_plan(argv: &[&str], chunks_len: usize) -> lcg_eval::plan::ResolvedPlan {
     let owned: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     match parse_args(&owned).unwrap() {
-        CliMode::Run(a) => resolve(&a, chunks_len),
+        CliMode::Run(a) => resolve(&a, &fake_chunks(chunks_len), None),
         other => panic!("expected Run mode, got {other:?}"),
     }
 }
 
 // ── a duplicate-keyed cassette ───────────────────────────────────────────────────
 
-#[test]
-fn duplicate_keyed_cassette_is_rejected_by_load_records_and_by_the_real_run_path() {
-    let dir = TempDir::new().unwrap();
+fn dup_cassette(dir: &TempDir, second_response: &str) -> std::path::PathBuf {
     let path = dir.path().join("dup.jsonl");
     std::fs::write(
         &path,
-        "{\"key\": \"a\", \"call_type\": \"extract\", \"provider\": \"m\", \"model\": \"m\", \
-         \"timestamp\": \"t\", \"request\": {}, \"response\": {}}\n\
-         {\"key\": \"a\", \"call_type\": \"extract\", \"provider\": \"m\", \"model\": \"m\", \
-         \"timestamp\": \"t\", \"request\": {}, \"response\": {}}\n",
+        format!(
+            "{{\"key\": \"a\", \"call_type\": \"extract\", \"provider\": \"m\", \"model\": \"m\", \
+             \"timestamp\": \"t\", \"request\": {{}}, \"response\": {{}}}}\n\
+             {{\"key\": \"a\", \"call_type\": \"extract\", \"provider\": \"m\", \"model\": \"m\", \
+             \"timestamp\": \"t\", \"request\": {{}}, \"response\": {second_response}}}\n"
+        ),
     )
     .unwrap();
+    path
+}
+
+#[test]
+fn conflicting_duplicate_keyed_cassette_is_rejected_by_load_records_and_by_the_real_run_path() {
+    let dir = TempDir::new().unwrap();
+    let path = dup_cassette(&dir, "{\"different\": true}");
 
     let err = load_records(&path).unwrap_err();
     assert!(matches!(err, Error::CassetteDuplicateKey(_)));
@@ -61,6 +79,25 @@ fn duplicate_keyed_cassette_is_rejected_by_load_records_and_by_the_real_run_path
     );
     assert_eq!(plan.guard_violations.len(), 1);
     assert!(plan.guard_violations[0].contains("duplicate"));
+}
+
+#[test]
+fn exact_duplicate_cassette_loads_once_and_raises_no_guard_violation() {
+    // #1010: the same key with an identical response is harmless and loads (with a warning).
+    let dir = TempDir::new().unwrap();
+    let path = dup_cassette(&dir, "{}");
+
+    assert_eq!(load_records(&path).unwrap().len(), 1);
+
+    let plan = resolved_plan(
+        &["--backend", &format!("x=cassette:path={}", path.display())],
+        1,
+    );
+    assert!(
+        plan.guard_violations.is_empty(),
+        "{:?}",
+        plan.guard_violations
+    );
 }
 
 // ── a corrupt cassette ────────────────────────────────────────────────────────────
@@ -164,6 +201,7 @@ fn truncated_capture_fails_post_report_validation() {
             schema_invalid_rate: 0.0,
             salvaged: 0,
             salvaged_rate: 0.0,
+            decoded_string_array: 0,
         },
         truncated: Default::default(),
         missing_summary: Default::default(),
@@ -182,7 +220,7 @@ fn truncated_capture_fails_post_report_validation() {
 
     let actual = load_records(&path).unwrap().len();
     assert_eq!(actual, 2);
-    let err = validate_recorded_cassette(&candidate, actual).unwrap_err();
+    let err = validate_recorded_cassette(&candidate, actual, 0).unwrap_err();
     assert!(err.contains("truncated"));
     assert!(err.contains("candidate"));
 }
@@ -214,6 +252,7 @@ fn a_legitimately_errored_capture_is_not_mistaken_for_truncation() {
             schema_invalid_rate: 0.0,
             salvaged: 0,
             salvaged_rate: 0.0,
+            decoded_string_array: 0,
         },
         truncated: Default::default(),
         missing_summary: Default::default(),
@@ -231,5 +270,5 @@ fn a_legitimately_errored_capture_is_not_mistaken_for_truncation() {
     };
 
     let actual = load_records(&path).unwrap().len();
-    assert!(validate_recorded_cassette(&candidate, actual).is_ok());
+    assert!(validate_recorded_cassette(&candidate, actual, 0).is_ok());
 }

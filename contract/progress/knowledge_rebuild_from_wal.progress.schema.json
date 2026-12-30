@@ -1,0 +1,213 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/RebuildReplayFrame"
+    },
+    {
+      "$ref": "#/definitions/RebuildCancelledFrame"
+    }
+  ],
+  "definitions": {
+    "RebuildCancelledFrame": {
+      "description": "The final frame of a rebuild that service shutdown interrupted mid-replay (not sent when the\nclient disconnects, nor when the replay finished before shutdown began). A superset of the\nreplay frame: it carries the totals the final result would have carried. The final JSON-RPC\nresult may still follow, as a cancelled result.",
+      "properties": {
+        "cancelled": {
+          "const": true,
+          "description": "Always `true`.",
+          "type": "boolean"
+        },
+        "failed_lines": {
+          "description": "Lines that failed to execute.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_lines_so_far": {
+          "description": "Lines that failed to execute (same value as `failed_lines`).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_samples": {
+          "description": "Deduplicated failure details for `failed_lines`.",
+          "items": {
+            "$ref": "#/definitions/RebuildFailureSample"
+          },
+          "type": "array"
+        },
+        "files_processed_so_far": {
+          "description": "WAL files started.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files_total": {
+          "description": "WAL files to replay in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_committed_seq": {
+          "description": "Sequence number of the last committed mutation, `null` when none committed.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "legacy_skipped_lines_so_far": {
+          "description": "Lines skipped as legacy-schema constructs.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines_skipped": {
+          "description": "`unrecognised_lines + failed_lines + unparseable_lines`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "match_prefixed_replayed_so_far": {
+          "description": "Of those, mutations whose Cypher began with `MATCH`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "description": "Always `Rebuild cancelled (service shutdown)`.",
+          "type": "string"
+        },
+        "mutations_replayed_so_far": {
+          "description": "Mutations replayed before the interruption.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rolled_back_lines": {
+          "description": "Lines rolled back with their transaction.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transactions_committed": {
+          "description": "Transactions committed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transactions_rolled_back": {
+          "description": "Transactions rolled back.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        },
+        "unparseable_lines": {
+          "description": "Lines that failed JSON parsing or reading.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unrecognised_lines": {
+          "description": "Lines whose Cypher shape the replayer did not recognise.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "message",
+        "cancelled",
+        "mutations_replayed_so_far",
+        "match_prefixed_replayed_so_far",
+        "files_processed_so_far",
+        "files_total",
+        "failed_lines_so_far",
+        "legacy_skipped_lines_so_far",
+        "unrecognised_lines",
+        "failed_lines",
+        "unparseable_lines",
+        "lines_skipped",
+        "failed_samples",
+        "rolled_back_lines",
+        "last_committed_seq",
+        "transactions_committed",
+        "transactions_rolled_back"
+      ],
+      "type": "object"
+    },
+    "RebuildFailureSample": {
+      "description": "One distinct replay failure: lines that failed with the same statement shape and error.",
+      "properties": {
+        "count": {
+          "description": "Rows that failed with this statement shape and error.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cypher": {
+          "description": "First 200 characters of the Cypher that failed.",
+          "type": "string"
+        },
+        "error": {
+          "description": "The database error.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cypher",
+        "error",
+        "count"
+      ],
+      "type": "object"
+    },
+    "RebuildReplayFrame": {
+      "description": "A replay snapshot, sent once per WAL file and every 1000 mutations within a file. It has no\n`phase`. Counters are cumulative and end in `_so_far`; do not confuse them with the\n`mutations_replayed` of the final result or of `health_check`'s busy `progress`.",
+      "properties": {
+        "cancelled": {
+          "const": false,
+          "description": "Never sent on this frame; declared `false` so it is told apart from the `cancelled` frame.",
+          "type": "boolean"
+        },
+        "failed_lines_so_far": {
+          "description": "Lines that failed to execute so far.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files_processed_so_far": {
+          "description": "WAL files started so far.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files_total": {
+          "description": "WAL files to replay in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "legacy_skipped_lines_so_far": {
+          "description": "Lines skipped as legacy-schema constructs so far.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "description": "What the replayer is doing, e.g. `processing file <path>` or `replayed <n> mutations in\nfile <path>`. For humans; do not parse.",
+          "type": "string"
+        },
+        "mutations_replayed_so_far": {
+          "description": "Mutations replayed so far.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message",
+        "mutations_replayed_so_far",
+        "files_processed_so_far",
+        "files_total",
+        "failed_lines_so_far",
+        "legacy_skipped_lines_so_far"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_rebuild_from_wal: replay snapshots (no `phase`), one final `cancelled` frame when service shutdown interrupts the replay (no heartbeat). Counter names end in `_so_far`.",
+  "title": "knowledge_rebuild_from_wal progress frame"
+}

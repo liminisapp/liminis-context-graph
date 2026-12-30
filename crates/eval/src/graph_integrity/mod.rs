@@ -188,6 +188,8 @@ mod tests {
             value_facts: ValueFacts {
                 stated: Ratio::new(290, 428),
                 misattached: Ratio::new(29, 428),
+                self_loop_naming_entity: Ratio::new(0, 0),
+                clique_edges: Ratio::new(0, 0),
             },
             junk: Junk {
                 nodes: 13,

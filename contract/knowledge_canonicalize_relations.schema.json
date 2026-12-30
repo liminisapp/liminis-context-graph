@@ -1,0 +1,124 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "DirectionCounts": {
+      "description": "Direction-check counts for one relation type (#816).",
+      "properties": {
+        "checked": {
+          "description": "Edges that could be evaluated (typed endpoints, a signature declared for the type).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mismatched": {
+          "description": "Edges that were (dry run: would be) marked `signature_mismatch`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "swapped": {
+          "description": "Edges whose endpoints were (dry run: would be) swapped.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "checked",
+        "swapped",
+        "mismatched"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_canonicalize_relations: the coverage report, the same shape for a dry run and a real run.",
+  "properties": {
+    "by_type": {
+      "additionalProperties": {
+        "$ref": "#/definitions/DirectionCounts"
+      },
+      "description": "Direction-check counts per relation type; `{}` when the ontology declares no signature and\nno inverse alias.",
+      "type": "object"
+    },
+    "dry_run": {
+      "description": "Whether this was a dry run (no graph or WAL writes).",
+      "type": "boolean"
+    },
+    "embedding_fallback_promoted": {
+      "description": "Residual edges promoted to mapped by the embedding fallback (already counted in\n`mapped_count`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "embedding_warning": {
+      "description": "Why the embedding fallback was skipped (no canonical type has a description gloss, or the\nembedder failed). Only on a real run, and only when it was skipped; never on a dry run.",
+      "type": "string"
+    },
+    "group_id": {
+      "description": "The group that was processed.",
+      "type": "string"
+    },
+    "mapped_count": {
+      "description": "Edges mapped to a canonical ontology relation type (including the embedding fallback).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "mapped_pct": {
+      "description": "`mapped_count / total_edges` as a percentage rounded to a whole number (a JSON number such\nas `33.0`); `0` when there are no edges.",
+      "type": "number"
+    },
+    "noise_count": {
+      "description": "Co-occurrence noise edges (reclassified `UNCLASSIFIED`, never deleted).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "noise_pct": {
+      "description": "`noise_count / total_edges` as a rounded percentage; `0` when there are no edges.",
+      "type": "number"
+    },
+    "residual_count": {
+      "description": "Edges no lexical or embedding rule matched (marked `UNCLASSIFIED`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "residual_pct": {
+      "description": "`residual_count / total_edges` as a rounded percentage; `0` when there are no edges.",
+      "type": "number"
+    },
+    "signature_mismatch_count": {
+      "description": "Edges that were (dry run: would be) marked `signature_mismatch`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "swapped_count": {
+      "description": "Edges whose endpoints were (dry run: would be) swapped by the direction check.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "total_edges": {
+      "description": "Edges examined in the group.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "group_id",
+    "total_edges",
+    "mapped_count",
+    "noise_count",
+    "residual_count",
+    "embedding_fallback_promoted",
+    "swapped_count",
+    "signature_mismatch_count",
+    "by_type",
+    "mapped_pct",
+    "noise_pct",
+    "residual_pct",
+    "dry_run"
+  ],
+  "title": "knowledge_canonicalize_relations result",
+  "type": "object"
+}

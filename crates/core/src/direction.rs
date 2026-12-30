@@ -101,6 +101,7 @@ mod tests {
             parent: parent.map(String::from),
             identity: false,
             extract: true,
+            short_name_resolution: false,
         }
     }
 
@@ -115,6 +116,8 @@ mod tests {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: !symmetric,
+            literal_target: false,
         }
     }
 

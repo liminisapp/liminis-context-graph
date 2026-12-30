@@ -27,6 +27,23 @@ pub struct DedupPaths {
     pub llm_rejected: u64,
     pub llm_unavailable: u64,
     pub salvage_vetoed: u64,
+    /// First-name mentions merged into a same-episode full-name entity (#958).
+    pub short_name: u64,
+    /// First-name mentions left alone because the target was ambiguous (#958).
+    pub short_name_ambiguous: u64,
+    /// First-name mentions merged into the same document's one full-name entity (#973).
+    pub short_name_document: u64,
+    /// Names resolved through exactly one entity's alias, or through a merged-away name's
+    /// survivor (#959).
+    pub alias: u64,
+    /// Names matching the alias of more than one entity; nothing merged (#959).
+    pub alias_ambiguous: u64,
+    /// New entities bound at commit to the one committed entity a concurrent ingest created
+    /// (#1005). Overlays the path that classed the entity new.
+    pub commit_rebind: u64,
+    /// New entities whose commit-time re-check found several committed holders; inserted as
+    /// before (#1005).
+    pub commit_rebind_ambiguous: u64,
 }
 
 /// Advisory attached when `chunk_text` exceeds the recommended size.
@@ -86,11 +103,18 @@ pub struct IngestedChunkResult {
     pub edges_swapped: u64,
     pub edges_signature_mismatch: u64,
     pub edges_literal_object: u64,
+    pub edges_literal_repointed: u64,
+    pub edges_literal_misattached: u64,
+    pub edges_group_collapsed: u64,
+    pub edges_group_flagged: u64,
     pub edges_suspected_misattachment: u64,
     pub entities_reclassified_unclassified: u64,
     pub entities_dropped_malformed: u64,
     pub entities_dropped_source_id: u64,
     pub edges_dropped_malformed: u64,
+    /// Edges stored on the earliest-ingested of several same-kind holders of an endpoint name,
+    /// chosen by commit order (earliest `ingested_at`, then `uuid`) (#1005).
+    pub edges_endpoint_duplicate_tie: u64,
     pub dedup_paths: DedupPaths,
     pub duration_seconds: f64,
     /// `true`, present only when this request joined an identical in-flight request instead of

@@ -1,7 +1,7 @@
 //! Raw on-disk WAL manipulation helpers for issue #400's generation-reset (#387), ambiguous
 //! (#369) and missing-generation-sidecar (#414) phases in `mcp_multistream_e2e.rs`.
 //!
-//! Ported from `crates/core/tests/wal_generation_reset.rs`'s own local helpers of the same
+//! Ported from `crates/core/tests/it/wal_generation_reset.rs`'s own local helpers of the same
 //! names, which are not exported from `lcg_core` (they're plain `#[cfg(test)]`-free functions
 //! defined in that one test file). This is the direct precedent for simulating an
 //! externally-republished WAL stream: delete/rewrite `.jsonl`/`.wal-generation.json` files on

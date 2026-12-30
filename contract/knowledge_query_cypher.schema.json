@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_query_cypher: the rows of a raw Cypher statement.",
+  "properties": {
+    "rows": {
+      "description": "One entry per result row, one string per returned column, rendered by the database\n(every value, including numbers, lists and `NULL`, is its string form). Empty for a\nstatement that returns nothing.",
+      "items": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "rows"
+  ],
+  "title": "knowledge_query_cypher result",
+  "type": "object"
+}

@@ -129,6 +129,9 @@ pub enum WriteClass {
     GroupRequired,
     /// `params.group_ids`, required non-empty array.
     GroupsRequired,
+    /// `knowledge_process_batch` (issue #1006): every item's `params.group_id` (omitted → default
+    /// group); one refused group refuses the whole call before anything is written.
+    BatchItems,
     /// `knowledge_rebuild_from_wal`: `group_id` (empty maps to default) plus foreign pointer owners.
     RebuildFromWal,
     /// `knowledge_delete_episode`: the group is looked up from the episode uuid.
@@ -176,10 +179,14 @@ pub const CLASSIFICATION: &[(&str, WriteClass)] = &[
     ("knowledge_get_correction_changes", WriteClass::ReadOnly),
     ("knowledge_get_affected_work", WriteClass::ReadOnly),
     ("knowledge_rebuild_status", WriteClass::ReadOnly),
+    // Detached ingest job record (issue #1039): an in-memory read.
+    ("knowledge_job_status", WriteClass::ReadOnly),
     ("knowledge_search_passages", WriteClass::ReadOnly),
     ("knowledge_list_entities", WriteClass::ReadOnly),
     ("knowledge_list_relationships", WriteClass::ReadOnly),
     ("knowledge_get_entity_neighbors", WriteClass::ReadOnly),
+    // One LLM-free composite read of an entity (issue #1041).
+    ("knowledge_entity_context", WriteClass::ReadOnly),
     // Read-only, caller-planned typed walk + its ontology menu (issue #820); no LLM, no WAL.
     ("knowledge_get_ontology", WriteClass::ReadOnly),
     ("knowledge_walk", WriteClass::ReadOnly),
@@ -191,6 +198,7 @@ pub const CLASSIFICATION: &[(&str, WriteClass)] = &[
     ("knowledge_add_episode", WriteClass::GroupParam),
     ("knowledge_process_chunk", WriteClass::GroupParam),
     ("knowledge_process_document", WriteClass::GroupParam),
+    ("knowledge_process_batch", WriteClass::BatchItems),
     ("knowledge_assert_entity", WriteClass::GroupParam),
     ("knowledge_assert_relationship", WriteClass::GroupParam),
     ("knowledge_merge_entities", WriteClass::GroupParam),
@@ -235,6 +243,14 @@ pub const CLASSIFICATION: &[(&str, WriteClass)] = &[
     ("knowledge_recover", WriteClass::Recover),
     ("knowledge_recover_full", WriteClass::Exempt(RECOVERY)),
     ("knowledge_close", WriteClass::Exempt(FILE_LEVEL)),
+    // Issue #1039: cancels a job whose items' groups were checked when it was submitted; it
+    // writes nothing itself.
+    (
+        "knowledge_job_cancel",
+        WriteClass::Exempt(
+            "cancels a detached job whose items were authorised at submission; writes nothing itself",
+        ),
+    ),
     (
         "knowledge_strip_wal_embeddings",
         WriteClass::Exempt(FILE_LEVEL),
@@ -363,6 +379,25 @@ pub async fn check_write_allowed(
                 Ok(gid) => require_all(policy, method, [gid]),
                 Err(_) => Ok(()),
             }
+        }
+        WriteClass::BatchItems => {
+            let mut gids: Vec<String> = p["items"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|it| {
+                            it["params"]["group_id"]
+                                .as_str()
+                                .unwrap_or(DEFAULT_GROUP_ID)
+                                .to_string()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            gids.sort();
+            gids.dedup();
+            require_all(policy, method, gids)
         }
         WriteClass::GroupsRequired => match extract_required_group_ids(&p["group_ids"]) {
             Ok(gids) => require_all(policy, method, gids),

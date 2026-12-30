@@ -21,6 +21,13 @@ pub enum Error {
     #[error("task join error: {0}")]
     Join(String),
 
+    /// A classification response (`classify_entities` / `classify_relations`) was cut off by the
+    /// output-token limit even after the one larger-limit retry (issue #936, ADR-0936).
+    /// `max_tokens` is the last limit tried. Distinct from `Error::Ipc` so `LlmRouter` can tell a
+    /// batch-level property from a provider outage and skip the permanent fallback latch.
+    #[error("classification response truncated at max_tokens={max_tokens}")]
+    ClassifyTruncated { max_tokens: u32 },
+
     #[error("WAL I/O error: {0}")]
     WalIo(#[from] std::io::Error),
 
@@ -35,9 +42,68 @@ pub enum Error {
 
     /// The request's `deadline_ms` passed before its commit started (issue #914, ADR-0914). Nothing
     /// was written for a chunk request. `phase` is the last phase reached; `document` is true for
-    /// `knowledge_process_document`, where units already committed stay in place.
+    /// `knowledge_process_document`, where the units it extracted stay in the graph, pending, for
+    /// a resubmission of the same document to adopt (issue #998). `units` is, for a document
+    /// request, `(units_done, units_remaining)` — `None` before the ingest planned its units.
     #[error("{}", deadline_message(.phase, *.document))]
-    DeadlineExceeded { phase: &'static str, document: bool },
+    DeadlineExceeded {
+        phase: &'static str,
+        document: bool,
+        units: Option<(usize, usize)>,
+    },
+
+    /// Strict mode (`_strict: true`, issue #937, ADR-0937): the request carried top-level params
+    /// the method does not read. Rejected before any side effect, as JSON-RPC `-32602`.
+    #[error("{}", invalid_params_message(.method, .params))]
+    InvalidParams { method: String, params: Vec<String> },
+
+    /// `_strict` was present but not a JSON boolean (issue #937). Rejected as `-32602` rather than
+    /// silently treated as "not strict", so the opt-in safety switch cannot quietly downgrade.
+    #[error("invalid `_strict`: expected a JSON boolean (true/false), got {got}")]
+    InvalidStrict { got: String },
+
+    /// A read's reply would exceed `LCG_RESPONSE_MAX_BYTES` and the read cannot be cut at an item
+    /// boundary (issue #1034, ADR-1034), or one item alone exceeds it. Nothing oversized is ever
+    /// written. Reported as `-32007` with `reason: "response_too_large"`.
+    #[error(
+        "response too large: the reply to {method} would be {actual_bytes} bytes, over the \
+         {limit_bytes}-byte limit set by {setting}{hint}"
+    )]
+    ResponseTooLarge {
+        method: String,
+        limit_bytes: usize,
+        actual_bytes: usize,
+        setting: &'static str,
+        hint: String,
+    },
+
+    /// A paging `cursor` is malformed, was minted by another method, or was minted for a different
+    /// set of membership- or order-affecting params (issue #1034). Reported as `-32602` with
+    /// `reason: "invalid_cursor"`.
+    #[error("invalid cursor: {0}")]
+    InvalidCursor(String),
+
+    /// A param of a paged read has an invalid value (issue #1034): a non-positive `num_results`, a
+    /// bad filter value or timestamp. Reported as `-32602` with `reason: "invalid_params"`.
+    #[error("invalid param: {0}")]
+    InvalidArgument(String),
+
+    /// A detached ingest job is already running (issue #1039, ADR-1039): at most one runs per
+    /// service. Reported as `-32000` with `reason: "ingest_job_running"` and the running `job_id`.
+    #[error("a detached ingest job is already running: {job_id}")]
+    IngestJobRunning { job_id: String },
+
+    /// A well-formed `job_id` issued by an earlier service process (issue #1039): the job was lost
+    /// to a restart. The host resubmits the same batch. Reported as `-32000` with
+    /// `reason: "job_not_found"` and the current service's start time.
+    #[error(
+        "job_not_found: {job_id} was issued before this service started at {service_started_at}; \
+         resubmit the batch"
+    )]
+    JobNotFound {
+        job_id: String,
+        service_started_at: String,
+    },
 
     /// An error produced once and shared by several requests (issue #914): a joined
     /// `knowledge_process_chunk` receives the failure of the request it joined. Forwards `Display`;
@@ -150,11 +216,23 @@ pub enum Error {
     },
 }
 
+fn invalid_params_message(method: &str, params: &[String]) -> String {
+    let names = params
+        .iter()
+        .map(|p| format!("'{p}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("unknown param(s) for {method}: {names} (strict mode)")
+}
+
 fn deadline_message(phase: &str, document: bool) -> String {
     if document {
         format!(
             "deadline exceeded before the document revision committed (phase: {phase}); the call \
-             did not complete: units already committed stay in place and nothing was retired"
+             did not complete and nothing was superseded or retired: the units it already \
+             extracted are kept as pending, and resubmitting the same document adopts them \
+             instead of extracting them again (error.data.units_done / units_remaining report \
+             the progress)"
         )
     } else {
         format!("deadline exceeded before commit (phase: {phase}); nothing was written")
@@ -268,7 +346,7 @@ mod is_fts_inconsistent_error_tests {
     use super::*;
 
     /// Text as reported in issue #646 (lbug 0.21.0). The fixture test in
-    /// `tests/fts_lbug020_migration.rs` asserts the same classifier against the real engine.
+    /// `tests/it/fts_lbug020_migration.rs` asserts the same classifier against the real engine.
     #[test]
     fn matches_reported_text() {
         let err = Error::QueryFailed(

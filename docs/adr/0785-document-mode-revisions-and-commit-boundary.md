@@ -158,6 +158,12 @@ document ingest is still pending, a concurrent chunk-mode write to the same `doc
 origin is not refused. The corroboration reads in `origin.rs` / `origin_reads.rs` do not yet consult
 the commit stamp. Garbage collection of abandoned rows is a follow-up.
 
+> **Amended by [ADR-0998](0998-resume-partial-document-ingest.md) (#998).** For a document that is
+> resubmitted, abandoned pending rows are no longer left behind: a retry adopts the units whose
+> extraction inputs still match and the commit reclaims (hard-deletes) the rest. The failure table
+> above gains the rows in that ADR. Pending rows of a document that is never resubmitted are still
+> left as they are.
+
 Rejected: supersede-at-the-end without gating (a failure leaves old and new both believed); one
 lock-held transaction for the whole document (Phase B makes LLM calls, readers would block for
 minutes, and within-batch entity resolution does not exist); a compensating abort (does not survive a
@@ -179,6 +185,8 @@ crash); a WAL framing marker (replay is batch-aligned and cannot see it).
 - **Mode transition (FR-023)**: live chunk-mode or pre-marker episodes with the same `doc_id` are
   superseded (`revision`, no `superseded_by`) at every commit and reported as
   `mode_transition_superseded_episode_uuids`. No `chunk_id`-prefix adoption: it would be a guess.
+  *Widened by [ADR-1055](1055-document-mode-adopts-docless-chunk-rows.md): chunk-mode rows with no
+  `doc_id` are also adopted when their `source_file` equals this `doc_id` (exact identity only).*
 - **Split units (FR-017)** are all written `SupersedePolicy::None` because supersession is deferred
   to the commit, which supersedes every old unit together. That gives the split-unit protocol's
   guarantees without its per-call `supersede` / `same_revision_episode_uuids` flags.

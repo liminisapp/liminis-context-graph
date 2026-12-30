@@ -9,7 +9,7 @@
           "type": "string"
         },
         "belief": {
-          "description": "`current` or `superseded`; only on a reranked passage.",
+          "description": "`current` or `superseded`, evaluated at the query instant. On every passage whose\nepisode's supersession state is known (not only a reranked one); omitted otherwise.",
           "type": "string"
         },
         "chunk_id": {
@@ -20,6 +20,8 @@
           "type": "string"
         },
         "created_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`: the episode's `reference_time`.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": "string"
         },
         "group_id": {
@@ -60,16 +62,31 @@
           "type": "number"
         },
         "source_description": {
+          "description": "`<source_file>:<chunk_id>` for chunk writes; free-form (possibly empty) for\n`knowledge_add_episode`.",
           "type": "string"
         },
         "source_file": {
           "description": "Omitted for a legacy episode without stored source identity.",
           "type": "string"
         },
+        "superseded_at": {
+          "description": "When the episode stopped being believed, zone-less UTC `YYYY-MM-DD HH:MM:SS`. Only on a\nsuperseded passage (returned with `include_superseded: true`) whose episode records it.",
+          "type": "string"
+        },
+        "superseded_by": {
+          "description": "Uuid of the superseding episode, or `doc_id` of the superseding document. Only on a\nsuperseded passage that records one.",
+          "type": "string"
+        },
+        "supersession_reason": {
+          "description": "Why the episode was superseded (`revision`, `chunk_removed`, `document_superseded`,\n`document_removed`). Only on a superseded passage that records one.",
+          "type": "string"
+        },
         "uuid": {
           "type": "string"
         },
         "valid_at": {
+          "description": "Zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` when the episode has none.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?$",
           "type": [
             "string",
             "null"
@@ -118,6 +135,13 @@
     "rerank": {
       "description": "Rerank stage report; present only when reranking ran. Free-form.",
       "type": "object"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

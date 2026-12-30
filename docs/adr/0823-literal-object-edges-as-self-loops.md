@@ -2,6 +2,10 @@
 
 **Status**: Accepted
 **Date**: 2026-11-21
+**Narrowed by**: [ADR-0950](0950-literal-object-repoint-and-flag.md) (#950): a self-loop whose fact
+names another entity is now re-pointed or flagged, and relations gain `literal_object` /
+`literal_target`. The "per-relation flag" and "re-pointing" alternatives below were rejected for the
+pin case only.
 **Issue**: #823 (amends [ADR-0051](0051-edge-endpoint-salvage-and-deferred-drop.md) §1 and
 [ADR-0666](0666-exact-graph-match-and-uuid-self-loop-guard.md))
 

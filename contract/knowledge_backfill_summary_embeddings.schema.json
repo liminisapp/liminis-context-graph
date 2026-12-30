@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_backfill_summary_embeddings.",
+  "properties": {
+    "backfilled": {
+      "description": "Entities with a non-empty summary whose `summary_embedding` was (dry run: would be)\nrecomputed.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "dry_run": {
+      "description": "Whether this was a dry run (no embedding, graph or WAL writes).",
+      "type": "boolean"
+    },
+    "group_id": {
+      "description": "The group that was processed.",
+      "type": "string"
+    },
+    "total_entities": {
+      "description": "Entities examined in the group.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "group_id",
+    "total_entities",
+    "backfilled",
+    "dry_run"
+  ],
+  "title": "knowledge_backfill_summary_embeddings result",
+  "type": "object"
+}

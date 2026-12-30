@@ -91,6 +91,12 @@ pub struct EntityRow {
     pub source_descriptions: Vec<String>,
     #[serde(skip)]
     pub summary_embedding: Vec<f32>,
+    /// Alternative names this entity answers to (issue #959, ADR-0959): recorded by merging
+    /// entities (or a `same_as` correction), or supplied by the host. A short-name merge records
+    /// none. A NULL column reads as empty.
+    /// Normalised by [`crate::aliases::union_aliases`]; never contains the entity's own name.
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 impl Default for EntityRow {
@@ -109,6 +115,7 @@ impl Default for EntityRow {
             episode_uuids: Vec::new(),
             source_descriptions: Vec::new(),
             summary_embedding: Vec::new(),
+            aliases: Vec::new(),
         }
     }
 }
@@ -228,6 +235,14 @@ pub struct EpisodicRow {
     /// `name` where it is set. `None` on a legacy row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunk_id: Option<String>,
+    /// Document-mode extraction fingerprint (issue #998, ADR-0998): a hash of every input besides
+    /// the unit text that shaped this unit's extraction (rendered context, ontology, extraction
+    /// and embedding identity, release, attributes, explicit reference time). A resubmission
+    /// adopts a pending unit only when its freshly computed fingerprint equals this one. `None`
+    /// on every non-document episode and on a pending row written before #998, which is never
+    /// adopted. Nullable, no backfill (the ADR-0959 pattern).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_fingerprint: Option<String>,
 }
 
 /// `Episodic.write_path` value stamped by `knowledge_process_chunk` (issue #292, ADR-0292).
@@ -464,10 +479,25 @@ pub struct PassageResult {
     /// byte-identically to before the stage existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rerank_score: Option<f64>,
-    /// Belief state at query time, `current` or `superseded` (issue #796). `Some` only on a
-    /// reranked passage whose supersession state is known; omitted otherwise.
+    /// Belief state at query time, `current` or `superseded` (issues #796, #1054). Set on every
+    /// passage whose episode's supersession state is known — not only a reranked one — and
+    /// omitted when it is not (a missing episode is never guessed at).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub belief: Option<&'static str>,
+    /// When the episode stopped being believed (issue #1054), zone-less UTC
+    /// `YYYY-MM-DD HH:MM:SS`. Set only on a `superseded` passage whose episode carries a
+    /// `superseded_at` (an uncommitted document revision has none), so a current passage and a
+    /// request without `include_superseded` serialize without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_at: Option<String>,
+    /// What superseded the episode (issue #1054): the superseding episode's uuid or document's
+    /// `doc_id`. Set only on a superseded passage that records one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    /// Why the episode was superseded (issue #1054), e.g. `revision`. Set only on a superseded
+    /// passage that records one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supersession_reason: Option<String>,
     /// The originating episode's source file (issue #853, ADR-0853), stored separately from the
     /// composed `source_description`. Omitted for a legacy episode with no stored source identity.
     #[serde(skip_serializing_if = "Option::is_none")]

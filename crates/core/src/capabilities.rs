@@ -14,7 +14,7 @@
 //!   (a unit test enforces sorting, uniqueness and the format).
 //! - Every string must also get a row in the "Feature strings" table of
 //!   `docs/ipc-mcp-reference.md` (Capabilities section), with the issue that introduced it; a
-//!   test in `tests/capabilities.rs` fails when the registry and the table differ.
+//!   test in `tests/it/capabilities.rs` fails when the registry and the table differ.
 //! - Strings are **append-only**: once released, a feature string is never renamed or removed.
 //!   Removing a capability is a breaking change and bumps [`PROTOCOL_VERSION`].
 //!
@@ -29,7 +29,7 @@
 //!
 //! The dispatcher is a plain `match`, so it cannot be iterated. [`methods`] is built from
 //! [`crate::write_policy::CLASSIFICATION`], which a test already requires to name exactly the
-//! dispatched methods; `tests/capabilities.rs` additionally compares the advertised list with
+//! dispatched methods; `tests/it/capabilities.rs` additionally compares the advertised list with
 //! the dispatch arms directly.
 
 use serde_json::{json, Value};
@@ -49,32 +49,53 @@ pub const FEATURES: &[&str] = &[
     "chunk_progress",
     "chunk_supersede",
     "delete_orphan_prune",
+    "detached_batch",
     "document_max_bytes_env",
+    "document_resume_partial",
+    "edge_provenance_descriptions",
     "embedding_profiles",
+    "entity_aliases",
+    "entity_context",
     "entity_provenance",
     "episode_source_fields",
     "exact_source_match",
+    "group_statement_collapse",
     "hybrid_passage_search",
     "implicit_default_group_warning",
+    "lean_reads",
     "lint",
     "literal_object_edges",
+    "literal_object_repoint",
     "move_document",
     "ontology_edge_direction",
     "ontology_hash",
+    "ordered_ingest",
     "origin",
     "passage_expansion",
     "passage_legs",
     "passage_query_variants",
     "passage_rerank",
+    "passages_exclude_superseded",
     "process_deadline",
     "process_document",
+    "read_paging",
     "ready_for_reads",
+    "reprocess_partial_failure",
     "request_size_limits",
     "retire_document",
     "search_min_score_env",
+    "short_name_resolution",
+    "short_name_resolution_document",
     "status_episode_breakdown",
+    "strict_params",
+    // Build support for the opt-in loopback TCP listener (#1042), reported whether or not it is
+    // enabled; absent on Windows builds, which have no TCP listener.
+    #[cfg(unix)]
+    "tcp_listener",
     "test_providers",
     "unchanged_noop",
+    "unknown_method_degraded",
+    "unknown_params_warnings",
     "walk",
     "walk_provenance",
     "writable_groups",
@@ -107,6 +128,37 @@ pub fn payload() -> Value {
         "protocol_version": PROTOCOL_VERSION,
         "features": features(),
         "methods": methods(),
+        "limits": limits(),
+    })
+}
+
+/// Default page size (`num_results`) of each read that takes `num_results` as its page size and
+/// clamps it to `max_page_size`, as reported under `limits`. `knowledge_get_episodes` (`last_n`)
+/// and `knowledge_list_entities` (ADR-0667) page on their own parameters, unclamped, so they are
+/// not listed.
+const DEFAULT_PAGE_SIZES: &[(&str, u64)] = &[
+    ("knowledge_find_entities", 10),
+    ("knowledge_find_relationships", 10),
+    ("knowledge_get_edges_by_group", 1000),
+    ("knowledge_get_entity_neighbors", 50),
+    ("knowledge_get_nodes_by_group", 1000),
+    ("knowledge_list_relationships", 1000),
+    ("knowledge_walk", 100),
+];
+
+/// The read limits in force (issue #1034): the reply byte ceiling as configured, the row ceiling
+/// (none: the page size is the row bound), and the default and maximum page sizes.
+pub fn limits() -> Value {
+    let defaults: serde_json::Map<String, Value> = DEFAULT_PAGE_SIZES
+        .iter()
+        .map(|(m, n)| ((*m).to_string(), json!(n)))
+        .collect();
+    json!({
+        "response_max_bytes": crate::response_limits::configured_response_max_bytes(),
+        "response_max_bytes_setting": crate::response_limits::RESPONSE_ENV_VAR,
+        "row_ceiling": null,
+        "max_page_size": crate::read_page::MAX_PAGE_SIZE,
+        "default_page_size": defaults,
     })
 }
 
@@ -122,6 +174,11 @@ pub fn with_version_fields(mut v: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_listener_is_advertised_exactly_on_unix_builds() {
+        assert_eq!(features().contains(&"tcp_listener"), cfg!(unix));
+    }
 
     #[test]
     fn features_are_sorted_unique_lower_snake_case() {

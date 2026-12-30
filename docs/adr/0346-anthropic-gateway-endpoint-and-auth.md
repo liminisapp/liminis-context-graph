@@ -92,6 +92,10 @@ system-prompt blocks. Suppressing only the header would leave a payload strict g
 reject. `is_sonnet()` still reads the configured model, so model-specific behaviour survives
 `LCG_ANTHROPIC_OMIT_MODEL`.
 
+> **Amended by [ADR-0961](0961-prompt-caching-all-models-stable-edge-tool.md):** the
+> `anthropic-beta` header is no longer sent in either mode, so the switch governs `cache_control`
+> only, and `is_sonnet()` was removed: caching no longer depends on the model name.
+
 ### Credentials never leak
 
 - `AnthropicAuth` and `AnthropicEndpointConfig` implement `Debug` by hand; the credential is never

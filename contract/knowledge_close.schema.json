@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_close: acknowledgement that the client may close.",
+  "properties": {
+    "status": {
+      "description": "Always `closed`. The method itself does nothing; the client closes the connection.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "knowledge_close result",
+  "type": "object"
+}

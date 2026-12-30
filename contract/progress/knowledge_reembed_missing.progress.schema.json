@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/ReembedEmbeddingFrame"
+    },
+    {
+      "$ref": "#/definitions/ReembedWritingFrame"
+    }
+  ],
+  "definitions": {
+    "ReembedEmbeddingFrame": {
+      "description": "The embedding pass: sent after every batch of rows embedded. `total` counts every row to\nre-embed, across the requested kinds.",
+      "properties": {
+        "phase": {
+          "const": "embedding",
+          "description": "Always `embedding`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ReembedWritingFrame": {
+      "description": "The write pass: sent after every batch of vectors written. `total` is the same as in the\n`embedding` frames; `processed` counts only the rows that embedded successfully.",
+      "properties": {
+        "phase": {
+          "const": "writing",
+          "description": "Always `writing`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_reembed_missing: `embedding`, `writing`.",
+  "title": "knowledge_reembed_missing progress frame"
+}

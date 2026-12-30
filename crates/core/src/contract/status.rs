@@ -1,6 +1,6 @@
 //! `knowledge_status` result (handlers.rs `handle_knowledge_status`).
 
-use super::Nullable;
+use super::{Nullable, OffsetTimestamp, ZonelessTimestamp};
 use schemars::JsonSchema;
 use std::collections::BTreeMap;
 
@@ -46,6 +46,26 @@ pub struct EpisodeBreakdownOptIn {
     /// Why the breakdown is unavailable; present only alongside `episode_breakdown: null`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episode_breakdown_unavailable: Option<String>,
+}
+
+/// Cassette misses by call type (issue #1006). Present only while the process replays a cassette.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct CassetteMisses {
+    pub extract: u64,
+    pub consolidate_summary: u64,
+    pub judge_duplicates: u64,
+    /// `classify_entities` + `classify_relations`.
+    pub other: u64,
+    pub total: u64,
+}
+
+/// The replay-only field #1006 adds to every `knowledge_status` shape.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+pub struct CassetteMissesOptIn {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cassette_misses: Option<CassetteMisses>,
 }
 
 /// Rows stored with a fallback zero vector because the embedder failed (#808).
@@ -194,8 +214,15 @@ pub struct StatusDegraded {
     pub cross_group_pointers: Nullable<CrossGroupPointers>,
     pub providers: Providers,
     pub search_min_score_default: f64,
+    /// Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation
+    /// calls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.
+    pub consolidation_concurrency: u64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
+    #[serde(flatten)]
+    pub cassette_misses: CassetteMissesOptIn,
+    #[serde(flatten)]
+    pub background: super::health::BackgroundActivityOptIn,
 }
 
 /// Database open and every core table readable.
@@ -210,10 +237,12 @@ pub struct StatusQueryable {
     pub relationship_count: u64,
     pub legacy_edge_count: u64,
     pub episode_count: u64,
-    pub last_index_time: Nullable<String>,
-    /// Absent on an empty graph.
+    /// Newest episode's `created_at`, zone-less UTC `YYYY-MM-DD HH:MM:SS`; `null` on an empty graph.
+    pub last_index_time: Nullable<ZonelessTimestamp>,
+    /// Oldest episode's `created_at`, in a DIFFERENT form from `last_index_time`: RFC 3339 with a
+    /// `Z` offset and whole seconds (`YYYY-MM-DDTHH:MM:SSZ`). Absent on an empty graph.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub index_created_at: Option<String>,
+    pub index_created_at: Option<OffsetTimestamp>,
     pub context_graph_initialized: bool,
     pub connected: bool,
     pub queryable: bool,
@@ -233,8 +262,15 @@ pub struct StatusQueryable {
     pub dedup_mode: String,
     pub providers: Providers,
     pub search_min_score_default: f64,
+    /// Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation
+    /// calls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.
+    pub consolidation_concurrency: u64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
+    #[serde(flatten)]
+    pub cassette_misses: CassetteMissesOptIn,
+    #[serde(flatten)]
+    pub background: super::health::BackgroundActivityOptIn,
 }
 
 /// Database open but a core table is missing (ADR-0325): counts are `null`, never `0`.
@@ -248,8 +284,10 @@ pub struct StatusNotQueryable {
     pub entity_count: Nullable<u64>,
     pub relationship_count: Nullable<u64>,
     pub episode_count: Nullable<u64>,
-    pub last_index_time: Nullable<String>,
-    pub index_created_at: Nullable<String>,
+    /// Always `null` here (the graph is not queryable). Otherwise zone-less UTC.
+    pub last_index_time: Nullable<ZonelessTimestamp>,
+    /// Always `null` here. Otherwise RFC 3339 with a `Z` offset.
+    pub index_created_at: Nullable<OffsetTimestamp>,
     pub context_graph_initialized: bool,
     pub connected: bool,
     pub queryable: bool,
@@ -270,8 +308,15 @@ pub struct StatusNotQueryable {
     pub dedup_mode: String,
     pub providers: Providers,
     pub search_min_score_default: f64,
+    /// Effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012): the most summary-consolidation
+    /// calls one unit's resolution step runs at once, 1-32. Read now; the graph never depends on it.
+    pub consolidation_concurrency: u64,
     #[serde(flatten)]
     pub episode_breakdown: EpisodeBreakdownOptIn,
+    #[serde(flatten)]
+    pub cassette_misses: CassetteMissesOptIn,
+    #[serde(flatten)]
+    pub background: super::health::BackgroundActivityOptIn,
 }
 
 /// The three `knowledge_status` shapes. They are told apart by their required keys and types

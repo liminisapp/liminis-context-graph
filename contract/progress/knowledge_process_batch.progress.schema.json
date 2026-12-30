@@ -1,0 +1,112 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/BatchItemFrame"
+    },
+    {
+      "$ref": "#/definitions/HeartbeatFrame"
+    }
+  ],
+  "definitions": {
+    "BatchItemFrame": {
+      "description": "Sent once per batch item, strictly in list order: an item that reaches its outcome early (a\nvalidation failure, a blocked item) is held back until every earlier item has been reported.",
+      "properties": {
+        "done": {
+          "description": "Items reported so far: frames go out in list order, so this is `index + 1`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "index": {
+          "description": "Position in the request's `items`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "The item's `kind`.",
+          "type": "string"
+        },
+        "phase": {
+          "const": "item",
+          "description": "Always `item`.",
+          "type": "string"
+        },
+        "status": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BatchItemStatus"
+            }
+          ],
+          "description": "`ok`, `error`, `blocked` or `not_run`."
+        },
+        "total": {
+          "description": "Items in the batch.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "index",
+        "kind",
+        "status",
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
+    "BatchItemStatus": {
+      "description": "How one batch item ended.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Committed; `result` is the item's own method result.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed (validation, extraction or commit); `error` says why. Nothing of the item was\ncommitted beyond what its own method would leave behind.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Not committed because an earlier item for the same document or `chunk_id` failed\n(`blocked_by_item`).",
+          "type": "string"
+        },
+        {
+          "const": "not_run",
+          "description": "Never started: the batch was cancelled or hit its `deadline_ms` first.",
+          "type": "string"
+        }
+      ]
+    },
+    "HeartbeatFrame": {
+      "description": "Keep-alive written by the **transport** (`lcg-service` `connection.rs`), not by the handler,\nevery 10 seconds while a streaming request is in flight, so an idle client socket does not\ntime out during a slow phase. Exactly `{\"type\":\"progress\",\"phase\":\"heartbeat\"}`; it carries\nno counters and is never sent in-process (`handlers::dispatch` does not emit it). Only the\ncooperative methods, `knowledge_process_chunk`, `knowledge_process_document` and\n`knowledge_process_batch`, get one.",
+      "properties": {
+        "phase": {
+          "const": "heartbeat",
+          "description": "Always `heartbeat`.",
+          "type": "string"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_process_batch: one `item` frame per item, in list order, once it and every earlier item have an outcome, plus the transport heartbeat.",
+  "title": "knowledge_process_batch progress frame"
+}

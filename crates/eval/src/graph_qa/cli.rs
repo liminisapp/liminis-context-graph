@@ -49,6 +49,8 @@ pub struct GraphQaArgs {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
     Help,
+    /// `--rescore <report.json>`: offline re-score of a recorded report (#915).
+    Rescore(PathBuf),
     Run(Box<GraphQaArgs>),
 }
 
@@ -58,6 +60,7 @@ pub fn usage() -> String {
 
 USAGE:
     lcg-eval graph-qa --workspace <DIR> [OPTIONS]
+    lcg-eval graph-qa --rescore <REPORT.json>
 
 Every runner's context goes to one fixed reader prompt; answers are scored per question (single
 answer = first answer matches, list/join = set F1, history = exact in-order match) and reported
@@ -65,7 +68,13 @@ per shape, per family, overall (E13 and all) and per dev/test half, with paired-
 differences between runners. The workspace is copied and the service runs on the copy: the
 workspace itself (DB, WAL) is never modified.
 
+Scores come from scorer {SCORER_VERSION}: list/join answers are matched one-to-one to gold
+(each answer credited to at most one gold answer, whole-token matching). Scores from different
+scorer versions are not comparable; every report names its version.
+
 OPTIONS:
+    --rescore <FILE>           Re-score a recorded graph-qa.json with the current scorer, offline (no
+                               workspace, model or cache), and print old/new/delta per runner.
     --workspace <DIR>          An ingested workspace, e.g. from `retrieval --keep-workspace` (required).
     --corpus <DIR>             Fixture directory (default {DEFAULT_CORPUS}); qmd reads its notes.
     --questions <FILE>         Graph question set (default <corpus>/graph-questions.jsonl).
@@ -112,6 +121,7 @@ EXIT CODES:
     when no provider is set) and no planner
 ",
         all = RUNNERS.join(", "),
+        SCORER_VERSION = super::scorer::SCORER_VERSION,
         default = DEFAULT_RUNNERS.join(","),
     )
 }
@@ -145,6 +155,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
         bootstrap_resamples: DEFAULT_RESAMPLES,
     };
     let mut workspace = None;
+    let mut rescore = None;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -163,6 +174,7 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
             "--plans-only" => a.plans_only = true,
             "--allow-reader-errors" => a.allow_reader_errors = true,
             "--allow-embedder-mismatch" => a.allow_embedder_mismatch = true,
+            "--rescore" => rescore = Some(PathBuf::from(val(flag)?)),
             "--workspace" => workspace = Some(PathBuf::from(val(flag)?)),
             "--corpus" => a.corpus = PathBuf::from(val(flag)?),
             "--questions" => a.questions = Some(PathBuf::from(val(flag)?)),
@@ -228,6 +240,12 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
         }
         i += 1;
     }
+    if let Some(path) = rescore {
+        if workspace.is_some() {
+            return Err("--rescore reads a recorded report and takes no --workspace".into());
+        }
+        return Ok(Mode::Rescore(path));
+    }
     a.workspace = workspace.ok_or("--workspace is required")?;
     for (x, y, n) in [
         (&a.embedder_http, &a.embedder_uds, "--embedder"),
@@ -277,6 +295,10 @@ mod tests {
         assert_eq!(a.reader_model, "m");
         assert_eq!(a.anthropic.base_url.as_deref(), Some("http://b"));
         assert_eq!(p(&["-h"]).unwrap(), Mode::Help);
+        assert_eq!(
+            p(&["--rescore", "r.json"]).unwrap(),
+            Mode::Rescore(PathBuf::from("r.json"))
+        );
         assert!(usage().contains("--plans-only") && usage().contains("EXIT CODES"));
     }
 
@@ -298,5 +320,7 @@ mod tests {
         ])
         .is_err());
         assert!(p(&["--workspace", "w", "--bootstrap-resamples", "5"]).is_err());
+        assert!(p(&["--rescore", "r.json", "--workspace", "w"]).is_err());
+        assert!(p(&["--rescore"]).is_err());
     }
 }

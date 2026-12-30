@@ -24,7 +24,7 @@ cd liminis-context-graph
 git checkout -b fix/my-bug-description
 
 # Make your changes, then run the pre-commit gate (see below)
-cargo fmt --all && cargo test && cargo clippy --all-targets -- -D warnings
+cargo fmt --all && scripts/cargo-test-all.sh && cargo clippy --all-targets -- -D warnings
 
 # Push and open a PR
 git push -u origin fix/my-bug-description
@@ -39,11 +39,20 @@ Before pushing, run these three commands from the repo root:
 
 ```bash
 cargo fmt --all
-cargo test
+scripts/cargo-test-all.sh
 cargo clippy --all-targets -- -D warnings
 ```
 
-All three must pass. Measured on a worktree with a warm `target/debug` cache: ~8.6 minutes total
+All three must pass. `scripts/cargo-test-all.sh` is `cargo test` plus the paused-time tests (the ones
+using `start_paused`), which need tokio's `test-util` and so live behind the lcg-core feature
+`paused-time-tests` (ADR-1021); a plain `cargo test` skips them: the paused-time unit tests in `src/` compile out (one `ignored` stub per module marks where) and `extractor_retry` is not built at all (`required-features`), so it shows nothing. Run one
+of them with `cargo test -p lcg-core --features paused-time-tests --lib <name>` (or `--test extractor_retry`).
+The paused pass runs only those tests, not the rest of the lib suite: the 25 unit tests sit in a
+`#[cfg(feature = "paused-time-tests")] mod paused_time` inside each `mod tests` that has any, and the pass
+selects them with the `::paused_time::` filter. **Put a new `start_paused` unit test in that module**;
+`scripts/assert-paused-time-coverage.sh` (run by CI's `paused-time` job) fails if the count of
+`start_paused` tests in `crates/core/src` differs from the count that ran. `--only=suite` or `--only=paused`
+runs one half (CI runs them in separate jobs; no flag runs both, as the gate does). Measured on a worktree with a warm `target/debug` cache: ~8.6 minutes total
 (`cargo test` is the dominant cost at ~8.5 min; `fmt` and `clippy` are each under 10s once `test`
 has already built the debug artifacts) — inside the ~10-minute foreground-call budget documented
 in `CLAUDE.md`. This gate deliberately does **not** include a release build or `cargo bench`: CI's
@@ -54,6 +63,32 @@ itself was made fast enough to stay PR-blocking.
 CI runs additional checks beyond this local gate (the release build/test, the R-003 bench gate,
 eval-script guards, an ML-dependency check); a failure in any of them blocks merge. See
 [`CLAUDE.md`](CLAUDE.md) for the detailed rationale and CI configuration notes.
+
+### Integration test layout
+
+Integration tests for `lcg-core` and `lcg-service` are compiled into **one test binary per crate**
+(`crates/<crate>/tests/it/main.rs`, target name `it`), with one module per former test file. Linking
+158 separate binaries against the lbug rlib was ~20 minutes of every CI run (#945, ADR-0945).
+
+- **Add a test:** create `crates/<crate>/tests/it/<name>.rs` and add `mod <name>;` to
+  `tests/it/main.rs`. Use the shared helpers via `use crate::common;`. Do not add a new top-level
+  `tests/<name>.rs` unless one of the cases below applies.
+- **Run one module (a former test file):**
+  `cargo test --release -p lcg-core --test it -- <module>::` (likewise `-p lcg-service`).
+  A single test: `... --test it -- <module>::<test_name> --exact`.
+- **When a test must be its own standalone `tests/<name>.rs` binary:** it mutates process
+  environment variables (`set_var`/`remove_var`), relies on other process-global, once-per-process
+  state (for example `lcg_core::search_config::install`), or is named by tooling — staged by name in
+  `ci.yml`, run with `--test <name>` by the release runbook, or invoked by `windows.yml`
+  (`real_corpus_e2e`, `wal_root_migration`, `real_corpus_replay_perf`, the `mcp_real_corpus_*` e2e
+  files, `socket_service_e2e`), or needs a cargo feature that must not unify into the main test
+  build (`extractor_retry`, behind `paused-time-tests`, ADR-1021). Standalone files keep their target names.
+- **Dev-dependencies:** the test compile must reuse `cargo build --release` (CI's
+  `scripts/assert-test-build-reused.sh` fails otherwise, naming the crate). A new dev-dependency that
+  switches features on in a shared dependency needs the same features pinned in a normal dependency,
+  or must be isolated.
+- **No blanket lint allows:** `it/main.rs` carries no crate-level `allow(dead_code, unused_imports)`;
+  fix the warning where it arises.
 
 ### Checking for leaked test processes
 
@@ -332,36 +367,54 @@ If a release build fails: delete the local and remote tags (`git tag --delete vX
 `git push --delete origin vX.Y.Z`), fix the issue on a branch, merge it, then re-tag the
 corrected commit and re-push.
 
-## Published response schemas
+## Published method schemas
 
-The results of `health_check`, `knowledge_status`, `knowledge_search_passages`,
-`knowledge_find_entities`, `knowledge_find_relationships`, `knowledge_process_chunk` and
-`knowledge_lint` have a published JSON Schema in [`contract/`](contract/), shipped with each release
-([ADR-0852](docs/adr/0852-published-response-json-schemas.md); consumer docs in the
-[IPC & MCP reference](docs/ipc-mcp-reference.md#response-contract-json-schemas-issue-852)). If you change
-what one of those methods returns:
+**Every** method in the dispatch table has a published JSON Schema for its `params` and its `result`,
+and every method that streams progress also has one for its progress frames, shipped with each release
+([ADR-0852](docs/adr/0852-published-response-json-schemas.md), extended by
+[ADR-0937](docs/adr/0937-publish-params-and-result-schemas-for-every-method.md); consumer docs in the
+[IPC & MCP reference](docs/ipc-mcp-reference.md#response-contract-json-schemas-issues-852-and-937)).
+`crates/core/tests/it/contract_completeness.rs` fails, naming the method, when one is missing.
 
-1. **Update the schema-only mirror** in [`crates/core/src/contract/`](crates/core/src/contract/)
+**Adding a method** (a new arm in `handlers::handle`) therefore needs, besides the handler and the MCP
+tool entry:
+
+1. **A row in `crates/core/src/methods.rs`**: the method name, every top-level param the handler reads
+   (aliases included) and whether it streams. This row drives `Method not found`, unknown-param
+   warnings and `_strict` rejection. `method_table.rs` fails when the table and the dispatch arms
+   disagree, or when a handler body reads a literal param the row does not list.
+2. **The params schema**: the MCP registry entry in `crates/service/src/mcp/tools.rs` (its `input_schema`
+   properties must equal the row's `params`; `params_contract` tests it) and the regenerated
+   `contract/params/<method>.params.schema.json`
+   (`LCG_UPDATE_CONTRACT=1 cargo test -p lcg-service params_contract`).
+3. **The result schema** and, if it streams, **the progress schema**: a schema-only mirror in
+   [`crates/core/src/contract/`](crates/core/src/contract/), registered in its area module's `schemas()`
    (the handlers build responses with `json!`, so the schema types are separate and are *not* used on the
    dispatch path). Required means "always emitted"; use `Option` with `skip_serializing_if` for a field
    that is sometimes omitted, and `Nullable<T>` for one that is always emitted but may be `null`. Do not
-   add `deny_unknown_fields`.
-2. **Regenerate and commit** the schemas: `LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib contract::`.
-   Never edit `contract/*.schema.json` by hand; the `committed_schemas_match_generated` test fails on drift.
-3. **Cover the new shape** in `crates/core/tests/contract_schemas.rs`: make a real handler call that
+   add `deny_unknown_fields`. Use the `ZonelessTimestamp` / `OffsetTimestamp` / `SourceDescription`
+   format types for fields whose real output you have checked. `warnings` is added to every result
+   schema for you.
+4. **Regenerate and commit**: `LCG_UPDATE_CONTRACT=1 cargo test -p lcg-core --lib committed_schemas_match_generated`.
+   Never edit `contract/**/*.schema.json` by hand; the drift tests fail on a stale file.
+5. **Cover the new shape** in a `crates/core/tests/it/contract_*.rs` file: make a real handler call that
    produces it (a conditional field needs a call that triggers the condition) and, for a new field a
    consumer will read, add a drift check that renames or retypes it and asserts the schema rejects it.
-   A response that no longer validates fails this suite, naming the method and the JSON path.
-4. **Record it in a changelog fragment**, `changelog.d/<issue>-<slug>.md`, under `### Response schemas`
+   For progress frames, capture the real frames through a `progress_tx` channel. A response that no
+   longer validates fails this suite, naming the method and the JSON path.
+6. **Record it in a changelog fragment**, `changelog.d/<issue>-<slug>.md`, under `### Response schemas`
    (see "Changelog fragments" above). CI fails a PR that touches `contract/` without adding or editing
    a fragment (or, during the transition, editing `CHANGELOG.md`).
+
+If you change what an existing method reads or returns, update its table row, registry entry and mirror
+the same way.
 
 **What is breaking.** The schemas describe what lcg emits and consumers read it, so judge a change
 from the reader's side. Removing or renaming a field, widening a type (`string` to `string|null`,
 `integer` to `number`), making an always-present field optional, or adding an alternative to a
 `oneOf`/`anyOf` is breaking for consumers: say **BREAKING** in the changelog entry. Adding an
 optional field, narrowing a type (`string|null` to `string`) or making an optional field always
-present is not. Adding a method to the covered set is additive.
+present is not. Adding a method is additive.
 
 ## Questions
 

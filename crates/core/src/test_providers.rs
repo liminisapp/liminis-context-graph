@@ -3,7 +3,7 @@
 //! Selected only by the explicit `--embedder test` / `--extractor test` service flags — never
 //! from the environment, a config file or a fallback. The contract (fact-line grammar and
 //! embedder guarantees) is published in `docs/test-providers.md`, and every example in that
-//! document is executed by `crates/core/tests/test_providers_contract.rs`.
+//! document is executed by `crates/core/tests/it/test_providers_contract.rs`.
 //!
 //! * [`TestEmbedder`] — a signed, hashed bag of words plus character trigrams, L2-normalised.
 //!   Texts that share words are close; unrelated texts are not. Accumulation is exact integer
@@ -306,6 +306,11 @@ fn dedup_key(name: &str) -> String {
 }
 
 impl Extractor for TestExtractor {
+    /// Deterministic and offline (issue #998): the same body always extracts the same facts.
+    fn extraction_identity(&self) -> Option<String> {
+        Some("test".to_string())
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,

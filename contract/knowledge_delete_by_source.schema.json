@@ -1,0 +1,67 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_delete_by_source: episodes deleted and orphaned entities reported.",
+  "properties": {
+    "deleted_count": {
+      "description": "Number of episodes deleted (`deleted_uuids.len()`); `0` when none matched.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "deleted_uuids": {
+      "description": "UUIDs of the deleted episodes.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "orphaned_entity_count": {
+      "description": "Number of entities left with no mentioning episode (`orphaned_entity_uuids.len()`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "orphaned_entity_uuids": {
+      "description": "UUIDs of the entities the delete left with no mentioning episode. They remain in the\ngraph unless `prune_orphans` was set.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "pruned_edge_count": {
+      "description": "Relationships deleted because they were left with no episodes by `prune_orphans`; `0` when\nit was not requested.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pruned_entity_count": {
+      "description": "Entities deleted by `prune_orphans`; `0` when it was not requested.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "source_file": {
+      "description": "The `source_file` the request named, echoed.",
+      "type": "string"
+    },
+    "success": {
+      "description": "Always `true`; failures are JSON-RPC errors.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "source_file",
+    "deleted_count",
+    "deleted_uuids",
+    "orphaned_entity_count",
+    "orphaned_entity_uuids",
+    "pruned_entity_count",
+    "pruned_edge_count"
+  ],
+  "title": "knowledge_delete_by_source result",
+  "type": "object"
+}

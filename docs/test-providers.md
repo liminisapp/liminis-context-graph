@@ -16,7 +16,7 @@ liminis-context-graph --mcp-stdio --embedder test --extractor test # MCP over st
 ```
 
 Everything in this page is a **stable contract**: every example below is executed by lcg's own test
-suite (`crates/core/tests/test_providers_contract.rs`), so a change that alters documented
+suite (`crates/core/tests/it/test_providers_contract.rs`), so a change that alters documented
 behaviour fails lcg's CI.
 
 ## Switching it on, and knowing it is on

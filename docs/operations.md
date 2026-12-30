@@ -24,7 +24,9 @@ Everything the service manages lives under `.lcg/` in the workspace:
 ├── identity-set/             # per-group identity-bearing type stamps (issue #616)
 │   └── <group_id>.json      #   which entity types were `identity: true` when the group's
 │                            #   entities were extracted; only written once a group uses the flag
-└── service.sock            # JSON-RPC 2.0 endpoint while the service runs
+├── service.sock            # JSON-RPC 2.0 endpoint while the service runs
+├── service.token           # only with --listen-tcp: the TCP auth token, mode 0600 (issue #1042)
+└── service.tcp.json        # only with --listen-tcp: bound address, port, token-file path; never the token
 ```
 
 **The write-ahead log is the source of truth — and it's just JSON.** Every mutation is appended
@@ -273,7 +275,7 @@ the running embedder — a database-side check, not a property of the WAL or the
   identical samples. Use `LCG_REPLAY_FAILURE_SAMPLES` to control how many distinct failing
   lines are retained per replay.
 
-See [Configuration](configuration.md) for the full set of `LCG_WAL_*`/`LCG_REPLAY_*` environment
+See [Configuration](configuration.md#environment-variables) for the full set of `LCG_WAL_*`/`LCG_REPLAY_*` environment
 variables, and [IPC & MCP Reference](ipc-mcp-reference.md#mcp-over-stdio-transport) for the
 `knowledge_rebuild_from_wal` non-empty-database refusal behavior in detail.
 
@@ -310,10 +312,16 @@ field of its own) before treating the service as ready.
 **`busy` is alive, not dead.** `health_check` never waits on the write lock: while a write is
 pending or in progress — above all a long `knowledge_rebuild_from_wal` — it answers immediately
 with `{"ok": true, "healthy": false, "state": "busy", "ready_for_reads": true,
-"activity": "rebuilding" | "writing"}`, and for a rebuild job also `job_id` and `progress`
-(mutations replayed, WAL files processed/total, elapsed seconds). Keep polling on `busy`;
+"activity": "rebuilding" | "ingesting" | "writing"}`, and for a rebuild job also `job_id` and
+`progress` (mutations replayed, WAL files processed/total, elapsed seconds). A detached ingest job
+(`knowledge_process_batch` with `detach: true`, #1039) reports `activity: "ingesting"` with its
+`job_id` and `progress` (`done`, `total`, `elapsed_seconds`) for the whole run, which can last
+hours, even while it is only extracting and the write lock is free; `knowledge_status` shows the
+same fields. Keep polling on `busy`;
 **do not restart the service** — a restart mid-rebuild
-discards the replay and starts it over, so on a large corpus the rebuild never completes (#612).
+discards the replay and starts it over, so on a large corpus the rebuild never completes (#612). A
+restart also loses a detached ingest job (its committed items stay; the host resubmits the same
+batch and sees `job_not_found` for the old id).
 Supervisor liveness probes should treat any response with `ok: true` as alive, gate write readiness
 on `healthy: true`, and gate read availability on `ready_for_reads: true` (which stays `true` while
 `busy`, because reads do not take the write lock). The four outcomes are: `busy` = alive, reads
@@ -321,6 +329,135 @@ served, not ready for writes; `healthy` = alive, ready; `degraded` = alive but u
 (`ready_for_reads: false`); no answer = dead or wedged. See
 [ADR-0855](adr/0855-health-check-ready-for-reads.md). Full contract:
 [IPC reference: Health check contract](ipc-mcp-reference.md#health-check-contract).
+
+**Loopback TCP shares these semantics.** With `--listen-tcp`, the TCP listener is bound just
+before the socket, also before the database opens, so an authenticated TCP client reaches
+`health_check` and the recovery methods while the service is degraded, and its requests also queue
+until startup work has finished. Poll `health_check` over TCP the same way.
+
+## Loopback TCP listener: threat model
+
+`--listen-tcp` (issue #1042, [ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md))
+exists for clients the Unix socket cannot serve, above all sandboxed macOS apps, and replaces the
+hand-made `socat` bridge such apps needed. Turning it on changes who can reach the service:
+
+- **Whoever can read the token file can connect, with the full method surface.** Any local
+  process, under any user, can open a loopback TCP port; the token is the only gate. An
+  authenticated connection can call every method a socket client can (reads, writes, admin,
+  `knowledge_query_cypher`, `knowledge_close`). There is one token per service and no per-client
+  identity. Restrict it the same ways as the socket: `--writable-groups` applies to TCP clients
+  identically, and a client that should only read should go through an MCP helper with
+  `--scope=read`.
+- **The socket's filesystem check does not apply to TCP clients.** The socket is protected by the
+  permissions of `.lcg/`; a TCP client is not. Keep the token file `0600` and in a directory only
+  the intended users can read. The service refuses to start with a token file that other users can
+  read, and never tightens it for you, because it may already have been read.
+- **No TLS.** The listener accepts only loopback addresses (`127.0.0.0/8`, `::1`) and never binds
+  a wildcard or a network interface, so traffic never leaves the machine. Remote access is not
+  supported.
+- **Browsers and DNS rebinding are refused.** A web page can make a browser send a request to
+  `127.0.0.1:<port>`, including through a DNS-rebinding hostname. The first line of every TCP
+  connection must be a JSON `auth` request carrying a proof made with the token, which a page
+  cannot read, so a browser's `POST / HTTP/1.1` or `GET /` is refused (`-32008`) and the connection
+  closed before anything runs.
+- **The token never crosses the connection, and clients authenticate the service.** The
+  handshake is a mutual challenge-response (see
+  [IPC reference: Loopback TCP](ipc-mcp-reference.md#loopback-tcp-issue-1042)). The server sends a
+  fresh nonce. The client answers with an HMAC-SHA256, keyed with the token, of the port it
+  dialled and both nonces. The server answers with its own HMAC over its own bound port and both
+  nonces, which the client checks before sending any request. So:
+  - **A port squatter cannot learn the token or relay a session.** While the service is
+    not running (stopped, crashed, or not yet started), any local process can bind its loopback
+    port. On its own, a squatter cannot produce a valid server proof, so a client that connects
+    to it sends neither the token nor any request, and fails with "endpoint … is not the lcg
+    service holding the token". What it sees, a client nonce and a proof bound to its own nonce,
+    cannot be turned into the token or replayed, since the service greets every connection with a
+    fresh nonce. **Both proofs also cover the port.** The client uses the port it dialled, the
+    service its own bound port. So a squatter that relays the handshake to the real service on
+    another port fails: the service refuses the client's proof (`auth_failed`), and a proof from
+    the service would not match the port the client dialled. The usual way this would arise is a
+    port-`0` service that crashed and was restarted on a new port, while a client still dials the
+    old port from a stale endpoint file; that client now gets an authentication failure, not a
+    relayed session. **Residual:** only the port is bound, not the address. A relay on the same
+    port at another loopback address (a stale file naming `127.0.0.2:P` while the service now
+    listens on `127.0.0.1:P`) is not detected. A fixed address and port, as recommended for
+    sandboxed apps, rules this out; with port `0`, re-read the endpoint file before every dial.
+  - **What remains.** A squatter can still make a client fail to connect while it holds the port.
+    It can also observe that a client tried to connect. A fixed port or a stale endpoint file
+    makes the port easy to find, so running the service under a supervisor that restarts it at
+    once (a LaunchAgent or systemd unit) still keeps the port from being free for long.
+  - **The service holds the token itself.** It needs the token to compute HMACs, so it keeps it
+    in memory for its lifetime (never logged, never sent). Anyone who can read the daemon's
+    memory can already read its token file.
+  - **Requests after the handshake are not encrypted or MAC'd.** The handshake authenticates the
+    peer at connect time, not each message. Apart from the residual relay case above, only a process that
+    can read loopback traffic or the service's memory could see or alter later traffic, and such
+    a process can already read the token file.
+  - **Clients must check the server proof.** The bundled attached helper (`--connect tcp://…`)
+    does. A hand-written client that skips the check also sends its *requests* to a squatter that
+    answers by itself; it still never sends the token. A client that proves for a port other than
+    the one it dialled loses the relay protection.
+- **Unauthenticated connections are bounded, which lets a local process block the listener.**
+  Before authenticating, a connection may send one line of at most 4096 bytes, within 10 seconds,
+  and at most 64 connections may be waiting at once (more are closed at accept and logged as
+  `auth_backlog`). The cap is one pool for the whole listener, so any local process, under any
+  user and without the token, can hold all 64 slots by opening idle connections and reopening
+  them every 10 seconds. While it does, every other TCP client, including the intended app and
+  its MCP helper, is refused at accept. It cannot read or change anything, and the listener
+  recovers when it stops; the Unix socket is unaffected. A run of `auth_backlog` lines in the log
+  is the sign. A wrong token closes the connection. Retries are not rate-limited; a generated
+  token carries 256 random bits, so guessing it is not a practical attack (a hand-written token
+  should be as long and random).
+- **Refusals are logged, never the token.** Each refused connection is logged as
+  `tcp connection from <peer> refused: <reason>` (`auth_required`, `auth_failed`, `auth_timeout`,
+  `closed_before_auth`, `auth_backlog`). Neither the expected nor a presented token is ever logged,
+  put in an error, or written to the endpoint file.
+- **The refusal log is rate-limited.** Any local process can open and close connections in a
+  tight loop without the token, so the daemon logs at most 10 refusal lines per 10-second window.
+  The rest are counted by reason and reported as one summary line
+  (`further tcp connection refusals not logged individually … auth_backlog=N …`) at the first
+  refusal of a later window. A flood therefore cannot grow a file-backed stderr log at the
+  attacker's connection rate; a summary line is itself the sign of one. The counts are not
+  flushed on a timer or at shutdown: if a flood stops and no later refusal arrives, its
+  suppressed refusals are never logged, so ten refusal lines in one window can be the only trace
+  of a larger flood.
+
+**Rotating the token.** The token is read once at startup and kept across restarts. To rotate:
+
+1. Stop the service.
+2. Delete the token file (a new one is generated at the next start), or write your own:
+   `umask 077; openssl rand -hex 32 > .lcg/service.token`.
+3. Start the service, and give clients the new token (they re-read the file; an attached
+   `--connect tcp://…` helper re-reads it on every dial).
+
+Connections authenticated before the restart are closed by it; after it, the old token is refused
+with `auth_failed`. The service does not watch the file: replacing it while the service runs has
+no effect until a restart.
+
+**Confirming it is off.** Without `--listen-tcp` and `LCG_LISTEN_TCP`, the service binds no TCP
+port and creates no token or endpoint file. The startup log has a `listening on tcp …` line only
+when the listener is on, and `.lcg/service.tcp.json` exists only while it runs. The
+`tcp_listener` feature in `knowledge_capabilities` reports that the build supports the listener,
+not that it is enabled.
+
+**A machine-wide service for several clients.** Run one daemon from a fixed location rather than a
+per-project working directory, so every client finds it:
+
+```sh
+export LCG_SOCKET_PATH="$HOME/.lcg/service.sock"     # socket
+#  → token file    $HOME/.lcg/service.token          (beside the socket by default)
+#  → endpoint file $HOME/.lcg/service.tcp.json       (always beside the socket)
+liminis-context-graph --listen-tcp 127.0.0.1:44100
+```
+
+The database and WAL still default to `.lcg/` under the working directory, so also set
+`LCG_DB_PATH` and `LCG_WAL_DIR` (or start the daemon from the directory that holds the workspace).
+Use a **fixed port** when a client cannot read the endpoint file (a sandboxed app) or is an
+attached MCP helper (`--connect tcp://127.0.0.1:44100`), since port `0` changes on each restart.
+To let a sandboxed app read the token, put the token file where the app may read it with
+`--tcp-token-file` (see the [integrator guide](integrator-guide.md#sandboxed-macos-apps-replacing-a-socat-bridge)).
+Supervising the daemon (a LaunchAgent, a systemd user unit) is up to you; a LaunchAgent's
+`ProgramArguments` would carry the same flags and its `EnvironmentVariables` the same variables.
 
 ## Memory sizing in containers
 
@@ -355,7 +492,7 @@ LCG_BUFFER_POOL_BYTES=2GiB LCG_MAX_THREADS=2 liminis-context-graph ...
   failure this setting exists to prevent.
 - **Too small a pool.** lbug enforces its own minimum; if it refuses to open, the error names
   `LCG_BUFFER_POOL_BYTES` and the configured value. Raise or unset the variable.
-- **It applies everywhere the DB is opened**, including recovery, rebuild, `knowledge_clear` and
+- **It applies everywhere the DB is opened**, including recovery, rebuild, `knowledge_clear_all` and
   the validation open performed by workspace migration — a very small pool can therefore also fail
   a migration.
 
@@ -384,6 +521,18 @@ extractor additionally judges each surviving candidate (`LCG_DEDUP_LLM`, off by 
 `LCG_DEDUP_LLM` is on but no extraction provider is configured the field reads `"veto-only"` and
 startup logged a warning. The same mode is logged once at startup as `dedup: mode=…`; per-chunk
 path counts are on `knowledge_process_chunk`'s `dedup_paths`.
+
+**`consolidation_concurrency`** (integer 1–32, always present, including when degraded) — the
+effective `LCG_CONSOLIDATION_CONCURRENCY` (issue #1012,
+[ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)): how many summary
+consolidations for different entities one unit's resolution step runs at once. It is read when
+the status call runs, the same way the next unit will read it, so it confirms what a change to the
+variable will do. The graph never depends on it. If consolidation calls per minute stay flat on a
+rebuild while units merge into several entities, check this first; if the backend is
+throttling (429/503/529), the extractor retries with backoff (`LCG_EXTRACTION_RETRIES`) and reports each
+retry as an `llm_retry` event ([Telemetry](telemetry.md#llm_retry)); a steady stream of them, or any
+`give_up`, means lowering this or `LCG_EXTRACTION_CONCURRENCY`, since a consolidation that still fails
+after its retries falls back to the bounded merge.
 
 The veto also keeps distinct short all-caps codes apart (issue #666,
 [ADR-0666](adr/0666-exact-graph-match-and-uuid-self-loop-guard.md)): `ACDS` / `ACDM`, `UK` / `USA`
@@ -446,6 +595,33 @@ value: it is stripped from every WAL record at write time and recomputed on repl
 pass, one statement per row. The post-replay backfill after every rebuild/recovery covers
 `kind IS NULL OR lookup_key IS NULL`. **Downgrade is unsupported:** a pre-#615 binary cannot replay
 a WAL written after this change.
+
+**The aliases column and downgrade (issue #959).** On the first start after upgrading to the release
+that ships entity aliases (a minor release), `schema::migrate` adds the nullable `Entity.aliases`
+column with the same probe-then-`ALTER` step as the other additive columns. There is no backfill:
+NULL reads as an empty list, so an existing database opens and every entity reads `aliases: []`,
+and a WAL written before the change replays with empty aliases. An entity with aliases is logged
+with a statement that names the column; an entity without is logged exactly as before, so a graph
+that never gets an alias keeps a WAL an older binary can rebuild from. **Once any alias exists,
+downgrade is unsupported:** an older binary cannot rebuild from that WAL or from a
+`knowledge_dump_wal` of the graph, because the `CREATE`/`MERGE` naming `aliases` fails to prepare
+and batched replay drops every row sharing the template (the same property as the `source_file` and
+`origin` columns, [ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md) §7). Rebuilding from a WAL that
+predates the aliases is safe. See [ADR-0959](adr/0959-entity-aliases.md).
+
+Per-chunk alias resolution is visible in `knowledge_process_chunk`'s `dedup_paths.alias` and
+`dedup_paths.alias_ambiguous`. A rising `alias_ambiguous` means two entities hold the same alias;
+find them with `knowledge_list_entities` (`fields` includes `aliases`) and merge the duplicates with
+`knowledge_merge_entities`.
+
+Concurrent ingests re-check new entities under the write lock at commit
+([ADR-1005](adr/1005-commit-time-exact-name-re-resolution.md)). `dedup_paths.commit_rebind` counts
+new entities bound to an entity a concurrent ingest had just created, so no exact-name duplicate was
+made; it is `0` for one request at a time. A non-zero `dedup_paths.commit_rebind_ambiguous` means
+two or more committed entities already hold the name or alias (existing duplicates): nothing was
+bound, a further entity was inserted, and the duplicates are worth merging with
+`knowledge_merge_entities`. Near-duplicates that only embedding similarity or the LLM judge would
+catch can still be created by concurrent ingests.
 
 **`name_index_trusted`** (boolean) and **`name_index_fallback_scans`** (integer) — field names
 kept for wire compatibility, but re-backed by the `Entity.lookup_key` secondary ART index

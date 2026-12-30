@@ -3,6 +3,7 @@
 **Status**: Accepted
 **Date**: 2026-08-04
 **Issues**: #341
+**Amended by**: [ADR-1021](1021-one-feature-set-for-release-and-test-builds.md) — the test compile now reuses the release build (same feature set), the `test` job's post-suite checks moved to a sibling `post-test-checks` job, and the shipped binary is hash-checked end to end. `build-release` is still the only builder.
 
 ## Context
 
@@ -339,3 +340,10 @@ CI. The equivalent demonstration is the self-test's coloured-log and negative-co
 
 **Unchanged:** `build-release` remains the only full compile and only `lbug-cache-*` writer; the
 e2e artifact is still six binaries; the same tests, clippy, R-003 gate and linkage assertion run.
+
+**Amendment (#1058, ADR-1021).** One job now builds without restoring `build-release`'s output: the
+`paused-time` job compiles lcg-core and tokio's closure with the `paused-time-tests` feature in the debug
+profile. That is a different feature set, so nothing in `target/release` could be reused by it, and
+keeping the build in `build-release` put it on the critical path. It runs in parallel with `build-release`
+(it does not wait for it), uses no cached `target/`, and fetches the lbug prebuilt with retries (ADR-0690).
+Every other job still takes its binaries from `build-release`.

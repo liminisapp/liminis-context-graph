@@ -1,0 +1,141 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/EntityClassifyingFrame"
+    },
+    {
+      "$ref": "#/definitions/EntityWritingStartFrame"
+    },
+    {
+      "$ref": "#/definitions/EntityWritingFrame"
+    },
+    {
+      "$ref": "#/definitions/EntityRestampingFrame"
+    }
+  ],
+  "definitions": {
+    "EntityClassifyingFrame": {
+      "description": "The classification pass over entities, in LLM batches: sent once with `processed: 0`, then\nevery 5000 entities.",
+      "properties": {
+        "phase": {
+          "const": "classifying",
+          "description": "Always `classifying`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "EntityRestampingFrame": {
+      "description": "The ancestor-label re-stamp pass (only when the ontology declares a hierarchy): sent once\nwithout counters when the pass starts, then every 5000 entities with `processed` and `total`.",
+      "properties": {
+        "phase": {
+          "const": "restamping",
+          "description": "Always `restamping`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Entities done so far; absent on the opening frame.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Typed entities to re-stamp; absent on the opening frame.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "EntityWritingFrame": {
+      "description": "The label write pass, in batches: sent every 5000 mutations.",
+      "properties": {
+        "phase": {
+          "const": "writing",
+          "description": "Always `writing`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "EntityWritingStartFrame": {
+      "description": "The label write pass is starting.",
+      "properties": {
+        "phase": {
+          "const": "writing",
+          "description": "Always `writing`.",
+          "type": "string"
+        },
+        "total_mutations": {
+          "description": "How many mutations the phase will apply.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "total_mutations"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_reprocess_entity_types: `classifying`, `writing`, `restamping`.",
+  "title": "knowledge_reprocess_entity_types progress frame"
+}

@@ -54,6 +54,8 @@ pub struct EpisodeProvenance {
     pub episodes: Vec<LiveEpisode>,
     /// `true` when the cap removed at least one live episode.
     pub truncated: bool,
+    /// Total live mentioning episodes before the cap (issue #1033: `mention_count`).
+    pub total: usize,
 }
 
 impl EpisodeProvenance {
@@ -64,11 +66,13 @@ impl EpisodeProvenance {
                 .cmp(&a.created_at_us)
                 .then_with(|| b.uuid.cmp(&a.uuid))
         });
-        let truncated = live.len() > cap;
+        let total = live.len();
+        let truncated = total > cap;
         live.truncate(cap);
         Self {
             episodes: live,
             truncated,
+            total,
         }
     }
 }
@@ -111,8 +115,12 @@ impl Support {
             .map(|e| &e.source_description)
             .collect::<Vec<_>>());
         v["source_files"] = json!(files);
+        // Lean reads (issue #1033): the live total, and the same cut flag under the name every
+        // other entity read uses. `episodes_truncated` stays for existing callers.
+        v["mention_count"] = json!(p.total);
         if p.truncated {
             v["episodes_truncated"] = json!(true);
+            v["mentions_truncated"] = json!(true);
         }
     }
 }
@@ -220,7 +228,14 @@ pub fn entity_support(
     filter: Option<&[Origin]>,
     as_of_us: i64,
 ) -> Result<HashMap<String, Support>, Error> {
-    entity_support_with_episodes(conn, entity_uuids, filter, as_of_us, false)
+    entity_support_with_episodes(
+        conn,
+        entity_uuids,
+        filter,
+        as_of_us,
+        false,
+        ENTITY_EPISODE_CAP,
+    )
 }
 
 /// [`entity_support`], optionally also collecting each entity's live mentioning episodes
@@ -232,6 +247,7 @@ pub fn entity_support_with_episodes(
     filter: Option<&[Origin]>,
     as_of_us: i64,
     collect_episodes: bool,
+    episode_cap: usize,
 ) -> Result<HashMap<String, Support>, Error> {
     let rows = conn.entity_mention_rows(entity_uuids)?;
     Ok(support_from_mention_rows(
@@ -240,6 +256,7 @@ pub fn entity_support_with_episodes(
         filter,
         as_of_us,
         collect_episodes,
+        episode_cap,
     ))
 }
 
@@ -249,6 +266,7 @@ fn support_from_mention_rows(
     filter: Option<&[Origin]>,
     as_of_us: i64,
     collect_episodes: bool,
+    episode_cap: usize,
 ) -> HashMap<String, Support> {
     let mut tallies: HashMap<&str, SupportTally> = HashMap::new();
     let mut live_eps: HashMap<&str, Vec<LiveEpisode>> = HashMap::new();
@@ -290,7 +308,7 @@ fn support_from_mention_rows(
         let episodes = collect_episodes.then(|| {
             EpisodeProvenance::from_live(
                 live_eps.remove(u.as_str()).unwrap_or_default(),
-                ENTITY_EPISODE_CAP,
+                episode_cap,
             )
         });
         out.insert(
@@ -350,7 +368,8 @@ mod tests {
     #[test]
     fn flag_off_collects_no_episodes() {
         let rows = vec![row("e", "a", 1, None, None)];
-        let out = support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, false);
+        let out =
+            support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, false, ENTITY_EPISODE_CAP);
         assert!(out["e"].episodes.is_none());
         let mut v = json!({"episode_uuids": [], "source_descriptions": []});
         out["e"].annotate_provenance(&mut v);
@@ -364,7 +383,8 @@ mod tests {
             row("e", "b", 20, None, Some("b.md")),
             row("e", "c", 30, Some(50), Some("c.md")), // superseded at 50 <= now 100
         ];
-        let out = support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true);
+        let out =
+            support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true, ENTITY_EPISODE_CAP);
         let mut v = json!({});
         out["e"].annotate_provenance(&mut v);
         assert_eq!(v["episode_uuids"], json!(["b", "a"]));
@@ -381,7 +401,8 @@ mod tests {
             row("e", "c", 30, None, Some("x.md")),
             row("e", "d", 40, None, Some("")),
         ];
-        let out = support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true);
+        let out =
+            support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true, ENTITY_EPISODE_CAP);
         let mut v = json!({});
         out["e"].annotate_provenance(&mut v);
         assert_eq!(v["episode_uuids"].as_array().unwrap().len(), 4);
@@ -395,7 +416,8 @@ mod tests {
         let rows: Vec<MentionRow> = (0..n)
             .map(|i| row("e", &format!("ep{i:03}"), 5, None, None))
             .collect();
-        let out = support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true);
+        let out =
+            support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true, ENTITY_EPISODE_CAP);
         let p = out["e"].episodes.as_ref().unwrap();
         assert_eq!(p.episodes.len(), ENTITY_EPISODE_CAP);
         assert!(p.truncated);
@@ -411,14 +433,22 @@ mod tests {
         let rows: Vec<MentionRow> = (0..ENTITY_EPISODE_CAP)
             .map(|i| row("e", &format!("ep{i:03}"), i as i64, None, None))
             .collect();
-        let out = support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true);
+        let out =
+            support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true, ENTITY_EPISODE_CAP);
         assert!(!out["e"].episodes.as_ref().unwrap().truncated);
     }
 
     #[test]
     fn entity_without_live_episodes_gets_empty_lists() {
         let rows = vec![row("e", "a", 1, Some(2), None)];
-        let out = support_from_mention_rows(&rows, &uuids(&["e", "other"]), None, 100, true);
+        let out = support_from_mention_rows(
+            &rows,
+            &uuids(&["e", "other"]),
+            None,
+            100,
+            true,
+            ENTITY_EPISODE_CAP,
+        );
         for k in ["e", "other"] {
             let mut v = json!({});
             out[k].annotate_provenance(&mut v);
@@ -434,7 +464,8 @@ mod tests {
             revision_row("e", "committed", 30, Some(50)),
             revision_row("e", "future-commit", 40, Some(500)),
         ];
-        let out = support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true);
+        let out =
+            support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true, ENTITY_EPISODE_CAP);
         let mut v = json!({});
         out["e"].annotate_provenance(&mut v);
         assert_eq!(v["episode_uuids"], json!(["committed", "live"]));
@@ -445,14 +476,28 @@ mod tests {
     #[test]
     fn entity_with_only_pending_episodes_is_empty_until_commit() {
         let pending = vec![revision_row("e", "p", 10, None)];
-        let out = support_from_mention_rows(&pending, &uuids(&["e"]), None, 100, true);
+        let out = support_from_mention_rows(
+            &pending,
+            &uuids(&["e"]),
+            None,
+            100,
+            true,
+            ENTITY_EPISODE_CAP,
+        );
         let mut v = json!({});
         out["e"].annotate_provenance(&mut v);
         assert_eq!(v["episode_uuids"], json!([]));
         assert_eq!(out["e"].support["primary"], json!(0));
 
         let committed = vec![revision_row("e", "p", 10, Some(60))];
-        let out = support_from_mention_rows(&committed, &uuids(&["e"]), None, 100, true);
+        let out = support_from_mention_rows(
+            &committed,
+            &uuids(&["e"]),
+            None,
+            100,
+            true,
+            ENTITY_EPISODE_CAP,
+        );
         let mut v = json!({});
         out["e"].annotate_provenance(&mut v);
         assert_eq!(v["episode_uuids"], json!(["p"]));
@@ -466,7 +511,8 @@ mod tests {
             .map(|i| row("e", &format!("live{i:03}"), i as i64, None, None))
             .collect();
         rows.extend((0..10).map(|i| revision_row("e", &format!("pend{i}"), 1_000 + i, None)));
-        let out = support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true);
+        let out =
+            support_from_mention_rows(&rows, &uuids(&["e"]), None, 100, true, ENTITY_EPISODE_CAP);
         let p = out["e"].episodes.as_ref().unwrap();
         assert_eq!(p.episodes.len(), ENTITY_EPISODE_CAP);
         assert!(!p.truncated);

@@ -8,13 +8,14 @@ use chrono::DateTime;
 use crate::{
     app_state::{build_indices_once, load_db, AppState, OntologyDriftState},
     canonicalize::build_alias_map_directed,
+    consolidation::MergeStep,
     db::Db,
     dedup_adapter::{pair_from, DedupMode},
     dedup_judge::{DedupVerdict, DuplicatePair},
     embedder::EmbedRole,
     error::{is_missing_index_error, Error, MISSING_INDEX_USER_MSG},
     extractor::ExtractOptions,
-    ontology::{normalize_entity_type, normalize_relation_type, OntologyMode},
+    ontology::{normalize_entity_type, normalize_relation_type, Ontology, OntologyMode},
     ontology_sidecar,
     prompts::normalize_name,
     reprocess_relations::UNCLASSIFIED,
@@ -30,6 +31,11 @@ use crate::{
 /// struct without reshaping call sites. Each extracted entity increments exactly one of
 /// `exact_name`, `embedding_merge`, `vetoed`, `adapter_rejected`, `llm_confirmed`, `llm_rejected`, `llm_unavailable`, or none (a plain insert with no
 /// above-threshold candidate); `salvage_vetoed` counts off-list edge endpoints, not entities.
+///
+/// `short_name` (#958) is the exception to "one path per entity": a first-name mention resolved
+/// to a full-name entity in the same episode never reaches Phase B, so it increments only
+/// `short_name`. `short_name_ambiguous` counts short names *skipped* — they stay in the batch and
+/// still resolve through one of the paths above.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DedupPathCounts {
     /// Merged via the exact case-insensitive name match (no veto, no adapter).
@@ -53,6 +59,195 @@ pub struct DedupPathCounts {
     pub llm_unavailable: usize,
     /// Off-list edge endpoints whose above-threshold salvage candidates were all vetoed.
     pub salvage_vetoed: usize,
+    /// Short-name mentions merged into the one same-type, same-episode entity whose name they
+    /// are a whole-token prefix of (#958). Counted once per merged short-name entity.
+    pub short_name: usize,
+    /// Short-name entities left alone because two or more distinct longer names qualified, or
+    /// the short name is shared with an entity of another type (#958). Counted once per entity.
+    pub short_name_ambiguous: usize,
+    /// Short-name mentions merged into the one same-type entity, mentioned by a live episode of
+    /// the *same document*, whose name they are a strict whole-token prefix of (#973). A Phase B
+    /// decision (not a pre-Phase-B rewrite): skips the veto, embedding and LLM steps and records
+    /// no alias. Counted once per merged entity.
+    pub short_name_document: usize,
+    /// Resolved through exactly one entity's alias (#959): an alias recorded by a merge of
+    /// entities, a `same_as` correction, or the host — or a name merged away into a live survivor
+    /// (followed through `merged_into`). Skips the embedding, veto and LLM steps.
+    pub alias: usize,
+    /// The incoming name matched the alias of more than one entity of its kind, so nothing was
+    /// merged and the entity was inserted (#959). Counted once per incoming entity.
+    pub alias_ambiguous: usize,
+    /// Entities Phase B classed as new that the write-lock re-check bound to the one live
+    /// committed entity now holding their name or alias (#1005, ADR-1005): a concurrent ingest
+    /// committed it after this chunk's lock-free resolution. An *overlay* on the paths above, not
+    /// an exclusive one — the entity also counted whichever path classed it new (or none).
+    pub commit_rebind: usize,
+    /// Entities the commit-time re-check found several live committed holders for (#1005). Nothing
+    /// is bound — the entity is inserted as before. An entity already counted in `alias_ambiguous`
+    /// by Phase B is not counted again when only alias holders are involved.
+    pub commit_rebind_ambiguous: usize,
+}
+
+/// Summing is defined here, once. The destructure has no `..`, so a counter added to
+/// [`DedupPathCounts`] (for example `short_name_document`, #973) does not compile until it is
+/// added below, and `knowledge_process_document` then reports it with no change to document
+/// ingest (#976).
+impl std::ops::AddAssign for DedupPathCounts {
+    fn add_assign(&mut self, rhs: Self) {
+        let DedupPathCounts {
+            exact_name,
+            embedding_merge,
+            vetoed,
+            adapter_rejected,
+            llm_confirmed,
+            llm_rejected,
+            llm_unavailable,
+            salvage_vetoed,
+            short_name,
+            short_name_ambiguous,
+            short_name_document,
+            alias,
+            alias_ambiguous,
+            commit_rebind,
+            commit_rebind_ambiguous,
+        } = rhs;
+        self.exact_name += exact_name;
+        self.embedding_merge += embedding_merge;
+        self.vetoed += vetoed;
+        self.adapter_rejected += adapter_rejected;
+        self.llm_confirmed += llm_confirmed;
+        self.llm_rejected += llm_rejected;
+        self.llm_unavailable += llm_unavailable;
+        self.salvage_vetoed += salvage_vetoed;
+        self.short_name += short_name;
+        self.short_name_ambiguous += short_name_ambiguous;
+        self.short_name_document += short_name_document;
+        self.alias += alias;
+        self.alias_ambiguous += alias_ambiguous;
+        self.commit_rebind += commit_rebind;
+        self.commit_rebind_ambiguous += commit_rebind_ambiguous;
+    }
+}
+
+/// The per-extraction counters `knowledge_process_chunk` reports, summable across the units of a
+/// `knowledge_process_document` call (#976). Serializes flat, with the same field names as the
+/// chunk result, so a host reads both modes with one mapping.
+///
+/// A new counter on [`AddEpisodeResult`] or [`DedupPathCounts`] is summed automatically: both
+/// [`ExtractionCounters::from_result`] and the `AddAssign` impls destructure exhaustively, so
+/// forgetting one is a compile error, and document ingest needs no edit. Non-counter fields
+/// (`dropped_edges`, `episode_uuid`, the superseded/left-alone lists) are deliberately not
+/// carried; `nodes_extracted` / `edges_extracted` are totalled by document ingest itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ExtractionCounters {
+    pub edges_dropped_unresolvable: usize,
+    pub edges_dropped_self_loop: usize,
+    pub edges_reclassified_unclassified: usize,
+    pub edges_swapped: usize,
+    pub edges_signature_mismatch: usize,
+    pub edges_literal_object: usize,
+    pub edges_literal_repointed: usize,
+    pub edges_literal_misattached: usize,
+    pub edges_group_collapsed: usize,
+    pub edges_group_flagged: usize,
+    pub edges_suspected_misattachment: usize,
+    pub entities_reclassified_unclassified: usize,
+    pub entities_dropped_malformed: usize,
+    pub entities_dropped_source_id: usize,
+    pub edges_dropped_malformed: usize,
+    pub edges_endpoint_duplicate_tie: usize,
+    pub dedup_paths: DedupPathCounts,
+}
+
+impl ExtractionCounters {
+    /// The counters of one extraction.
+    pub fn from_result(result: &AddEpisodeResult) -> Self {
+        let AddEpisodeResult {
+            episode_uuid: _,
+            nodes_extracted: _,
+            edges_extracted: _,
+            edges_dropped_unresolvable,
+            edges_dropped_self_loop,
+            dropped_edges: _,
+            edges_reclassified_unclassified,
+            edges_swapped,
+            edges_signature_mismatch,
+            edges_literal_object,
+            edges_literal_repointed,
+            edges_literal_misattached,
+            edges_group_collapsed,
+            edges_group_flagged,
+            edges_suspected_misattachment,
+            entities_reclassified_unclassified,
+            entities_dropped_malformed,
+            entities_dropped_source_id,
+            edges_dropped_malformed,
+            edges_endpoint_duplicate_tie,
+            dedup_paths,
+            superseded_episode_uuids: _,
+            left_alone_episode_uuids: _,
+        } = result;
+        ExtractionCounters {
+            edges_dropped_unresolvable: *edges_dropped_unresolvable,
+            edges_dropped_self_loop: *edges_dropped_self_loop,
+            edges_reclassified_unclassified: *edges_reclassified_unclassified,
+            edges_swapped: *edges_swapped,
+            edges_signature_mismatch: *edges_signature_mismatch,
+            edges_literal_object: *edges_literal_object,
+            edges_literal_repointed: *edges_literal_repointed,
+            edges_literal_misattached: *edges_literal_misattached,
+            edges_group_collapsed: *edges_group_collapsed,
+            edges_group_flagged: *edges_group_flagged,
+            edges_suspected_misattachment: *edges_suspected_misattachment,
+            entities_reclassified_unclassified: *entities_reclassified_unclassified,
+            entities_dropped_malformed: *entities_dropped_malformed,
+            entities_dropped_source_id: *entities_dropped_source_id,
+            edges_dropped_malformed: *edges_dropped_malformed,
+            edges_endpoint_duplicate_tie: *edges_endpoint_duplicate_tie,
+            dedup_paths: dedup_paths.clone(),
+        }
+    }
+}
+
+impl std::ops::AddAssign for ExtractionCounters {
+    fn add_assign(&mut self, rhs: Self) {
+        let ExtractionCounters {
+            edges_dropped_unresolvable,
+            edges_dropped_self_loop,
+            edges_reclassified_unclassified,
+            edges_swapped,
+            edges_signature_mismatch,
+            edges_literal_object,
+            edges_literal_repointed,
+            edges_literal_misattached,
+            edges_group_collapsed,
+            edges_group_flagged,
+            edges_suspected_misattachment,
+            entities_reclassified_unclassified,
+            entities_dropped_malformed,
+            entities_dropped_source_id,
+            edges_dropped_malformed,
+            edges_endpoint_duplicate_tie,
+            dedup_paths,
+        } = rhs;
+        self.edges_dropped_unresolvable += edges_dropped_unresolvable;
+        self.edges_dropped_self_loop += edges_dropped_self_loop;
+        self.edges_reclassified_unclassified += edges_reclassified_unclassified;
+        self.edges_swapped += edges_swapped;
+        self.edges_signature_mismatch += edges_signature_mismatch;
+        self.edges_literal_object += edges_literal_object;
+        self.edges_literal_repointed += edges_literal_repointed;
+        self.edges_literal_misattached += edges_literal_misattached;
+        self.edges_group_collapsed += edges_group_collapsed;
+        self.edges_group_flagged += edges_group_flagged;
+        self.edges_suspected_misattachment += edges_suspected_misattachment;
+        self.entities_reclassified_unclassified += entities_reclassified_unclassified;
+        self.entities_dropped_malformed += entities_dropped_malformed;
+        self.entities_dropped_source_id += entities_dropped_source_id;
+        self.edges_dropped_malformed += edges_dropped_malformed;
+        self.edges_endpoint_duplicate_tie += edges_endpoint_duplicate_tie;
+        self.dedup_paths += dedup_paths;
+    }
 }
 
 #[derive(Debug)]
@@ -63,6 +258,13 @@ pub struct AddEpisodeResult {
     /// Edges whose endpoint(s) could not be resolved against either this batch's entities or
     /// the persisted graph, and were dropped at Phase C commit time (issue #281 FR-004/FR-005).
     pub edges_dropped_unresolvable: usize,
+    /// Edges stored on an endpoint that the persisted graph holds more than once under one kind
+    /// (same group, kind and case-insensitive name — a race duplicate, or one that predates the
+    /// commit-time re-check): Phase C picks the earliest `ingested_at`, then the lowest `uuid`,
+    /// instead of dropping the edge (issue #1005, ADR-1005). Counted once per stored edge with at
+    /// least one such endpoint. A name held under more than one *kind* is still ambiguous and
+    /// dropped (#414), and is not counted here.
+    pub edges_endpoint_duplicate_tie: usize,
     /// Edges whose two differently named endpoints resolved to the same entity UUID at Phase C
     /// commit time (dedup merges or salvage collapsing them onto one entity), dropped rather than
     /// inserted as a self-loop (issue #666). Distinct from the name-level self-reference filter
@@ -94,6 +296,25 @@ pub struct AddEpisodeResult {
     /// title facts carry none), so this is an upper bound on genuine literal-valued facts.
     /// Always 0 with no ontology, where such a self-reference is still dropped.
     pub edges_literal_object: usize,
+    /// Literal-object self-loops re-pointed at the one other entity their fact names (#950,
+    /// ADR-0950). Stored as ordinary two-entity edges with `attributes.repointed_from_literal =
+    /// true` and no `literal_object` marker, so not counted in `edges_literal_object`.
+    pub edges_literal_repointed: usize,
+    /// Literal-object self-loops kept but flagged `attributes.suspected_misattachment = true`
+    /// (#950): their fact names several other entities, or their relation has
+    /// `literal_object: false` and no `literal_target` to divert to. A subset of
+    /// `edges_literal_object`; not counted in `edges_suspected_misattachment`.
+    pub edges_literal_misattached: usize,
+    /// Edges of a group clique dropped at commit (#957, ADR-0957): an episode's edges sharing one
+    /// relation type and normalised fact text whose endpoints cover every pair of at least three
+    /// participants, where every participant also has an edge from the same episode to an entity
+    /// outside the participant set (the topic or the meeting). Not stored, so not in
+    /// `edges_extracted`; carries no `dropped_edges` entry. Ontology mode only.
+    pub edges_group_collapsed: usize,
+    /// Edges of a group clique stored with `attributes.group_statement = true` because at least one
+    /// participant had no edge to an entity outside the participant set (#957). Nothing is dropped
+    /// without a fallback. Counted in `edges_extracted`.
+    pub edges_group_flagged: usize,
     /// Edges between two different entities stored unchanged but marked
     /// `attributes.suspected_misattachment = true` because their fact states a literal value
     /// (a digit or currency symbol) yet does not name both endpoints (#823 FR-007, ADR-0823).
@@ -140,6 +361,105 @@ pub struct AddEpisodeResult {
     /// alone because it cannot attribute them to its own prior writes (issue #292, ADR-0292).
     /// Always empty under [`SupersedePolicy::None`].
     pub left_alone_episode_uuids: Vec<String>,
+}
+
+/// Applies the short-name merge plan (#958) to one episode's extraction: folds each merged short
+/// entity's summary into its target, rewrites edge endpoints naming it to the target's name,
+/// drops edges the rewrite collapsed into a self-reference (they related two mentions of one
+/// entity), and removes the short entities.
+///
+/// Records no alias for the merged short form (#972): aliases match group-wide and persist past
+/// the episode that justified them, and a first name is too weak an identifier for that.
+///
+/// Returns the normalized names the plan flagged ambiguous. They stay in the batch, and the
+/// document scope (#973) must not second-guess a refusal the within-episode rule already made —
+/// nor count the same entity in `short_name_ambiguous` twice.
+fn apply_short_name_resolution(
+    extraction: &mut crate::types::ExtractionResult,
+    onto: &Ontology,
+    counts: &mut DedupPathCounts,
+) -> std::collections::HashSet<String> {
+    let entities: Vec<(String, String)> = extraction
+        .entities
+        .iter()
+        .map(|e| (normalize_entity_type(&e.entity_type), e.name.clone()))
+        .collect();
+    let plan = crate::short_name::plan_short_name_merges(&entities, |t| {
+        onto.short_name_resolution_enabled(t)
+    });
+    counts.short_name_ambiguous += plan.ambiguous.len();
+    let ambiguous_names: std::collections::HashSet<String> = plan
+        .ambiguous
+        .iter()
+        .map(|&i| normalize_name(&extraction.entities[i].name))
+        .collect();
+    for &i in &plan.ambiguous {
+        eprintln!(
+            "liminis-context-graph: short-name resolution: '{}' is ambiguous, not merged",
+            extraction.entities[i].name
+        );
+    }
+    if plan.merges.is_empty() {
+        return ambiguous_names;
+    }
+    counts.short_name += plan.merges.len();
+
+    for &(short_idx, target_idx) in &plan.merges {
+        let short_name = extraction.entities[short_idx].name.clone();
+        let short_summary = extraction.entities[short_idx].summary.trim().to_string();
+        let target_name = extraction.entities[target_idx].name.clone();
+        eprintln!("liminis-context-graph: short-name resolution: '{short_name}' → '{target_name}'");
+
+        // Fold the short mention's summary in only when it adds something.
+        let target = &mut extraction.entities[target_idx];
+        if !short_summary.is_empty()
+            && !target
+                .summary
+                .to_lowercase()
+                .contains(&short_summary.to_lowercase())
+        {
+            if !target.summary.trim().is_empty() {
+                target.summary.push(' ');
+            }
+            target.summary.push_str(&short_summary);
+        }
+
+        // Edges carry names only: point every endpoint that resolved to the short entity at the
+        // target instead. An edge that *became* a self-reference was a relation between two
+        // mentions of one entity — drop it. One that was already a name-level self-reference
+        // (a literal-object self-loop, #823) keeps its shape.
+        let short_key = normalize_name(&short_name);
+        let target_key = normalize_name(&target_name);
+        extraction.edges.retain_mut(|edge| {
+            let src = normalize_name(&edge.source_name);
+            let tgt = normalize_name(&edge.target_name);
+            let was_self_ref = src == tgt;
+            if src == short_key {
+                edge.source_name = target_name.clone();
+            }
+            if tgt == short_key {
+                edge.target_name = target_name.clone();
+            }
+            let now_src = if src == short_key { &target_key } else { &src };
+            let now_tgt = if tgt == short_key { &target_key } else { &tgt };
+            if !was_self_ref && now_src == now_tgt {
+                eprintln!(
+                    "liminis-context-graph: short-name resolution: dropping edge between two mentions of '{target_name}'"
+                );
+                return false;
+            }
+            true
+        });
+    }
+
+    let merged: std::collections::HashSet<usize> = plan.merges.iter().map(|&(s, _)| s).collect();
+    let mut idx = 0;
+    extraction.entities.retain(|_| {
+        let keep = !merged.contains(&idx);
+        idx += 1;
+        keep
+    });
+    ambiguous_names
 }
 
 /// Whether an ingest needs the origin guards at all: only a `doc_id` (FR-013) or a non-
@@ -234,6 +554,10 @@ pub struct DocumentEpisode {
     pub chunk_hash: String,
     /// The rendered `<DOCUMENT_CONTEXT>` block handed to the extractor (FR-011).
     pub context: String,
+    /// [`crate::document::adopt::base_fingerprint`] of this unit's graph-independent inputs
+    /// (issue #998). Completed with the ontology and extractor in force at extraction time and
+    /// stored as `Episodic.extraction_fingerprint`. Empty stores no fingerprint.
+    pub fingerprint_base: String,
 }
 
 /// Optional behaviours of [`add_episode_with_opts`]; `add_episode` uses the default.
@@ -275,6 +599,18 @@ pub struct EpisodeOpts {
     /// name it: `embed`, `extract`, then `awaiting_write_lock`. Never read after the write lock is
     /// held — a started commit is not interrupted.
     pub phase: Option<crate::deadline::PhaseCell>,
+    /// Episodes of `doc_id` that the same revision will supersede or retire at its commit step
+    /// (issue #973, ADR-0973): the previous episodes of every changed chunk, of every removed
+    /// chunk, and any stale or mode-transition episodes. They are still `superseded_at IS NULL`
+    /// while the revision's units extract, so document-scoped short-name resolution must exclude
+    /// them from its candidates or it would resolve a first name against content the revision is
+    /// replacing. Empty everywhere but document ingest.
+    pub retiring_episode_uuids: Vec<String>,
+    /// Consolidation calls in flight within this unit's Phase B (issue #1012, ADR-1012). `None`
+    /// reads `LCG_CONSOLIDATION_CONCURRENCY` when Phase B starts; multi-unit requests resolve it
+    /// once and set `Some` on every unit. Clamped to 1..=32. Not a request parameter: the graph
+    /// does not depend on it.
+    pub consolidation_concurrency: Option<usize>,
 }
 
 /// Counts a cancellation in `cancelled_chunks` only when it was caused by process shutdown, so a
@@ -306,7 +642,10 @@ fn emit_phase(tx: &Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>
 /// Phase C's result: `(edges_inserted, edges_dropped_unresolvable,
 /// edges_reclassified_unclassified, dropped_edges, edges_dropped_self_loop,
 /// superseded_episode_uuids, left_alone_episode_uuids, edges_swapped,
-/// edges_signature_mismatch, edges_literal_object, edges_suspected_misattachment)`.
+/// edges_signature_mismatch, edges_literal_object, edges_suspected_misattachment,
+/// edges_literal_repointed, edges_literal_misattached, edges_group_collapsed,
+/// edges_group_flagged, commit_rebind, commit_rebind_ambiguous,
+/// edges_endpoint_duplicate_tie)`.
 type PhaseCOutcome = (
     usize,
     usize,
@@ -319,9 +658,25 @@ type PhaseCOutcome = (
     usize,
     usize,
     usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
 );
 
-struct ActiveWriteGuard(Arc<std::sync::atomic::AtomicUsize>);
+/// Counts a write in flight until dropped, so `rebuild_from_wal` can gate on it.
+pub struct ActiveWriteGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+/// Registers a write in flight for as long as the returned guard lives (issue #1006: the ordered
+/// batch holds one across the whole run, between the guards of its individual commits).
+pub fn active_write_guard(state: &AppState) -> ActiveWriteGuard {
+    state.active_writes.fetch_add(1, Ordering::Relaxed);
+    ActiveWriteGuard(Arc::clone(&state.active_writes))
+}
+
 impl Drop for ActiveWriteGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -365,82 +720,113 @@ enum DedupDecision {
     },
 }
 
-/// Produces the summary a merge leaves behind (issue #651): `Ok(None)` when the stored summary
-/// stays as it is (empty or already-contained incoming), otherwise the new bounded summary.
+/// Phase C's commit-time re-resolution of new entities (issue #1005, ADR-1005). Runs under the
+/// write lock, before the first insert of this episode, and rewrites every `Insert` whose name or
+/// alias a committed entity now holds into the ordinary `Merge` decision — so MENTIONS, edge
+/// endpoints, literal re-pointing, provenance and the WAL all follow with no further edits.
 ///
-/// Runs in Phase B — lock-free and cancellable, exactly like `dedup.is_duplicate`. The extractor
-/// is consulted only when both sides carry text and the incoming one adds information. Any
-/// failure — `Unconfigured` (silent), a transport/parse error, an empty reply — degrades to the
-/// deterministic `fallback_merge`; a failed consolidation never fails the chunk.
-async fn merged_summary_for(
-    state: &AppState,
-    cancel: &CancellationToken,
-    entity_name: &str,
-    current: &str,
-    incoming: &str,
-) -> Result<Option<String>, Error> {
-    use crate::summary_merge::{
-        decide_consolidation, fallback_merge, finalize_consolidation, ConsolidationPlan,
+/// Reads committed state only (never this episode's own inserts), so two same-name entities in
+/// one extraction behave exactly as before and a sequential run never finds a new match. No LLM
+/// or embedder call runs here (ADR-0543): the summary is written only when the incoming text is
+/// used verbatim with its Phase A embedding, otherwise the episode just links to the entity.
+///
+/// Returns `(commit_rebind, commit_rebind_ambiguous)`. `alias_ambiguous_at_b[i]` marks entities
+/// Phase B already counted as `alias_ambiguous`; alias-only ambiguity is not counted again.
+#[allow(clippy::too_many_arguments)]
+fn apply_commit_rebind(
+    conn: &crate::db::Conn,
+    group_id: &str,
+    entities: &[crate::types::ExtractedEntity],
+    kinds: &[String],
+    summary_embeddings: &[Vec<f32>],
+    alias_ambiguous_at_b: &[bool],
+    origin: crate::origin::Origin,
+    decisions: &mut [DedupDecision],
+) -> Result<(usize, usize), Error> {
+    use crate::commit_rebind::{
+        rebind_summary_write, recheck_inserts, InsertCandidate, RebindOutcome,
     };
-    let merged = match decide_consolidation(current, incoming) {
-        ConsolidationPlan::Keep => return Ok(None),
-        ConsolidationPlan::UseIncoming(s) => s,
-        ConsolidationPlan::Consolidate => {
-            let reply = tokio::select! {
-                r = state.extractor.consolidate_summary(entity_name, current, incoming) => r,
-                _ = cancel.cancelled() => {
-                    note_cancelled(state);
-                    return Err(Error::Cancelled);
-                }
-            };
-            match reply {
-                Ok(text) => finalize_consolidation(&text)
-                    .unwrap_or_else(|| fallback_merge(current, incoming)),
-                Err(Error::Config(_)) => fallback_merge(current, incoming),
-                Err(e) => {
-                    eprintln!(
-                        "liminis-context-graph: summary consolidation failed for '{entity_name}', \
-                         using bounded fallback: {e}"
-                    );
-                    fallback_merge(current, incoming)
-                }
-            }
+    let candidates: Vec<InsertCandidate<'_>> = decisions
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| matches!(d, DedupDecision::Insert { .. }))
+        .map(|(i, _)| InsertCandidate {
+            index: i,
+            name: entities[i].name.trim(),
+            kind: kinds[i].as_str(),
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok((0, 0));
+    }
+    let outcomes = recheck_inserts(conn, group_id, &candidates)?;
+
+    // Origin guard (#752), as in Phase B: a derived/answer episode may link to an entity with a
+    // live primary mention but may not rewrite its summary.
+    let protected: std::collections::HashSet<String> = if origin.is_corroborating() {
+        std::collections::HashSet::new()
+    } else {
+        let mut targets: Vec<String> = outcomes
+            .iter()
+            .filter_map(|o| match o {
+                RebindOutcome::Rebind(row) => Some(row.uuid.clone()),
+                _ => None,
+            })
+            .collect();
+        targets.sort();
+        targets.dedup();
+        if targets.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            conn.entities_with_corroborating_mention(
+                &targets,
+                chrono::Utc::now().timestamp_micros(),
+            )?
         }
     };
-    Ok((merged != current).then_some(merged))
-}
 
-/// Resolves one merge decision in Phase B: advances the per-uuid running summary through
-/// [`merged_summary_for`] and returns the `Merge` decision with no embedding yet (the post-loop
-/// batch attaches it to the latest merge per uuid). Records `decision_idx` as that uuid's latest.
-async fn merge_into(
-    state: &AppState,
-    cancel: &CancellationToken,
-    merge_state: &mut std::collections::HashMap<String, (String, String, usize)>,
-    decision_idx: usize,
-    existing: &EntityRow,
-    incoming: &str,
-) -> Result<DedupDecision, Error> {
-    let entry = merge_state.entry(existing.uuid.clone()).or_insert_with(|| {
-        (
-            existing.summary.clone(),
-            existing.summary.clone(),
-            decision_idx,
-        )
-    });
-    if let Some(next) =
-        merged_summary_for(state, cancel, &existing.name, &entry.1, incoming).await?
-    {
-        entry.1 = next;
+    // Only one write per uuid: a Phase B merge into the same entity, or an earlier rebind, already
+    // owns its summary; the rest link only (the last-write-wins hazard `merge_state` guards, #651).
+    let mut written: std::collections::HashSet<String> = decisions
+        .iter()
+        .filter_map(|d| match d {
+            DedupDecision::Merge { existing_uuid, .. } => Some(existing_uuid.clone()),
+            DedupDecision::Insert { .. } => None,
+        })
+        .collect();
+    let (mut rebound, mut ambiguous) = (0usize, 0usize);
+    for (cand, outcome) in candidates.iter().zip(outcomes) {
+        let i = cand.index;
+        match outcome {
+            RebindOutcome::None => {}
+            RebindOutcome::Ambiguous { alias_only } => {
+                if !(alias_only && alias_ambiguous_at_b[i]) {
+                    ambiguous += 1;
+                }
+            }
+            RebindOutcome::Rebind(row) => {
+                let write = if protected.contains(&row.uuid) || written.contains(&row.uuid) {
+                    None
+                } else {
+                    rebind_summary_write(&row.summary, &entities[i].summary, &summary_embeddings[i])
+                };
+                let (merged_summary, summary_embedding) = match write {
+                    Some((summary, emb)) => {
+                        written.insert(row.uuid.clone());
+                        (summary, Some(emb))
+                    }
+                    None => (row.summary.clone(), None),
+                };
+                decisions[i] = DedupDecision::Merge {
+                    existing_uuid: row.uuid,
+                    merged_summary,
+                    summary_embedding,
+                };
+                rebound += 1;
+            }
+        }
     }
-    // Pass 2 of Phase B (#652) merges judged candidates after the pass-1 ones, so decision
-    // indices arrive out of order; the *highest* index is the last Phase C write for this uuid.
-    entry.2 = entry.2.max(decision_idx);
-    Ok(DedupDecision::Merge {
-        existing_uuid: existing.uuid.clone(),
-        merged_summary: entry.1.clone(),
-        summary_embedding: None,
-    })
+    Ok((rebound, ambiguous))
 }
 
 /// Outcome of resolving one edge endpoint name in Phase C (issue #616). `Ambiguous` means the
@@ -464,35 +850,76 @@ impl EndpointResolution {
 /// Looks an edge endpoint name up in the persisted graph (issue #666: shared by the pre-lock
 /// exact-match probe that precedes salvage and by Phase C's authoritative re-resolution, so the
 /// two cannot drift on eligibility). Same group, case-insensitive; with only the default kind it
-/// is the pre-#616 scan-fallback lookup, otherwise the multi-kind lookup where more than one hit
-/// is `Ambiguous` (issue #616).
+/// is the pre-#616 scan-fallback lookup, otherwise the multi-kind lookup where hits under more
+/// than one *kind* are `Ambiguous` (issue #616).
+///
+/// The bool is true when the single resolved kind holds the name in several live entities and
+/// the earliest-ingested one was picked (#1005, [`pick_same_kind_holder`]); it is never true for
+/// `Missing` or `Ambiguous`.
 fn resolve_stored_endpoint(
     conn: &crate::db::Conn<'_>,
     raw_name: &str,
     group_id: &str,
     endpoint_kinds: &[String],
-) -> Result<EndpointResolution, Error> {
-    if endpoint_kinds.len() == 1 {
+) -> Result<(EndpointResolution, bool), Error> {
+    let mut hits = if endpoint_kinds.len() == 1 {
         // No identity-bearing kinds in this group: exactly the pre-#616 lookup.
-        return Ok(
-            match conn.get_entity_by_name_ci_with_scan_fallback(
-                raw_name,
-                group_id,
-                crate::types::DEFAULT_KIND,
-            )? {
-                Some(existing) => EndpointResolution::Found(existing.uuid),
-                None => EndpointResolution::Missing,
-            },
-        );
-    }
-    // Default kind plus the group's identity-bearing kinds (issue #616). More than one hit is
-    // ambiguous — never picked between.
-    let mut hits = conn.resolve_entities_by_name_in_kinds(raw_name, group_id, endpoint_kinds)?;
+        conn.get_entity_by_name_ci_with_scan_fallback(
+            raw_name,
+            group_id,
+            crate::types::DEFAULT_KIND,
+        )?
+        .into_iter()
+        .collect()
+    } else {
+        // Default kind plus the group's identity-bearing kinds (issue #616). Each kind yields at
+        // most one hit, so more than one hit means more than one kind — never picked between.
+        conn.resolve_entities_by_name_in_kinds(raw_name, group_id, endpoint_kinds)?
+    };
     Ok(match hits.len() {
-        0 => EndpointResolution::Missing,
-        1 => EndpointResolution::Found(hits.remove(0).uuid),
-        _ => EndpointResolution::Ambiguous,
+        0 => (EndpointResolution::Missing, false),
+        1 => {
+            let (row, tied) = pick_same_kind_holder(conn, raw_name, group_id, hits.remove(0))?;
+            (EndpointResolution::Found(row.uuid), tied)
+        }
+        _ => (EndpointResolution::Ambiguous, false),
     })
+}
+
+/// Tie-break among same-kind duplicates of an endpoint name (issue #1005, ADR-1005). The probe
+/// that produced `hit` returns one row per kind, so a name held twice under one kind used to
+/// resolve to whichever row sorted first by `created_at` — the extractor's reference time, not
+/// the commit order. Same group, same kind and the same case-insensitive name are one entity by
+/// our own exact-match rule (a race duplicate, or one that predates the commit-time re-check), so
+/// the edge goes on the earliest `ingested_at`, then the lowest `uuid`, deterministically; a row
+/// without an `ingested_at` sorts last. `Merged` tombstones are not holders. With fewer than two
+/// live holders the probe's `hit` stands unchanged. One indexed lookup, only for a name that hit.
+fn pick_same_kind_holder(
+    conn: &crate::db::Conn<'_>,
+    raw_name: &str,
+    group_id: &str,
+    hit: EntityRow,
+) -> Result<(EntityRow, bool), Error> {
+    let key = crate::db::compute_lookup_key(group_id, &hit.kind, raw_name);
+    let wanted = raw_name.trim().to_lowercase();
+    let mut holders: Vec<EntityRow> = conn
+        .entities_by_lookup_keys(std::slice::from_ref(&key))?
+        .into_iter()
+        .filter(|r| {
+            r.group_id == group_id
+                && r.kind == hit.kind
+                && r.name.trim().to_lowercase() == wanted
+                && !r.labels.iter().any(|l| l == "Merged")
+        })
+        .collect();
+    if holders.len() < 2 {
+        return Ok((hit, false));
+    }
+    // `entities_by_lookup_keys` is already ordered `ingested_at, uuid` at full precision (the row's
+    // string is only second-precise), so a stable sort on "has no ingested_at" alone keeps that
+    // order and moves legacy rows without one last.
+    holders.sort_by_key(|r| r.ingested_at.is_empty());
+    Ok((holders.remove(0), true))
 }
 
 /// Result of Phase B's per-entity resolution attempt.
@@ -500,6 +927,15 @@ fn resolve_stored_endpoint(
 enum PhaseBResult {
     /// Exact case-insensitive name match found in the persisted graph.
     NameMatch { existing: EntityRow },
+    /// No live primary-name match, but exactly one entity of the kind holds the name as an alias
+    /// — or the name belongs to a `Merged` tombstone, redirected to its live survivor (#959).
+    AliasMatch { existing: EntityRow },
+    /// Several entities of the kind hold the name as an alias: nothing merges (#959).
+    AliasAmbiguous,
+    /// The name is a strict whole-token prefix of exactly one same-type entity mentioned by a
+    /// live episode of the same document (#973, ADR-0973). Resolved like an exact-name match, but
+    /// records no alias.
+    ShortNameDocumentMatch { existing: EntityRow },
     /// No name match; embedding-based candidate (may be None if no similar entity exists).
     /// `vetoed` is the number of above-threshold candidates the identifier-mismatch veto
     /// discarded (issue #650).
@@ -507,6 +943,35 @@ enum PhaseBResult {
         candidate: Option<EntityRow>,
         vetoed: usize,
     },
+}
+
+/// `(kind, alias_key)` → live entities of that kind holding the alias (#959).
+pub(crate) type AliasIndex = std::collections::HashMap<(String, String), Vec<EntityRow>>;
+
+/// Indexes alias-bearing entities by `(kind, alias_key)`, dropping `Merged` tombstones (FR-013)
+/// and counting an entity once per key however its aliases are spelled.
+pub(crate) fn build_alias_index(rows: Vec<EntityRow>) -> AliasIndex {
+    let mut index: AliasIndex = std::collections::HashMap::new();
+    for row in rows {
+        if row.labels.iter().any(|l| l == "Merged") {
+            continue;
+        }
+        let mut keys: Vec<String> = row
+            .aliases
+            .iter()
+            .map(|a| crate::aliases::alias_key(a))
+            .filter(|k| !k.is_empty())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            index
+                .entry((row.kind.clone(), key))
+                .or_default()
+                .push(row.clone());
+        }
+    }
+    index
 }
 
 /// Validates and returns a timestamp string from LLM output.
@@ -530,6 +995,104 @@ fn validate_llm_timestamp(s: Option<String>) -> Option<String> {
     }
 }
 
+/// What document-scoped short-name resolution (#973) needs from one episode: the document, the
+/// episodes its revision is retiring, and — per extracted entity — the normalized type to resolve
+/// within, or `None` when the entity is not eligible.
+struct DocScope {
+    doc_id: String,
+    retiring: std::collections::HashSet<String>,
+    entity_types: Vec<Option<String>>,
+}
+
+/// Decides whether an episode needs the document scope at all. `None` — and so no candidate
+/// query — unless the episode has a `doc_id`, the ontology has a short-name type, and at least
+/// one entity is eligible: its type opted in and the within-episode rule did not already refuse
+/// it (`within_episode_ambiguous`, normalized names).
+fn doc_scope_for(
+    doc_id: Option<&str>,
+    retiring: &[String],
+    onto: Option<&Ontology>,
+    entities: &[crate::types::ExtractedEntity],
+    within_episode_ambiguous: &std::collections::HashSet<String>,
+) -> Option<DocScope> {
+    let doc_id = doc_id?;
+    let onto = onto.filter(|o| o.any_short_name_resolution())?;
+    let entity_types: Vec<Option<String>> = entities
+        .iter()
+        .map(|e| {
+            let ty = normalize_entity_type(&e.entity_type);
+            (onto.short_name_resolution_enabled(&ty)
+                && !within_episode_ambiguous.contains(&normalize_name(&e.name)))
+            .then_some(ty)
+        })
+        .collect();
+    if entity_types.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(DocScope {
+        doc_id: doc_id.to_string(),
+        retiring: retiring.iter().cloned().collect(),
+        entity_types,
+    })
+}
+
+/// Reduces `(episode_uuid, entity)` mention rows to the distinct candidate entities: mentions
+/// from a retiring episode are dropped, `Merged` tombstones are dropped, and an entity mentioned
+/// by several surviving episodes appears once.
+fn build_doc_candidates(
+    rows: Vec<(String, EntityRow)>,
+    retiring: &std::collections::HashSet<String>,
+) -> Vec<EntityRow> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (ep_uuid, row) in rows {
+        if retiring.contains(&ep_uuid) || row.labels.iter().any(|l| l == "Merged") {
+            continue;
+        }
+        if seen.insert(row.uuid.clone()) {
+            out.push(row);
+        }
+    }
+    out
+}
+
+/// The candidates `name` resolves to in the document scope: same kind, same primary type, and
+/// `name` a strict whole-token prefix of the candidate's name — #958's rule, exactly
+/// ([`crate::short_name::is_whole_token_prefix`]). The primary type is the last non-`Entity`
+/// label (ancestors precede it). Exactly one means a merge, two or more are ambiguous.
+fn doc_short_name_matches<'a>(
+    candidates: &'a [EntityRow],
+    name: &str,
+    entity_type: &str,
+    kind: &str,
+) -> Vec<&'a EntityRow> {
+    let short = crate::short_name::name_tokens(name);
+    candidates
+        .iter()
+        .filter(|c| c.kind == kind)
+        .filter(|c| {
+            c.labels
+                .iter()
+                .rev()
+                .find(|l| l.as_str() != "Entity")
+                .is_some_and(|l| normalize_entity_type(l) == entity_type)
+        })
+        .filter(|c| {
+            crate::short_name::is_whole_token_prefix(
+                &short,
+                &crate::short_name::name_tokens(&c.name),
+            )
+        })
+        .collect()
+}
+
+/// [`resolve_phase_b`]'s output: one result per entity, plus the document-scope ambiguities it
+/// found (counted by the caller, since the work runs inside a `spawn_blocking` closure).
+struct PhaseBBatch {
+    results: Vec<PhaseBResult>,
+    short_name_doc_ambiguous: usize,
+}
+
 /// Resolves each extracted entity name against the persisted graph: an exact case-insensitive
 /// name match short-circuits to `NameMatch`, otherwise falls back to embedding-based candidate
 /// lookup (hybrid HNSW+FTS above the dedup threshold, brute-force cosine scan below it).
@@ -544,19 +1107,95 @@ async fn resolve_phase_b(
     entity_kinds: Vec<String>,
     name_embeddings: Vec<Vec<f32>>,
     use_hybrid: bool,
-) -> Result<Vec<PhaseBResult>, Error> {
+    doc_scope: Option<DocScope>,
+) -> Result<PhaseBBatch, Error> {
     tokio::task::spawn_blocking(move || {
         let conn = db.connect()?;
         let mut out = Vec::with_capacity(entity_names.len());
+        // Document scope (#973): loaded once, on the first eligible entity, never when there is no
+        // `doc_id` (the caller passes `None`).
+        let mut doc_candidates: Option<Vec<EntityRow>> = None;
+        let mut short_name_doc_ambiguous = 0usize;
+        // Lazily loaded on the first name that misses the primary-name step (#959).
+        let mut alias_index: Option<AliasIndex> = None;
         for (i, name) in entity_names.iter().enumerate() {
             let trimmed = name.trim();
             // Name-first resolution: case-insensitive exact match short-circuits embedding lookup.
             // Resolution is scoped to the entity's own kind (issue #616): an identity-bearing
             // kind only ever matches its own kind, and the default kind only the default kind.
             let kind = entity_kinds[i].as_str();
+            // Document-scoped short-name step (#973), before the exact-name and alias steps: the
+            // document is more specific evidence than a group-wide name. A leftover entity with
+            // the very same name is no candidate (a strict prefix is required), so it falls
+            // through to the exact-name step.
+            if let Some((scope, ty)) = doc_scope
+                .as_ref()
+                .and_then(|s| s.entity_types[i].as_deref().map(|ty| (s, ty)))
+            {
+                if doc_candidates.is_none() {
+                    let rows = conn.document_mention_candidates(&group_id, &scope.doc_id)?;
+                    doc_candidates = Some(build_doc_candidates(rows, &scope.retiring));
+                }
+                let candidates = doc_candidates.as_deref().unwrap_or(&[]);
+                let matches = doc_short_name_matches(candidates, trimmed, ty, kind);
+                match matches.as_slice() {
+                    [] => {}
+                    [only] => {
+                        out.push(PhaseBResult::ShortNameDocumentMatch {
+                            existing: (*only).clone(),
+                        });
+                        continue;
+                    }
+                    _ => {
+                        short_name_doc_ambiguous += 1;
+                        eprintln!(
+                            "liminis-context-graph: short-name resolution: '{trimmed}' matches \
+                             {} entities of its document, not merged",
+                            matches.len()
+                        );
+                    }
+                }
+            }
             if let Some(existing) = conn.get_entity_by_name_ci(trimmed, &group_id, kind)? {
+                // A merged-away name hits its `Merged` tombstone as a primary-name match. Follow
+                // `merged_into` to the live survivor (#959) so the old name stops re-creating
+                // the duplicate. A dead-end chain (dangling, cyclic, cross-group) or a survivor of
+                // another kind keeps the pre-#959 behaviour.
+                if existing.labels.iter().any(|l| l == "Merged") {
+                    if let Some(survivor) = crate::cross_group::follow_merged_into_chain(
+                        &conn,
+                        &group_id,
+                        existing.clone(),
+                    )? {
+                        if survivor.kind == kind {
+                            out.push(PhaseBResult::AliasMatch { existing: survivor });
+                            continue;
+                        }
+                    }
+                }
                 out.push(PhaseBResult::NameMatch { existing });
                 continue;
+            }
+            // Alias step (#959): only when no primary name matched, so a name that resolves
+            // today resolves identically. Matched on the shared `alias_key` normalisation, within
+            // the group and the entity's own kind; tombstones are never targets.
+            let akey = crate::aliases::alias_key(trimmed);
+            if !akey.is_empty() {
+                if alias_index.is_none() {
+                    alias_index = Some(build_alias_index(conn.entities_with_aliases(&group_id)?));
+                }
+                if let Some(holders) = alias_index
+                    .as_ref()
+                    .and_then(|idx| idx.get(&(kind.to_string(), akey)))
+                {
+                    match holders.as_slice() {
+                        [only] => out.push(PhaseBResult::AliasMatch {
+                            existing: only.clone(),
+                        }),
+                        _ => out.push(PhaseBResult::AliasAmbiguous),
+                    }
+                    continue;
+                }
             }
             // Embedding-based resolution fallback.
             let emb = &name_embeddings[i];
@@ -584,7 +1223,10 @@ async fn resolve_phase_b(
                 vetoed: selection.vetoed,
             });
         }
-        Ok::<_, Error>(out)
+        Ok::<_, Error>(PhaseBBatch {
+            results: out,
+            short_name_doc_ambiguous,
+        })
     })
     .await?
 }
@@ -625,8 +1267,145 @@ pub async fn add_episode(
     .await
 }
 
+/// What the origin-guard pre-check needs (issue #752).
+#[derive(Debug, Clone)]
+pub struct GuardArgs {
+    pub origin: crate::origin::Origin,
+    pub doc_id: Option<String>,
+    pub guard_chunk_collision: bool,
+}
+
+/// Owned inputs of the extraction half (Phase A) of the episode pipeline (issue #1006,
+/// ADR-1006). Owned so the extraction future is `'static` and can be run beside others.
+#[derive(Debug, Clone)]
+pub struct ExtractInput {
+    pub name: String,
+    pub body: String,
+    pub group_id: String,
+    pub source_type: SourceType,
+    pub custom_instructions: Option<String>,
+    pub reference_time: String,
+    /// The rendered `<DOCUMENT_CONTEXT>` block (document mode).
+    pub document_context: Option<String>,
+    /// [`DocumentEpisode::fingerprint_base`]; empty stores no fingerprint.
+    pub fingerprint_base: String,
+    /// `Some` runs the origin-guard pre-check before extracting (the N = 1 order). `None` leaves
+    /// it to [`resolve_and_commit_episode`], which then runs it first.
+    pub guard: Option<GuardArgs>,
+}
+
+/// The output of [`extract_episode`]: everything the extraction half produced, owned, plus the
+/// per-item snapshot (resolved ontology, fingerprint) both halves share.
+pub struct ExtractedEpisode {
+    pub(crate) content_embedding: Vec<f32>,
+    pub(crate) outcome: ExtractionOutcome,
+    pub(crate) ontology: Option<Arc<Ontology>>,
+    pub(crate) fingerprint: Option<String>,
+    pub(crate) guard_checked: bool,
+}
+
+/// Runs the origin guards (issue #752) against the committed graph. Phase C re-runs them under
+/// the write lock as the authority; this is the cheap early refusal.
+pub(crate) async fn precheck_origin_guard(
+    state: &Arc<AppState>,
+    name: &str,
+    group_id: &str,
+    g: &GuardArgs,
+) -> Result<(), Error> {
+    if guard_needed(g.origin, g.doc_id.as_deref(), g.guard_chunk_collision) {
+        let db_g = load_db(state)?;
+        let (n, gid, d, c, origin) = (
+            name.to_string(),
+            group_id.to_string(),
+            g.doc_id.clone(),
+            g.guard_chunk_collision,
+            g.origin,
+        );
+        tokio::task::spawn_blocking(move || {
+            let conn = db_g.connect()?;
+            check_origin_guards(&conn, &n, &gid, origin, d.as_deref(), c)
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+/// The extraction half (Phase A) of [`add_episode_with_opts`]: embeds the body and runs the
+/// extractor. It reads no committed graph state, so several can run at once; everything that
+/// does read it (citation filter, salvage, resolution, commit) is in
+/// [`resolve_and_commit_episode`] (issue #1006).
+///
+/// Snapshots the ontology and extraction fingerprint once, so both halves use the same ones.
+pub async fn extract_episode(
+    state: Arc<AppState>,
+    input: ExtractInput,
+    cancel: CancellationToken,
+    progress: Option<tokio::sync::mpsc::UnboundedSender<serde_json::Value>>,
+    phase: Option<crate::deadline::PhaseCell>,
+) -> Result<ExtractedEpisode, Error> {
+    // Identity-bearing-set guard (issue #616, D1): a group whose ontology changed the
+    // identity-bearing set in a way that would reinterpret existing entities is refused here,
+    // before any extraction, without touching data or other groups.
+    state.check_identity(&input.group_id)?;
+
+    // Origin guards (issue #752, FR-012/FR-013), cheap and before any extraction: nothing has been
+    // written, so a refusal leaves the graph and the WAL untouched.
+    let guard_checked = match &input.guard {
+        Some(g) => {
+            precheck_origin_guard(&state, &input.name, &input.group_id, g).await?;
+            true
+        }
+        None => false,
+    };
+
+    // Resolves this group's own ontology file if one exists, else falls back to the
+    // workspace-wide ontology (FR-001, FR-002, FR-005) — governs extraction guidance, strict-mode
+    // validation, and (via `ancestor_map`) canonicalization for this group only.
+    let resolved_ontology = state.resolve_ontology(&input.group_id);
+    let ontology_ref = resolved_ontology.as_deref();
+    // Issue #998: completed here, against the very ontology and extractor this call extracts
+    // with, so a reload landing mid-ingest cannot stamp a fingerprint the unit was not made under.
+    let extraction_fingerprint: Option<String> = Some(&input.fingerprint_base)
+        .filter(|b| !b.is_empty())
+        .and_then(|b| crate::document::adopt::finalize(&state, b, ontology_ref));
+    let extract_opts = ExtractOptions {
+        episode_body: &input.body,
+        group_id: &input.group_id,
+        source_type: input.source_type,
+        custom_instructions: input.custom_instructions.as_deref(),
+        reference_time: &input.reference_time,
+        ontology: ontology_ref,
+        chunk_key: Some(&input.name),
+        document_context: input.document_context.as_deref(),
+    };
+    // Phase A runs embed and extract concurrently; the two frames are start-of-phase markers
+    // emitted in a fixed order (issue #861).
+    enter_phase(&phase, &progress, "embed");
+    enter_phase(&phase, &progress, "extract");
+    let (content_embedding, outcome): (Vec<f32>, ExtractionOutcome) = tokio::select! {
+        result = async {
+            tokio::try_join!(
+                state.embedder.embed(&input.body, EmbedRole::Document),
+                state.extractor.extract(extract_opts)
+            )
+        } => result?,
+        _ = cancel.cancelled() => {
+            note_cancelled(&state);
+            return Err(Error::Cancelled);
+        }
+    };
+    Ok(ExtractedEpisode {
+        content_embedding,
+        outcome,
+        ontology: resolved_ontology,
+        fingerprint: extraction_fingerprint,
+        guard_checked,
+    })
+}
+
 /// [`add_episode`] with [`EpisodeOpts`] — the entry point `knowledge_process_chunk` uses to
-/// supersede the chunk's earlier episodes (issue #705).
+/// supersede the chunk's earlier episodes (issue #705). Runs [`extract_episode`] then
+/// [`resolve_and_commit_episode`] in sequence (issue #1006).
 #[allow(clippy::too_many_arguments)]
 pub async fn add_episode_with_opts(
     state: Arc<AppState>,
@@ -641,38 +1420,93 @@ pub async fn add_episode_with_opts(
     attributes: &str,
     opts: EpisodeOpts,
 ) -> Result<AddEpisodeResult, Error> {
+    // Track write in flight so rebuild_from_wal can gate on active writes.
+    state.active_writes.fetch_add(1, Ordering::Relaxed);
+    let _active_guard = ActiveWriteGuard(Arc::clone(&state.active_writes));
+    let cancel = opts
+        .cancel
+        .clone()
+        .unwrap_or_else(|| state.cancel_token.clone());
+    let input = ExtractInput {
+        name: name.to_string(),
+        body: body.to_string(),
+        group_id: group_id.to_string(),
+        source_type,
+        custom_instructions: custom_instructions.map(str::to_string),
+        reference_time: reference_time.to_string(),
+        document_context: opts.document.as_ref().map(|d| d.context.clone()),
+        fingerprint_base: opts
+            .document
+            .as_ref()
+            .map(|d| d.fingerprint_base.clone())
+            .unwrap_or_default(),
+        guard: Some(GuardArgs {
+            origin: opts.origin.unwrap_or(crate::origin::Origin::Primary),
+            doc_id: opts.doc_id.clone(),
+            guard_chunk_collision: opts.guard_chunk_collision,
+        }),
+    };
+    let extracted = extract_episode(
+        Arc::clone(&state),
+        input,
+        cancel,
+        opts.progress.clone(),
+        opts.phase.clone(),
+    )
+    .await?;
+    resolve_and_commit_episode(
+        state,
+        name,
+        body,
+        source,
+        source_description,
+        reference_time,
+        group_id,
+        source_type,
+        custom_instructions,
+        attributes,
+        opts,
+        extracted,
+    )
+    .await
+}
+
+/// The ordered half (Phases B and C) of [`add_episode_with_opts`]: everything after the extractor
+/// returns — the pre-extraction graph reads that must see earlier items' commits (origin guard if
+/// not already run, citation targets), the pure post-processing, name/summary/fact embeds,
+/// salvage, entity resolution, and the commit (issue #1006, ADR-1006).
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_and_commit_episode(
+    state: Arc<AppState>,
+    name: &str,
+    body: &str,
+    source: &str,
+    source_description: &str,
+    reference_time: &str,
+    group_id: &str,
+    source_type: SourceType,
+    custom_instructions: Option<&str>,
+    attributes: &str,
+    opts: EpisodeOpts,
+    extracted: ExtractedEpisode,
+) -> Result<AddEpisodeResult, Error> {
+    let _ = (source_type, custom_instructions);
     // Per-request token (issue #861), else the shutdown token: every pre-commit cancellation
     // point below reads this one.
     let cancel = opts
         .cancel
         .clone()
         .unwrap_or_else(|| state.cancel_token.clone());
-    // Track write in flight so rebuild_from_wal can gate on active writes.
     state.active_writes.fetch_add(1, Ordering::Relaxed);
     let _active_guard = ActiveWriteGuard(Arc::clone(&state.active_writes));
-
-    // Identity-bearing-set guard (issue #616, D1): a group whose ontology changed the
-    // identity-bearing set in a way that would reinterpret existing entities is refused here,
-    // before any extraction, without touching data or other groups.
-    state.check_identity(group_id)?;
-
-    // Origin guards (issue #752, FR-012/FR-013), cheap and before any extraction: nothing has been
-    // written, so a refusal leaves the graph and the WAL untouched. Re-run under the write lock
-    // before Phase C's first mutation, which is the authority.
     let origin = opts.origin.unwrap_or(crate::origin::Origin::Primary);
-    if guard_needed(origin, opts.doc_id.as_deref(), opts.guard_chunk_collision) {
-        let db_g = load_db(&state)?;
-        let (n, g, d, c) = (
-            name.to_string(),
-            group_id.to_string(),
-            opts.doc_id.clone(),
-            opts.guard_chunk_collision,
-        );
-        tokio::task::spawn_blocking(move || {
-            let conn = db_g.connect()?;
-            check_origin_guards(&conn, &n, &g, origin, d.as_deref(), c)
-        })
-        .await??;
+    if !extracted.guard_checked {
+        let g = GuardArgs {
+            origin,
+            doc_id: opts.doc_id.clone(),
+            guard_chunk_collision: opts.guard_chunk_collision,
+        };
+        precheck_origin_guard(&state, name, group_id, &g).await?;
     }
 
     // Citation targets (issue #824, ADR-0824): `[[wikilink]]` targets in the body that could be a
@@ -710,43 +1544,15 @@ pub async fn add_episode_with_opts(
         }
     };
 
-    // ── Phase A: concurrent HTTP (no lock) ────────────────────────────────────
-    // Resolves this group's own ontology file if one exists, else falls back to the
-    // workspace-wide ontology (FR-001, FR-002, FR-005) — governs extraction guidance, strict-mode
-    // validation, and (via `ancestor_map` below) canonicalization for this group only.
-    let resolved_ontology = state.resolve_ontology(group_id);
+    let resolved_ontology = extracted.ontology;
     let ontology_ref = resolved_ontology.as_deref();
     // Literal-object edges (#823, ADR-0823): the same predicate that renders the edge prompt's
     // literal-value rule decides whether a name-level self-reference is the sanctioned
     // literal-object form (kept, stored as a self-loop) or an error (dropped, as before).
     let literal_object_mode = crate::prompts::literal_object_edges_enabled(ontology_ref);
-    let document_context = opts.document.as_ref().map(|d| d.context.clone());
-    let extract_opts = ExtractOptions {
-        episode_body: body,
-        group_id,
-        source_type,
-        custom_instructions,
-        reference_time,
-        ontology: ontology_ref,
-        chunk_key: Some(name),
-        document_context: document_context.as_deref(),
-    };
-    // Phase A runs embed and extract concurrently; the two frames are start-of-phase markers
-    // emitted in a fixed order (issue #861).
-    enter_phase(&opts.phase, &opts.progress, "embed");
-    enter_phase(&opts.phase, &opts.progress, "extract");
-    let (content_embedding, extraction_outcome): (Vec<f32>, ExtractionOutcome) = tokio::select! {
-        result = async {
-            tokio::try_join!(
-                state.embedder.embed(body, EmbedRole::Document),
-                state.extractor.extract(extract_opts)
-            )
-        } => result?,
-        _ = cancel.cancelled() => {
-            note_cancelled(&state);
-            return Err(Error::Cancelled);
-        }
-    };
+    let extraction_fingerprint = extracted.fingerprint;
+    let content_embedding = extracted.content_embedding;
+    let extraction_outcome = extracted.outcome;
     let mut extraction = extraction_outcome.result;
     // Parse-time salvage count (#342 FR-003) — folded together with the empty-name `retain`'s
     // count below (FR-007) into one counter, since both represent the same observable outcome
@@ -998,6 +1804,18 @@ pub async fn add_episode_with_opts(
         }
     }
 
+    // Short-name resolution (#958, ADR-0958): a first-name mention merges into the one same-type
+    // full-name entity of this episode *before* anything index-aligned (names, kinds, embeddings,
+    // Phase B decisions) is built, so the short entity never reaches Phase B and the full-name
+    // entity resolves against the graph by the normal steps. Off unless a type opts in.
+    let mut dedup_paths = DedupPathCounts::default();
+    // A short-name merge records no alias (#972): aliases match group-wide and persist, and a
+    // first name is too weak an identifier for that.
+    let within_episode_ambiguous = match ontology_ref.filter(|o| o.any_short_name_resolution()) {
+        Some(onto) => apply_short_name_resolution(&mut extraction, onto, &mut dedup_paths),
+        None => std::collections::HashSet::new(),
+    };
+
     // Load the DB handle here (rather than at Phase B, below) — Phase B's entity-count check
     // and dedup resolution reuse this same Arc. Phase C, below, reloads its own handle
     // (`db_c`) right before acquiring the write lock, deliberately, in case a concurrent
@@ -1114,8 +1932,6 @@ pub async fn add_episode_with_opts(
         true
     });
 
-    let mut dedup_paths = DedupPathCounts::default();
-
     if !extraction.edges.is_empty() {
         // Keyed by the same normalization applied to a name before it ever reaches the model
         // (control-char strip + trim + lowercase, `prompts::normalize_name`) — an entity name
@@ -1182,7 +1998,7 @@ pub async fn add_episode_with_opts(
                     // by key, so a hit on one spelling must not be salvaged over via another.
                     let mut exact = None;
                     for variant in missing_variants.get(&lower).into_iter().flatten() {
-                        match resolve_stored_endpoint(&conn, variant, &probe_gid, &probe_kinds)? {
+                        match resolve_stored_endpoint(&conn, variant, &probe_gid, &probe_kinds)?.0 {
                             EndpointResolution::Missing => {}
                             EndpointResolution::Found(_) | EndpointResolution::Ambiguous => {
                                 exact = Some(variant.clone());
@@ -1327,6 +2143,15 @@ pub async fn add_episode_with_opts(
     // FTS indexes hybrid_dedup_similar_entity also uses). On a workspace where nothing has ever
     // built those indices, retry once via the same missing-index auto-heal the search handlers
     // use (ADR-0025) rather than failing the chunk (#208).
+    let doc_scope_fn = || {
+        doc_scope_for(
+            opts.doc_id.as_deref(),
+            &opts.retiring_episode_uuids,
+            ontology_ref,
+            &extraction.entities,
+            &within_episode_ambiguous,
+        )
+    };
     let phase_b_attempt = resolve_phase_b(
         Arc::clone(&db_shared),
         group_id.to_string(),
@@ -1334,9 +2159,10 @@ pub async fn add_episode_with_opts(
         entity_kinds.clone(),
         name_embeddings.clone(),
         use_hybrid,
+        doc_scope_fn(),
     )
     .await;
-    let phase_b_results: Vec<PhaseBResult> = match phase_b_attempt {
+    let phase_b_batch: PhaseBBatch = match phase_b_attempt {
         Ok(results) => results,
         Err(e) if is_missing_index_error(&e) => {
             if state.indices_built.load(Ordering::Acquire) {
@@ -1354,6 +2180,7 @@ pub async fn add_episode_with_opts(
                 entity_kinds.clone(),
                 name_embeddings.clone(),
                 use_hybrid,
+                doc_scope_fn(),
             )
             .await
             .map_err(|e2| {
@@ -1366,6 +2193,8 @@ pub async fn add_episode_with_opts(
         }
         Err(e) => return Err(e),
     };
+    dedup_paths.short_name_ambiguous += phase_b_batch.short_name_doc_ambiguous;
+    let phase_b_results: Vec<PhaseBResult> = phase_b_batch.results;
 
     // Async dedup verification (no lock), in two passes (#652). Pass 1 resolves everything that
     // needs no judgement and collects the embedding-path candidates that do; pass 2 judges them
@@ -1373,13 +2202,12 @@ pub async fn add_episode_with_opts(
     // write lock.
     let ref_time_owned = reference_time.to_string();
     let gid_owned = group_id.to_string();
-    // Per-existing-uuid running summary (issue #651): a second merge into the same entity within
-    // this chunk consolidates on top of the first result, not on the stale pre-chunk summary
-    // (which would let the last Phase C `SET` silently discard the earlier merge).
-    // `merge_state` maps uuid → (summary before this chunk, running summary, index of the latest
-    // Merge decision for that uuid).
-    let mut merge_state: std::collections::HashMap<String, (String, String, usize)> =
-        std::collections::HashMap::new();
+    // Every merge that needs its summary consolidated, in decision order: pass-1 order, then pass-2
+    // order (issue #1012, ADR-1012). The decisions are made first; `run_consolidations` then runs
+    // each uuid's chain serially in this order — a second merge into the same entity consolidates
+    // on top of the first result, not on the stale pre-chunk summary (issue #651) — and the chains
+    // of different uuids concurrently, since none reads another's result.
+    let mut merge_steps: Vec<MergeStep<'_>> = Vec::new();
     let make_insert_row = |i: usize| {
         let extracted = &extraction.entities[i];
         let name_embedding = name_embeddings[i].clone();
@@ -1423,6 +2251,7 @@ pub async fn add_episode_with_opts(
                 episode_uuids: vec![],
                 source_descriptions: vec![],
                 summary_embedding,
+                aliases: vec![],
             }),
         }
     };
@@ -1439,7 +2268,9 @@ pub async fn add_episode_with_opts(
         let mut uuids: Vec<String> = phase_b_results
             .iter()
             .filter_map(|r| match r {
-                PhaseBResult::NameMatch { existing } => Some(existing.uuid.clone()),
+                PhaseBResult::NameMatch { existing }
+                | PhaseBResult::AliasMatch { existing }
+                | PhaseBResult::ShortNameDocumentMatch { existing } => Some(existing.uuid.clone()),
                 PhaseBResult::EmbeddingCandidate {
                     candidate: Some(existing),
                     ..
@@ -1487,16 +2318,43 @@ pub async fn add_episode_with_opts(
                 if protected.contains(&existing.uuid) {
                     link_only(existing)
                 } else {
-                    merge_into(
-                        &state,
-                        &cancel,
-                        &mut merge_state,
-                        decisions.len(),
-                        existing,
-                        &extracted.summary,
-                    )
-                    .await?
+                    merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                    decisions.push(None);
+                    continue;
                 }
+            }
+            PhaseBResult::AliasMatch { existing } => {
+                // Resolved by an alias (or a merged-away name's survivor): the host or an earlier
+                // merge asserted the identity, so the veto, embedding and LLM steps are skipped
+                // (#959). Otherwise treated exactly like an exact-name match, origin guard included.
+                dedup_paths.alias += 1;
+                if protected.contains(&existing.uuid) {
+                    link_only(existing)
+                } else {
+                    merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                    decisions.push(None);
+                    continue;
+                }
+            }
+            PhaseBResult::ShortNameDocumentMatch { existing } => {
+                // A first name resolved to the one full name its document already mentions
+                // (#973). Treated like an exact-name match — veto, embedding and LLM steps are
+                // skipped, the origin guard applies, the summary merges — but no alias is
+                // recorded: the lookup is recomputed from the document's live episodes each time.
+                dedup_paths.short_name_document += 1;
+                if protected.contains(&existing.uuid) {
+                    link_only(existing)
+                } else {
+                    merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                    decisions.push(None);
+                    continue;
+                }
+            }
+            PhaseBResult::AliasAmbiguous => {
+                // Two or more entities hold the alias: merging into either would be a guess, and
+                // letting the embedding or LLM step choose between them would defeat the rule.
+                dedup_paths.alias_ambiguous += 1;
+                make_insert_row(i)
             }
             PhaseBResult::EmbeddingCandidate {
                 candidate: Some(existing),
@@ -1508,15 +2366,9 @@ pub async fn add_episode_with_opts(
                     if protected.contains(&existing.uuid) {
                         link_only(existing)
                     } else {
-                        merge_into(
-                            &state,
-                            &cancel,
-                            &mut merge_state,
-                            decisions.len(),
-                            existing,
-                            &extracted.summary,
-                        )
-                        .await?
+                        merge_steps.push(MergeStep::new(i, existing, &extracted.summary));
+                        decisions.push(None);
+                        continue;
                     }
                 } else if protected.contains(&existing.uuid) {
                     // A judged merge on a derived episode's authority alone is refused (FR-010):
@@ -1571,15 +2423,9 @@ pub async fn add_episode_with_opts(
                     } else {
                         dedup_paths.embedding_merge += 1;
                     }
-                    merge_into(
-                        &state,
-                        &cancel,
-                        &mut merge_state,
-                        *i,
-                        existing,
-                        &extracted.summary,
-                    )
-                    .await?
+                    // Consolidated below, after every pass-1 merge into the same uuid.
+                    merge_steps.push(MergeStep::new(*i, existing, &extracted.summary));
+                    continue;
                 }
                 DedupVerdict::Distinct => {
                     if llm_mode {
@@ -1602,9 +2448,33 @@ pub async fn add_episode_with_opts(
             });
         }
     }
+    // Consolidate (issue #1012): up to `LCG_CONSOLIDATION_CONCURRENCY` calls in flight, each
+    // uuid's chain serial. The judge above never reads a consolidated summary (its pairs come from
+    // the pre-unit rows), so running it first changes no request. Cancellation drops every
+    // in-flight call and counts once.
+    let consolidation_limit =
+        crate::summary_merge::resolve_consolidation_concurrency(opts.consolidation_concurrency);
+    let consolidated = crate::consolidation::run_consolidations(
+        state.extractor.as_ref(),
+        &cancel,
+        || note_cancelled(&state),
+        &merge_steps,
+        consolidation_limit,
+    )
+    .await?;
+    for (step, merged_summary) in merge_steps.iter().zip(consolidated.after_step) {
+        decisions[step.decision_idx] = Some(DedupDecision::Merge {
+            existing_uuid: step.uuid.to_string(),
+            merged_summary,
+            summary_embedding: None,
+        });
+    }
+    // uuid → (summary before this chunk, final running summary, index of the latest Merge
+    // decision for that uuid).
+    let merge_state = consolidated.merge_state;
     let mut decisions: Vec<DedupDecision> = decisions
         .into_iter()
-        .map(|d| d.expect("every entity resolved by pass 2"))
+        .map(|d| d.expect("every entity resolved by pass 2 or consolidation"))
         .collect();
 
     // Re-embed every merged summary that actually changed — one lock-free, cancellable batch
@@ -1655,10 +2525,27 @@ pub async fn add_episode_with_opts(
         o.mode == OntologyMode::Strict && o.extractable_relation_types().next().is_some()
     });
 
+    // Which entities Phase B already counted as `alias_ambiguous`, so the commit-time re-check does
+    // not count the same alias-only ambiguity a second time (#1005).
+    let alias_ambiguous_at_b: Vec<bool> = phase_b_results
+        .iter()
+        .map(|r| matches!(r, PhaseBResult::AliasAmbiguous))
+        .collect();
+
     // The endpoint direction check (#816) runs in Phase C, whose closure is 'static: hand it an
     // owned ontology, and only when some relation declares a signature or inverse alias.
     let direction_onto: Option<crate::ontology::Ontology> =
         ontology_ref.filter(|o| o.has_direction_info()).cloned();
+    // The literal-object checks (#950) consult per-relation `literal_object` / `literal_target`;
+    // hand Phase C the ontology only when some relation deviates from the default.
+    let literal_onto: Option<crate::ontology::Ontology> = ontology_ref
+        .filter(|o| {
+            literal_object_mode
+                && o.relation_types
+                    .iter()
+                    .any(|r| !r.literal_object || r.literal_target)
+        })
+        .cloned();
 
     // ── Phase C: commit under write lock ─────────────────────────────────────
     let episode_uuid = uuid::Uuid::new_v4().to_string();
@@ -1674,6 +2561,7 @@ pub async fn add_episode_with_opts(
     let chunk_guard = opts.guard_chunk_collision;
     let write_path_stamp = opts.write_path.as_str();
     let document_stamp = opts.document;
+    let extraction_fingerprint_stamp = extraction_fingerprint;
     let source_file_stamp = opts.source_file.filter(|s| !s.is_empty());
     // Source identity (issue #853): the chunk ID is this episode's name.
     let chunk_id_stamp = source_file_stamp.as_ref().map(|_| name.to_string());
@@ -1748,6 +2636,13 @@ pub async fn add_episode_with_opts(
         edges_signature_mismatch,
         edges_literal_object,
         edges_suspected_misattachment,
+        edges_literal_repointed,
+        edges_literal_misattached,
+        edges_group_collapsed,
+        edges_group_flagged,
+        commit_rebind,
+        commit_rebind_ambiguous,
+        edges_endpoint_duplicate_tie,
     ) = tokio::task::spawn_blocking(
             move || -> Result<PhaseCOutcome, Error> {
         let conn = db_c.connect()?;
@@ -1780,8 +2675,29 @@ pub async fn add_episode_with_opts(
         // text does not name both endpoints (marked, never dropped).
         let mut edges_literal_object = 0usize;
         let mut edges_suspected_misattachment = 0usize;
+        let mut edges_literal_repointed = 0usize;
+        let mut edges_literal_misattached = 0usize;
+        // #957 tallies: group-clique edges dropped (every participant has a fallback edge) and
+        // stored-but-flagged (some participant lacks one).
+        let mut edges_group_collapsed = 0usize;
+        let mut edges_group_flagged = 0usize;
+        // #1005: edges stored on an endpoint tie-broken among same-kind duplicates.
+        let mut edges_endpoint_duplicate_tie = 0usize;
         let mut label_cache: std::collections::HashMap<String, Option<Vec<String>>> =
             std::collections::HashMap::new();
+
+        // Commit-time re-resolution (#1005): before the first insert, rewrite any `Insert` a
+        // concurrently committed entity now covers into a `Merge` onto that entity.
+        let (commit_rebind, commit_rebind_ambiguous) = apply_commit_rebind(
+            &conn,
+            &gid_owned,
+            &extraction.entities,
+            &entity_kinds,
+            &summary_embeddings,
+            &alias_ambiguous_at_b,
+            origin,
+            &mut decisions,
+        )?;
 
         // Apply dedup decisions → collect entity UUIDs
         let mut entity_uuids: Vec<String> = Vec::with_capacity(decisions.len());
@@ -1837,15 +2753,32 @@ pub async fn add_episode_with_opts(
             }
         }
 
+        // Every entity of this episode as (extracted name, resolved uuid): the candidate pool
+        // for re-pointing a literal-object self-loop (#950). Two names that dedup-merged share
+        // a uuid and read as one entity's name and alias.
+        let episode_entities: Vec<(&str, &str)> = extraction
+            .entities
+            .iter()
+            .zip(entity_uuids.iter())
+            .map(|(e, u)| (e.name.as_str(), u.as_str()))
+            .collect();
+
         let mut scan_cache: std::collections::HashMap<String, EndpointResolution> =
             std::collections::HashMap::new();
+        // Stored-graph endpoint names (keyed like `scan_cache`) resolved by the same-kind
+        // duplicate tie-break (#1005); read by the edge loop to count `edges_endpoint_duplicate_tie`.
+        let tied_names: std::cell::RefCell<std::collections::HashSet<String>> =
+            std::cell::RefCell::new(std::collections::HashSet::new());
         let mut resolve_via_scan = |raw_name: &str| -> Result<EndpointResolution, Error> {
             let key = raw_name.trim().to_lowercase();
             if let Some(cached) = scan_cache.get(&key) {
                 return Ok(cached.clone());
             }
-            let resolution =
+            let (resolution, tied) =
                 resolve_stored_endpoint(&conn, raw_name, &gid_owned, &endpoint_kinds)?;
+            if tied {
+                tied_names.borrow_mut().insert(key.clone());
+            }
             scan_cache.insert(key, resolution.clone());
             Ok(resolution)
         };
@@ -1856,6 +2789,33 @@ pub async fn add_episode_with_opts(
                 Some(several) if several.len() > 1 => Ok(EndpointResolution::Ambiguous),
                 _ => resolve_via_scan(raw_name),
             }
+        };
+
+        // Group-statement pre-pass (#957, ADR-0957). Ontology mode only. Runs on the edges as
+        // extracted and endpoint-resolved — before the loop's swap / re-point / signature
+        // mutations, none of which change an unordered endpoint pair or drop an edge — so the
+        // verdict for every edge is fixed independent of loop order. Unresolvable, ambiguous and
+        // self-loop edges take no part: they are neither clique members nor fallbacks.
+        let group_verdicts = if literal_object_mode {
+            let mut group_edges: Vec<crate::group_statement::GroupEdge> = Vec::new();
+            for (i, edge) in extraction.edges.iter().enumerate() {
+                let src = resolve_endpoint(&edge.source_name)?.into_uuid();
+                let dst = resolve_endpoint(&edge.target_name)?.into_uuid();
+                if let (Some(a), Some(b)) = (src, dst) {
+                    if a != b {
+                        group_edges.push(crate::group_statement::GroupEdge {
+                            idx: i,
+                            a,
+                            b,
+                            relation: edge.relation_type.clone(),
+                            fact: edge.fact.clone(),
+                        });
+                    }
+                }
+            }
+            crate::group_statement::detect(&group_edges)
+        } else {
+            crate::group_statement::GroupVerdicts::default()
         };
 
         // Insert relationship edges. This is the sole, authoritative point at which an edge's
@@ -1930,16 +2890,76 @@ pub async fn add_episode_with_opts(
                 edges_dropped_self_loop += 1;
                 continue;
             }
+            // Group clique (#957): collapsed edges are never written (so never WAL-logged) and,
+            // like the other counted drops, carry no `dropped_edges` entry.
+            let group_verdict = group_verdicts.get(i);
+            if group_verdict == crate::group_statement::GroupVerdict::Collapse {
+                edges_group_collapsed += 1;
+                continue;
+            }
+            let group_flagged = group_verdict == crate::group_statement::GroupVerdict::Flag;
             // Endpoint direction check (#816, ADR-0816): after the relation type is resolved and
             // both endpoints are known, before the edge is written. Never drops an edge.
             let (mut src_uuid, mut dst_uuid) = (src_uuid, dst_uuid);
             let (mut src_name, mut dst_name) = (&edge.source_name, &edge.target_name);
             let mut signature_mismatch = false;
+            // Literal-object storage check (#950, ADR-0950): a self-loop whose fact names
+            // another entity of the episode is re-pointed at it (then oriented like any
+            // two-entity edge below); one that names several, or sits on a relation that
+            // refuses literal objects with nowhere to go, is kept but flagged.
+            let mut literal_object = literal_object;
+            let mut rel_type: Option<String> = edge.relation_type.clone();
+            let mut original_rel: Option<String> = edge.original_relation_type.clone();
+            let mut repointed_from_literal = false;
+            let mut literal_flagged = false;
+            let repoint_name: String;
+            if literal_object {
+                let cands = crate::literal::literal_candidates(
+                    &edge.fact,
+                    &edge.source_name,
+                    &src_uuid,
+                    &episode_entities,
+                );
+                match cands.len() {
+                    1 => {
+                        eprintln!(
+                            "liminis-context-graph: literal-object self-loop on '{}' re-pointed to '{}': fact names another entity",
+                            edge.source_name, cands[0].name
+                        );
+                        dst_uuid = cands[0].uuid.clone();
+                        repoint_name = cands[0].name.clone();
+                        dst_name = &repoint_name;
+                        literal_object = false;
+                        repointed_from_literal = true;
+                        edges_literal_repointed += 1;
+                    }
+                    0 => {
+                        let refused = literal_onto.as_ref().filter(|o| {
+                            rel_type
+                                .as_deref()
+                                .is_some_and(|l| !o.relation_allows_literal_object(l))
+                        });
+                        if let Some(onto) = refused {
+                            match onto.literal_target_relation() {
+                                Some(target) => {
+                                    if original_rel.is_none() {
+                                        original_rel = rel_type.clone();
+                                    }
+                                    rel_type = Some(target.name.clone());
+                                }
+                                None => literal_flagged = true,
+                            }
+                        }
+                    }
+                    _ => {
+                        literal_flagged = true;
+                    }
+                }
+            }
             // A self-loop has no direction to check: swapping is meaningless, and marking it
             // would trade a misattachment for a spurious `signature_mismatch` (#823).
             if let Some(onto) = direction_onto.as_ref().filter(|_| !literal_object) {
-                let rt_def = edge
-                    .relation_type
+                let rt_def = rel_type
                     .as_deref()
                     .map(normalize_relation_type)
                     // Assert-only (`extract: false`) types are never reoriented (#637).
@@ -1982,12 +3002,21 @@ pub async fn add_episode_with_opts(
             }
             // Ingest-time misattachment diagnostic (#823 FR-007): a literal-valued fact on an edge
             // between two entities whose text does not name both of them. Marked, never dropped.
-            let suspected_misattachment = !literal_object
+            let heuristic_misattachment = !literal_object
                 && crate::literal::is_suspected_misattachment(&edge.fact, src_name, dst_name);
+            let suspected_misattachment = heuristic_misattachment || literal_flagged;
             if literal_object {
                 edges_literal_object += 1;
             }
-            if suspected_misattachment {
+            if literal_flagged {
+                eprintln!(
+                    "liminis-context-graph: literal-object self-loop on '{}' flagged as suspected misattachment ({})",
+                    src_name,
+                    rel_type.as_deref().unwrap_or("?")
+                );
+                edges_literal_misattached += 1;
+            }
+            if heuristic_misattachment {
                 eprintln!(
                     "liminis-context-graph: suspected misattachment: '{}' → '{}': fact states a value but does not name both endpoints",
                     src_name, dst_name
@@ -2016,8 +3045,11 @@ pub async fn add_episode_with_opts(
                 invalid_at: validate_llm_timestamp(edge.invalid_at.clone()),
                 attributes: {
                     let mut attrs = serde_json::Map::new();
-                    if let Some(orig) = &edge.original_relation_type {
+                    if let Some(orig) = &original_rel {
                         attrs.insert("original_relation_type".to_string(), orig.clone().into());
+                    }
+                    if repointed_from_literal {
+                        attrs.insert("repointed_from_literal".to_string(), true.into());
                     }
                     if signature_mismatch {
                         attrs.insert("signature_mismatch".to_string(), true.into());
@@ -2028,9 +3060,12 @@ pub async fn add_episode_with_opts(
                     if suspected_misattachment {
                         attrs.insert("suspected_misattachment".to_string(), true.into());
                     }
+                    if group_flagged {
+                        attrs.insert("group_statement".to_string(), true.into());
+                    }
                     serde_json::Value::Object(attrs).to_string()
                 },
-                relation_type: edge.relation_type.clone(),
+                relation_type: rel_type.clone(),
                 episode_uuids: vec![],
                 source_descriptions: vec![],
                 // FR-005: the producing episode (exactly one — edges are not deduplicated).
@@ -2039,10 +3074,20 @@ pub async fn add_episode_with_opts(
                 valid_at_source: Some(valid_at_source.to_string()),
             })?;
             edges_inserted += 1;
+            // #1005: an endpoint outside this batch that the stored graph holds more than once
+            // under one kind was tie-broken, not dropped; count the edge once.
+            if [&edge.source_name, &edge.target_name].iter().any(|n| {
+                !name_to_uuid.contains_key(&normalize_name(n))
+                    && tied_names.borrow().contains(&n.trim().to_lowercase())
+            }) {
+                edges_endpoint_duplicate_tie += 1;
+            }
+            if group_flagged {
+                edges_group_flagged += 1;
+            }
             // Open mode only reclassifies `extract: false` labels (#637), which always set
             // `original_relation_type`; a literal "UNCLASSIFIED" from the extractor never does.
-            if (is_strict_mode || edge.original_relation_type.is_some())
-                && edge.relation_type.as_deref() == Some(UNCLASSIFIED)
+            if (is_strict_mode || original_rel.is_some()) && rel_type.as_deref() == Some(UNCLASSIFIED)
             {
                 edges_reclassified_unclassified += 1;
             }
@@ -2074,6 +3119,7 @@ pub async fn add_episode_with_opts(
             chunk_hash: document_stamp.as_ref().map(|d| d.chunk_hash.clone()),
             source_file: source_file_stamp,
             chunk_id: chunk_id_stamp,
+            extraction_fingerprint: extraction_fingerprint_stamp,
             ..Default::default()
         })?;
 
@@ -2173,10 +3219,19 @@ pub async fn add_episode_with_opts(
             edges_signature_mismatch,
             edges_literal_object,
             edges_suspected_misattachment,
+            edges_literal_repointed,
+            edges_literal_misattached,
+            edges_group_collapsed,
+            edges_group_flagged,
+            commit_rebind,
+            commit_rebind_ambiguous,
+            edges_endpoint_duplicate_tie,
         ))
             },
         )
         .await??;
+    dedup_paths.commit_rebind += commit_rebind;
+    dedup_paths.commit_rebind_ambiguous += commit_rebind_ambiguous;
     // The write lock stays held through the sidecar/drift block below (issue #627): it makes the
     // `reloaded_since_extraction` check and the sidecar write atomic with respect to
     // `knowledge_reload_ontology`, which takes the same lock. Dropping it first would let a reload
@@ -2257,12 +3312,17 @@ pub async fn add_episode_with_opts(
         nodes_extracted,
         edges_extracted: edges_inserted,
         edges_dropped_unresolvable,
+        edges_endpoint_duplicate_tie,
         edges_dropped_self_loop,
         dropped_edges,
         edges_reclassified_unclassified,
         edges_swapped,
         edges_signature_mismatch,
         edges_literal_object,
+        edges_literal_repointed,
+        edges_literal_misattached,
+        edges_group_collapsed,
+        edges_group_flagged,
         edges_suspected_misattachment,
         entities_reclassified_unclassified,
         entities_dropped_malformed,
@@ -2277,6 +3337,170 @@ pub async fn add_episode_with_opts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extraction_counters_default_is_all_zero() {
+        let v = serde_json::to_value(ExtractionCounters::default()).unwrap();
+        let obj = v.as_object().unwrap();
+        assert_eq!(obj.len(), 17);
+        for (k, val) in obj {
+            if k == "dedup_paths" {
+                let d = val.as_object().unwrap();
+                assert_eq!(d.len(), 15);
+                assert!(d.values().all(|x| x == 0), "{k}");
+            } else {
+                assert_eq!(val, 0, "{k}");
+            }
+        }
+    }
+
+    /// #976: summing is defined once on the counter types. Adding a field to
+    /// `DedupPathCounts` or `ExtractionCounters` fails to compile in the exhaustive `AddAssign`
+    /// destructure until it is summed there; document ingest needs no edit.
+    #[test]
+    fn extraction_counters_add_assign_sums_per_key() {
+        let mut a = ExtractionCounters {
+            edges_literal_repointed: 1,
+            edges_group_collapsed: 2,
+            dedup_paths: DedupPathCounts {
+                short_name: 1,
+                short_name_document: 4,
+                alias: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let b = ExtractionCounters {
+            edges_literal_repointed: 4,
+            edges_dropped_malformed: 7,
+            dedup_paths: DedupPathCounts {
+                short_name: 2,
+                short_name_document: 1,
+                exact_name: 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        a += b;
+        assert_eq!(a.edges_literal_repointed, 5);
+        assert_eq!(a.edges_group_collapsed, 2);
+        assert_eq!(a.edges_dropped_malformed, 7);
+        assert_eq!(a.dedup_paths.short_name, 3);
+        assert_eq!(a.dedup_paths.short_name_document, 5);
+        assert_eq!(a.dedup_paths.alias, 3);
+        assert_eq!(a.dedup_paths.exact_name, 5);
+    }
+
+    fn doc_row(uuid: &str, name: &str, labels: &[&str]) -> EntityRow {
+        EntityRow {
+            uuid: uuid.to_string(),
+            name: name.to_string(),
+            kind: crate::types::DEFAULT_KIND.to_string(),
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn short_name_onto(person: bool) -> Ontology {
+        let entity_types = vec![crate::ontology::EntityTypeDef {
+            name: "Person".to_string(),
+            description: None,
+            parent: None,
+            identity: false,
+            extract: true,
+            short_name_resolution: person,
+        }];
+        Ontology {
+            mode: crate::ontology::OntologyMode::Strict,
+            ancestor_map: crate::ontology::compute_ancestor_map(&entity_types),
+            entity_types,
+            relation_types: vec![],
+        }
+    }
+
+    fn extracted(name: &str, ty: &str) -> crate::types::ExtractedEntity {
+        crate::types::ExtractedEntity {
+            name: name.to_string(),
+            entity_type: ty.to_string(),
+            summary: String::new(),
+            original_entity_type: None,
+        }
+    }
+
+    /// FR-008: no `doc_id`, no short-name type, or no eligible entity means no scope — and so no
+    /// candidate query.
+    #[test]
+    fn doc_scope_is_none_unless_a_short_name_entity_has_a_doc() {
+        let on = short_name_onto(true);
+        let off = short_name_onto(false);
+        let ents = vec![extracted("Dana", "Person")];
+        let none = std::collections::HashSet::new();
+        assert!(doc_scope_for(None, &[], Some(&on), &ents, &none).is_none());
+        assert!(doc_scope_for(Some("d"), &[], None, &ents, &none).is_none());
+        assert!(doc_scope_for(Some("d"), &[], Some(&off), &ents, &none).is_none());
+        let other = vec![extracted("Acme", "Organization")];
+        assert!(doc_scope_for(Some("d"), &[], Some(&on), &other, &none).is_none());
+        let refused: std::collections::HashSet<String> = ["dana".to_string()].into();
+        assert!(doc_scope_for(Some("d"), &[], Some(&on), &ents, &refused).is_none());
+        let scope = doc_scope_for(Some("d"), &["e1".to_string()], Some(&on), &ents, &none).unwrap();
+        assert_eq!(scope.entity_types, vec![Some("Person".to_string())]);
+        assert!(scope.retiring.contains("e1"));
+    }
+
+    #[test]
+    fn doc_candidates_drop_retiring_mentions_tombstones_and_duplicates() {
+        let retiring: std::collections::HashSet<String> = ["old".to_string()].into();
+        let rows = vec![
+            (
+                "old".to_string(),
+                doc_row("a", "Dana Whitfield", &["Entity", "Person"]),
+            ),
+            (
+                "new".to_string(),
+                doc_row("b", "Dana Brandt", &["Entity", "Person"]),
+            ),
+            (
+                "new2".to_string(),
+                doc_row("b", "Dana Brandt", &["Entity", "Person"]),
+            ),
+            (
+                "new".to_string(),
+                doc_row("c", "Dana Gone", &["Entity", "Person", "Merged"]),
+            ),
+            (
+                "old".to_string(),
+                doc_row("d", "Dana Kept", &["Entity", "Person"]),
+            ),
+            (
+                "new".to_string(),
+                doc_row("d", "Dana Kept", &["Entity", "Person"]),
+            ),
+        ];
+        let got: Vec<String> = build_doc_candidates(rows, &retiring)
+            .into_iter()
+            .map(|r| r.uuid)
+            .collect();
+        assert_eq!(got, vec!["b", "d"]);
+    }
+
+    #[test]
+    fn doc_short_name_matches_use_strict_whole_token_prefix_type_and_kind() {
+        let mut other_kind = doc_row("k", "Dana Kind", &["Entity", "Person"]);
+        other_kind.kind = "Asserted".to_string();
+        let cands = vec![
+            doc_row("a", "Dana Whitfield", &["Entity", "Person"]),
+            doc_row("b", "Dana", &["Entity", "Person"]),
+            doc_row("c", "Danaher Corp", &["Entity", "Organization"]),
+            doc_row("e", "Dana Org", &["Entity", "Organization"]),
+            other_kind,
+        ];
+        let m = doc_short_name_matches(&cands, "  dana ", "Person", crate::types::DEFAULT_KIND);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].uuid, "a");
+        assert!(
+            doc_short_name_matches(&cands, "Dan", "Person", crate::types::DEFAULT_KIND).is_empty()
+        );
+    }
 
     /// FR-007: a genuine (non-missing-index) error from the hybrid dedup query must be
     /// distinguishable from a missing-index error, since `add_episode`'s retry logic only
@@ -2310,6 +3534,7 @@ mod tests {
             vec![crate::types::DEFAULT_KIND.to_string()],
             vec![wrong_dim_embedding],
             true, // use_hybrid
+            None,
         )
         .await;
 

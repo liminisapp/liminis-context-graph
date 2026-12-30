@@ -22,9 +22,10 @@ and a standalone quickstart; this site is the full reference.
 
 ## How it fits together
 
-One process, one socket, one database directory. A client speaks JSON-RPC (or MCP)
-over a Unix socket; extraction calls out to an LLM; everything else — graph storage,
-vector index, full-text search, the write-ahead log — is embedded.
+One process, one socket, one database directory. A client speaks JSON-RPC over a local
+socket (a Unix socket on macOS and Linux, a named pipe on Windows), or MCP over stdio;
+extraction calls out to an LLM; everything else — graph storage, vector index, full-text
+search, the write-ahead log — is embedded.
 
 ```c4 static height=26rem
 Person(user, "You", "Or an agent acting for you")
@@ -61,7 +62,7 @@ every group in the database — treat the process boundary as the trust boundary
 
 ## Reference pages
 
-- **[Getting Started](getting-started.md)** — install, run, build from source, bundle in downstream apps.
+- **[Getting Started](getting-started.md)** — install (macOS, Linux, Windows), run, build from source, bundle in downstream apps.
 - **[Integrator Guide](integrator-guide.md)** — start here to build a client: the transport, the nine-method minimal client profile, groups, ingest/update/retire/delete, search, provenance and health checks.
 - **[Configuration](configuration.md)** — every environment variable and CLI flag.
 - **[Embedding Options](embedding-options.md)** — one capability matrix of local and remote embedding backends: platform, install, cost, and dimension.
@@ -69,15 +70,15 @@ every group in the database — treat the process boundary as the trust boundary
 - **[Telemetry](telemetry.md)** — structured JSONL events emitted on stderr.
 - **[Ontology](ontology.md)** — the optional entity/relation type vocabulary.
 - **[Operations](operations.md)** — WAL administration, degraded mode, and self-healing recovery.
-- **[Testing & Evaluation](testing-and-evaluation.md)** — LLM cassettes and the extraction-quality eval harness.
+- **[Testing & Evaluation](testing-and-evaluation.md)** — running lcg in your own tests, LLM cassettes, and the extraction-quality eval harness.
 - **[Test Providers](test-providers.md)** — `--embedder test` / `--extractor test`: built-in deterministic, offline providers and the fact-line contract, for consumers' own tests.
-- **[Extraction-Quality Evaluation](extraction-quality-evaluation.md)** — evaluation methodology, model rankings, and local-LLM guidance.
-- **[Retrieval-Quality Evaluation](retrieval-quality-evaluation.md)** — `lcg-eval retrieval`: LCG vs qmd on two notebook corpora (smoke and realistic), bootstrap confidence intervals, the question/judgement format, and how to run it, including on a private notebook.
+- **[Full-Corpus Benchmark Runbook](eval-full-corpus-runbook.md)** — maintainer procedure for full-corpus model comparison.
+- **[Extraction-Quality Evaluation](extraction-quality-evaluation.md)** — what the extraction eval measures, how to run it, and the latest recorded results.
+- **[Retrieval-Quality Evaluation](retrieval-quality-evaluation.md)** — `lcg-eval retrieval` and `lcg-eval graph-qa`: what they measure on the checked-in fixtures, bootstrap confidence intervals, the question/judgement format, the LCG vs qmd comparison, and how to run them, including on a private notebook.
 - **[Graph-Integrity Evaluation](graph-integrity-evaluation.md)** — `lcg-eval graph-integrity`: a deterministic report on an extracted graph (typing, links, direction, value-fact attachment, junk, signature marks) scored against a fixture skeleton, with `--compare` for before/after.
 - **[Retrieval Experiments](retrieval-experiments.md)** — master record of every retrieval experiment: what was tried, the v2/v1 scores, and what was decided.
 - **[WebBrain retrieval suggestions (research)](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/research/webbrain-retrieval-suggestions.md)** — findings and recommendations on the OR lexical leg, score semantics and #812's floor, merge-by-similarity, and `lcg-eval` report hygiene (#843, #847, #848, #849).
-- **[Full-Corpus Extraction Benchmark Runbook](eval-full-corpus-runbook.md)** — maintainer procedure for full-corpus model comparison.
-- **[Release Process](release-process.md)** — maintainer procedure for verifying CI status before cutting a release.
+- **[Release Process](release-process.md)** — maintainer checks around a release: verifying CI before tagging, release assets and post-merge packaging, and docs publishing and republishing.
 - **[ADR Index](adr/index.md)** — architecture decision records (historical, not current-state, documentation — see the index for framing).
 
 ## llms.txt

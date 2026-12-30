@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "MoveIdentity": {
+      "description": "A document identity named by a move: the kinds the move named, each present only if named.",
+      "properties": {
+        "doc_id": {
+          "description": "The `doc_id`, when the move named one.",
+          "type": "string"
+        },
+        "source_path": {
+          "description": "The source path, when the move named one.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "MoveSummary": {
+      "description": "One planned or applied move.",
+      "properties": {
+        "chunk_ids_rewritten": {
+          "description": "Number of those episodes whose chunk id (`name`) was rewritten (only with a\n`chunk_id_prefix`).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "episodes": {
+          "description": "Number of episodes re-keyed by this move.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MoveIdentity"
+            }
+          ],
+          "description": "The identity the document moved from."
+        },
+        "to": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/MoveIdentity"
+            }
+          ],
+          "description": "The identity the document moved to."
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "episodes",
+        "chunk_ids_rewritten"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_move_document: documents re-keyed (or planned, under dry_run).",
+  "properties": {
+    "dry_run": {
+      "description": "`true` when nothing was written.",
+      "type": "boolean"
+    },
+    "episodes_rekeyed": {
+      "description": "Total episodes re-keyed across all moves.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "group_id": {
+      "description": "The group of the documents.",
+      "type": "string"
+    },
+    "moved": {
+      "description": "Number of moves in the batch (`moves.len()`).",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "moves": {
+      "description": "One entry per move, in request order.",
+      "items": {
+        "$ref": "#/definitions/MoveSummary"
+      },
+      "type": "array"
+    },
+    "success": {
+      "description": "Always `true`; failures are JSON-RPC errors.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "dry_run",
+    "group_id",
+    "moved",
+    "episodes_rekeyed",
+    "moves"
+  ],
+  "title": "knowledge_move_document result",
+  "type": "object"
+}

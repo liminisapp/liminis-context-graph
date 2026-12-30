@@ -77,6 +77,13 @@ jobs:
         working-directory: site
         run: pnpm links
 
+      # The checker's own regression test (#1026): a same-host link that leaves the
+      # docs base must fail on the root and the versioned base alike. Fixture-based,
+      # so it needs no build.
+      - name: Test the link checker
+        working-directory: site
+        run: pnpm test:links
+
       # A committed SVG that no longer matches the fence it came from is a stale
       # picture on github.com. Stale documentation is worse than none.
       - name: Check the rendered diagrams are current

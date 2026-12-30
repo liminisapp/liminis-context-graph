@@ -1,5 +1,5 @@
 //! Unit tests over hand-built snapshots (no database): each category's rules, the paging
-//! contract and request validation. DB-backed behaviour lives in `tests/knowledge_lint.rs`.
+//! contract and request validation. DB-backed behaviour lives in `tests/it/knowledge_lint.rs`.
 
 use serde_json::{json, Value};
 

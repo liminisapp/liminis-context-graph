@@ -1,0 +1,9 @@
+{
+  "mapping_version": 1,
+  "kinds": {
+    "person": { "node_types": ["Person"] },
+    "project": { "node_types": ["Project"] },
+    "vendor": { "node_types": ["Vendor", "Organization", "Company"] }
+  },
+  "links": {}
+}

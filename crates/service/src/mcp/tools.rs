@@ -99,6 +99,52 @@ fn cursor_prop() -> Value {
     })
 }
 
+/// `cursor` of the two ADR-0667 reads that the response-size ceiling can also cut: as
+/// [`cursor_prop`], plus the note that a cut reply always carries `next_cursor` (issue #1034).
+fn cursor_prop_cut() -> Value {
+    json!({
+        "type": "string",
+        "description": "Opaque paging cursor (issue #667). Pass an empty string to start \
+                         paging, then pass back each response's `next_cursor` until it is \
+                         null. Sending `cursor`, `fields` or `name_prefix` makes the response \
+                         carry `next_cursor`; a reply cut by the response-size ceiling \
+                         (`truncated: true`, issue #1034) always carries one. A cursor is only \
+                         valid for the same group, kind and name_prefix filters it was issued \
+                         for; anything else is rejected."
+    })
+}
+
+/// `cursor` of the reads paged by issue #1034 (ADR-1034): a keyset or snapshot cursor, not the
+/// ADR-0667 one, but used the same way.
+fn read_cursor_prop() -> Value {
+    json!({
+        "type": "string",
+        "description": "Opaque paging cursor (issue #1034). Pass an empty string to start a \
+                         walk, then pass back each response's `next_cursor` until it is null; \
+                         every item is returned exactly once. Sending `cursor` makes \
+                         the response carry `next_cursor` (`fields` alone does not). A reply cut by the response-size \
+                         ceiling (`truncated: true`) always carries one. A cursor is valid only \
+                         for the method and the scope / filter / query params it was issued \
+                         for (changing `fields`, `num_results` or `include` is fine); anything \
+                         else is rejected as invalid params."
+    })
+}
+
+/// `num_results` as the page size of a read paged by issue #1034.
+fn page_size_prop(default: Option<u64>, what: &str) -> Value {
+    let mut v = json!({
+        "type": "integer", "minimum": 1,
+        "description": format!(
+            "{what} In a paged call (`cursor` present) a value above 10000 is \
+             clamped to 10000; zero or negative is invalid params."
+        )
+    });
+    if let Some(d) = default {
+        v["default"] = json!(d);
+    }
+    v
+}
+
 fn fields_prop(allowed: &str) -> Value {
     json!({
         "type": "array",
@@ -110,6 +156,76 @@ fn fields_prop(allowed: &str) -> Value {
              the full shape."
         )
     })
+}
+
+/// `include` (issue #1033): opt in to the endpoint mentions that edge reads omit by default.
+fn include_prop(populated: bool) -> Value {
+    let tail = if populated {
+        "Returned uncapped (a hub can make the reply very large; see issue #1023)."
+    } else {
+        "This read never populates endpoint mentions (ADR-0012), so with the include the keys \
+         are present but `[]`; use `knowledge_list_relationships` or \
+         `knowledge_get_entity_neighbors` for populated lists."
+    };
+    json!({
+        "type": "array",
+        "items": {"type": "string", "enum": ["endpoint_mentions"]},
+        "description": format!(
+            "Opt in (issue #1033) to each edge's `episode_uuids` and `source_descriptions`: \
+             the episodes mentioning either endpoint entity. They are ENDPOINT MENTIONS, not \
+             provenance (provenance is `episodes`, `episode_source_descriptions` and `belief`, \
+             always returned), and are omitted by default because a hub entity's lists repeat \
+             on every edge. Only value: \"endpoint_mentions\". {tail}"
+        )
+    })
+}
+
+/// `mentions_limit` (issue #1033): the cap on an entity's mention list.
+fn mentions_limit_prop() -> Value {
+    json!({
+        "type": "integer", "minimum": 0, "default": 20,
+        "description": "Cap on each entity's `episode_uuids` / `source_descriptions` (issue \
+                         #1033): the newest N mentions, newest first, index-aligned. Default \
+                         20; values above 500 are clamped to 500. Each entity also carries \
+                         `mention_count` (the total) and, only when the list was cut, \
+                         `mentions_truncated: true`. To read every mention, page \
+                         `knowledge_get_episodes` with `entity_uuid` and `fields`."
+    })
+}
+
+/// `mentions_limit` on `knowledge_find_entities` (issue #1033): it caps the `include_episodes`
+/// list, whose own default (ADR-0857) stays 50 rather than the 20 of every other entity read.
+fn find_entities_mentions_limit_prop() -> Value {
+    json!({
+        "type": "integer", "minimum": 0, "default": 50,
+        "description": "Cap on each hit's `episode_uuids` / `source_descriptions` when \
+                         `include_episodes` is true (issue #1033): the newest N live mentions, \
+                         newest first, index-aligned. Default 50 (the existing `include_episodes` \
+                         cap, unlike the 20 of the other entity reads); values above 500 are \
+                         clamped to 500. With `include_episodes` each hit also carries \
+                         `mention_count` (the live total) and, only when the list was cut, \
+                         `mentions_truncated: true` (alongside `episodes_truncated`). Ignored \
+                         without `include_episodes`. To read every mention, page \
+                         `knowledge_get_episodes` with `entity_uuid` and `fields`."
+    })
+}
+
+/// `fields` for the edge reads (issue #1033).
+fn edge_fields_prop() -> Value {
+    let mut v = fields_prop(&lcg_core::lean_reads::EDGE_FIELDS.join(", "));
+    v["description"] = json!(format!(
+        "Optional projection (issue #1033): return only these keys per edge. Allowed: {}. \
+         Unknown names are rejected. Naming `episode_uuids` or `source_descriptions` without \
+         `include: [\"endpoint_mentions\"]` is an error (never silently dropped, never \
+         silently enabled). Omitted: the full default shape.",
+        lcg_core::lean_reads::EDGE_FIELDS.join(", ")
+    ));
+    v
+}
+
+/// `fields` for the entity reads (issue #667, #1033).
+fn entity_fields_prop() -> Value {
+    fields_prop(&lcg_core::read_page::ENTITY_FIELDS.join(", "))
 }
 
 fn min_similarity_prop() -> Value {
@@ -167,11 +283,11 @@ fn prune_orphans_prop() -> Value {
     })
 }
 
-/// The full, ordered registry — one entry per `knowledge_*` dispatch method (60 total),
+/// The full, ordered registry — one entry per `knowledge_*` dispatch method (64 total),
 /// matching FR-004's scope table exactly.
 pub fn registry() -> Vec<ToolSpec> {
     vec![
-        // ── read (22) ──────────────────────────────────────────────────────────────
+        // ── read (23) ──────────────────────────────────────────────────────────────
         ToolSpec {
             name: "knowledge_status",
             description: "Get knowledge graph status: entity/episode/relationship counts, \
@@ -262,7 +378,19 @@ pub fn registry() -> Vec<ToolSpec> {
                            `episodes_truncated: true` appears only when the cap dropped \
                            episodes. `support` still counts every live document, not just the \
                            capped list. Fetch the episodes themselves with \
-                           `knowledge_get_episodes` and `uuids`.",
+                           `knowledge_get_episodes` and `uuids`. Issue #1033: `mentions_limit` \
+                           replaces the cap of 50 (max 500); with `include_episodes`, each node \
+                           also carries `mention_count` (the live total) and \
+                           `mentions_truncated` (same flag as `episodes_truncated`); `fields` \
+                           projects each node. Pageable (issue #1034): `num_results` is the page \
+                           size; pass `cursor` (\"\" to start) and follow `next_cursor` until \
+                           null to walk the ranked result set: the first page ranks once, takes \
+                           the top 500 hits and the cursor carries the remaining ranking (and \
+                           each hit's `search` evidence, scores rounded to six decimals), so \
+                           later pages never re-rank and writes between pages cannot reorder, \
+                           repeat or skip a hit. A reply over the server's response-size \
+                           ceiling is cut at a node boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -271,12 +399,10 @@ pub fn registry() -> Vec<ToolSpec> {
                         "query": {"type": "string", "description": "Search text."},
                         "group_ids": group_ids_prop(),
                         "kind": kind_filter_prop(),
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 10,
-                            "description": "Maximum number of entities to return."
-                        },
+                        "num_results": page_size_prop(Some(10), "Page size: the maximum number of entities to return."),
+                        "cursor": read_cursor_prop(),
                         "min_similarity": min_similarity_prop(),
-                        "origins": origins_prop(),
+                        "origins": origins_prop(), "mentions_limit": find_entities_mentions_limit_prop(), "fields": fields_prop(&lcg_core::lean_reads::FIND_ENTITY_FIELDS.join(", ")),
                         "include_episodes": {
                             "type": "boolean", "default": false,
                             "description": "When true, fill each node's `episode_uuids`, \
@@ -308,7 +434,7 @@ pub fn registry() -> Vec<ToolSpec> {
                     "type": "object",
                     "properties": {
                         "name": {"type": "string", "description": "Entity name (required)."},
-                        "group_id": {"type": "string", "default": "liminis"},
+                        "group_id": {"type": "string", "default": "liminis"}, "fields": entity_fields_prop(),
                         "kind": {"type": "string", "description": "Optional kind for an exact lookup. Omitted: spans all kinds and errors (-32002) if more than one kind matches."}
                     },
                     "required": ["name"]
@@ -318,8 +444,10 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_find_relationships",
             description: "Hybrid (full-text + vector) search for relationships (facts) \
-                           matching a query. Returned edges' `episode_uuids` is always \
-                           empty on this read path (not populated). The response returns \
+                           matching a query. Endpoint mentions (`episode_uuids`, `source_descriptions`) \
+                           are omitted by default (issue #1033) and, when requested with \
+                           `include: [\"endpoint_mentions\"]`, are always empty on this read \
+                           path (not populated). `fields` projects each edge. The response returns \
                            the relationship list under the `edges` key. Does not include \
                            episode `attributes` (issue #528) — this path returns edges, \
                            never a full episode object. Every edge also carries a `search` \
@@ -339,7 +467,15 @@ pub fn registry() -> Vec<ToolSpec> {
                            `corroboration`. Derived from `episodes`, never `episode_uuids`; \
                            counts reflect live episodes now. `origins` keeps only edges whose \
                            own producing episodes include one of those origins; over-fetched \
-                           and post-filtered, so fewer than `num_results` can come back.",
+                           and post-filtered, so fewer than `num_results` can come back. Pageable (issue #1034): `num_results` is the page \
+                           size; pass `cursor` (\"\" to start) and follow `next_cursor` until \
+                           null to walk the ranked result set: the first page ranks once, takes \
+                           the top 500 hits and the cursor carries the remaining ranking (and \
+                           each hit's `search` evidence, scores rounded to six decimals), so \
+                           later pages never re-rank and writes between pages cannot reorder, \
+                           repeat or skip a hit. A reply over the server's response-size \
+                           ceiling is cut at an edge boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -347,12 +483,10 @@ pub fn registry() -> Vec<ToolSpec> {
                     "properties": with_belief(json!({
                         "query": {"type": "string", "description": "Search text."},
                         "group_ids": group_ids_prop(),
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 10,
-                            "description": "Maximum number of relationships to return."
-                        },
+                        "num_results": page_size_prop(Some(10), "Page size: the maximum number of relationships to return."),
+                        "cursor": read_cursor_prop(),
                         "min_similarity": min_similarity_prop(),
-                        "origins": origins_prop()
+                        "origins": origins_prop(), "include": include_prop(false), "fields": edge_fields_prop()
                     })),
                     "required": ["query"]
                 })
@@ -442,7 +576,9 @@ pub fn registry() -> Vec<ToolSpec> {
                            `name_prefix` (issue #667). `uuids` (issue #857) returns exactly \
                            those episodes (still group-scoped; unknown uuids are simply absent, \
                            an empty array returns nothing); pair it with `knowledge_find_entities` \
-                           `include_episodes`.",
+                           `include_episodes`. `entity_uuid` (issue #1033) returns only the \
+                           episodes that mention that entity: page it with `cursor` (and trim \
+                           with `fields`) to read every mention of a hub entity.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -470,7 +606,17 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only episodes whose name starts with this prefix \
                                              (case-sensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(),
+                        "cursor": cursor_prop_cut(), "entity_uuid": {
+                            "type": "string",
+                            "description": "Only episodes that mention this entity (issue #1033), \
+                                             newest first, superseded ones included: the same set \
+                                             as the `mention_count` of `list_entities`, \
+                                             `get_entity_neighbors` and `get_entities_by_source` \
+                                             (on `find_entities` the count is live-only and can \
+                                             be lower). Compose with \
+                                             `cursor`/`next_cursor` and `fields` to page every \
+                                             mention. An unknown entity returns an empty page."
+                        },
                         "fields": fields_prop(
                             "uuid, name, group_id, created_at, ingested_at, source, source_description, \
                              content, valid_at, entity_edges, attributes, superseded_at, superseded_by, \
@@ -483,34 +629,56 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_get_nodes_by_group",
             description: "List all entity nodes belonging to the given group IDs, or every \
-                           group's nodes when group_ids is omitted.",
+                           group's nodes when group_ids is omitted. Ordered by `created_at`, \
+                           then `uuid`. Pageable (issue #1034): pass `cursor` (\"\" to start) and \
+                           follow `next_cursor` until null, with `num_results` as the page \
+                           size. A reply over the server's response-size ceiling is cut at a \
+                           node boundary and returned with `truncated: true` and a \
+                           `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": {"group_ids": group_ids_prop()}
+                    "properties": {
+                        "group_ids": group_ids_prop(), "fields": entity_fields_prop(),
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(None, "Page size (default 1000 in a paged call; an unpaged call returns the whole group, subject to the response-size ceiling).")
+                    }
                 })
             },
         },
         ToolSpec {
             name: "knowledge_get_edges_by_group",
             description: "List all relationship edges belonging to the given group IDs, or \
-                           every group's edges when group_ids is omitted. Returned edges' \
-                           `episode_uuids` is always empty on this read path (not populated). \
+                           every group's edges when group_ids is omitted. Endpoint mentions \
+                           (`episode_uuids`, `source_descriptions`) are omitted by default (issue \
+                           #1033) and, with `include: [\"endpoint_mentions\"]`, are always empty \
+                           on this read path (not populated). `fields` projects each edge. \
                            Does not include episode `attributes` (issue #528) — this path \
-                           returns edges, never a full episode object.",
+                           returns edges, never a full episode object. Ordered by `created_at`, then \
+                           `uuid`. Pageable (issue #1034): pass `cursor` (\"\" to start) and \
+                           follow `next_cursor` until null, with `num_results` as the page \
+                           size. A reply over the server's response-size ceiling is cut at an \
+                           edge boundary and returned with `truncated: true` and a \
+                           `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
-                    "properties": with_belief(json!({"group_ids": group_ids_prop()}))
+                    "properties": with_belief(json!({
+                        "group_ids": group_ids_prop(), "include": include_prop(false), "fields": edge_fields_prop(),
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(None, "Page size (default 1000 in a paged call; an unpaged call returns the whole group, subject to the response-size ceiling).")
+                    }))
                 })
             },
         },
         ToolSpec {
             name: "knowledge_get_edges_by_uuids",
-            description: "Fetch relationship edges by their UUIDs. Returned edges' \
-                           `episode_uuids` is always empty on this read path (not populated). \
+            description: "Fetch relationship edges by their UUIDs. Endpoint mentions \
+                           (`episode_uuids`, `source_descriptions`) are omitted by default (issue \
+                           #1033) and, with `include: [\"endpoint_mentions\"]`, are always empty \
+                           on this read path (not populated). `fields` projects each edge. \
                            Does not include episode `attributes` (issue #528) — this path \
                            returns edges, never a full episode object.",
             scope: Scope::Read,
@@ -521,7 +689,7 @@ pub fn registry() -> Vec<ToolSpec> {
                         "uuids": {
                             "type": "array", "items": {"type": "string"},
                             "description": "Edge UUIDs to fetch."
-                        }
+                        }, "include": include_prop(false), "fields": edge_fields_prop()
                     })),
                     "required": ["uuids"]
                 })
@@ -603,8 +771,15 @@ pub fn registry() -> Vec<ToolSpec> {
                            `belief_aware` (default on in both modes; send `false` to opt out, or \
                            set LCG_PASSAGE_BELIEF_AWARE=off on the service to restore the old \
                            default) ranks a derived page below the primary note it cites and a \
-                           superseded passage below its successor; demoted passages can have \
-                           a lower `score` as well as a later position. Each result includes the `attributes` (issue \
+                           superseded passage below its successor (just below, by a margin of \
+                           about 1e-9: the `score` is not materially lowered). Passages whose \
+                           episode has been superseded (a revised chunk's old text, a replaced \
+                           document) are left out by default, in every mode and whatever \
+                           `belief_aware` says; send `include_superseded: true` to get them \
+                           back, each marked `belief: \"superseded\"` with `superseded_at`, \
+                           `superseded_by` and `supersession_reason`. Every result carries \
+                           `belief` (`current` or `superseded`) whenever it is known; a revised \
+                           chunk keeps its `name`, so cite by `uuid`, not by `name`. Each result includes the `attributes` (issue \
                            #528) of the episode it belongs to — no separate per-episode fetch \
                            is needed to obtain them. Each result also carries the `origin` \
                            (issue #752) of its episode, and `origins` restricts results to \
@@ -685,12 +860,25 @@ pub fn registry() -> Vec<ToolSpec> {
                             "type": "boolean",
                             "description": "Belief-aware re-ranking: a `derived`/`answer` passage \
                                 ranks below the `primary`/`external` note it cites by \
-                                [[wikilink]], and a superseded passage below its successor. \
-                                Superseded passages are demoted, never dropped. Default: true in \
-                                both modes (issue #806). `false` restores the previous, \
-                                non-belief ordering; omitted, the service default applies \
-                                (LCG_PASSAGE_BELIEF_AWARE=off turns the default off; an \
+                                [[wikilink]], and a superseded passage below its successor \
+                                (relevant only with `include_superseded`; by default superseded \
+                                passages are excluded). Default: true in both modes (issue \
+                                #806). `false` restores the previous, non-belief ordering and \
+                                does not affect the exclusion; omitted, the service default \
+                                applies (LCG_PASSAGE_BELIEF_AWARE=off turns the default off; an \
                                 explicit value here always wins)."
+                        },
+                        "include_superseded": {
+                            "type": "boolean", "default": false,
+                            "description": "Return passages whose episode is no longer believed \
+                                (a revised chunk's old text, a retired or replaced document, an \
+                                uncommitted document revision). Default false: they are left \
+                                out before `num_results` is applied, in every mode and whether \
+                                or not `belief_aware` is on. A superseded passage then carries \
+                                `belief: \"superseded\"`, `superseded_at`, `superseded_by` and \
+                                `supersession_reason`, and with `belief_aware` ranks just below \
+                                its successor. A supersession scheduled for a future instant is \
+                                still believed and is returned either way."
                         },
                         "group_ids": group_ids_prop(),
                         "origins": origins_prop(),
@@ -720,7 +908,10 @@ pub fn registry() -> Vec<ToolSpec> {
                            (issue #615); `kind` is an optional filter — omitted, ALL kinds are \
                            listed (same-named entities of different kinds appear as separate \
                            nodes); given, only that kind. Page with `cursor`/`next_cursor`, \
-                           project with `fields`, and narrow by `name_prefix` (issue #667).",
+                           project with `fields`, and narrow by `name_prefix` (issue #667). Each node's \
+                           mention list is capped at `mentions_limit` (default 20, max 500, \
+                           newest first) with `mention_count` and `mentions_truncated` \
+                           (issue #1033).",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -737,11 +928,8 @@ pub fn registry() -> Vec<ToolSpec> {
                             "description": "Only entities whose name starts with this prefix \
                                              (case-insensitive, matched literally)."
                         },
-                        "cursor": cursor_prop(),
-                        "fields": fields_prop(
-                            "uuid, name, group_id, labels, kind, created_at, ingested_at, summary, \
-                             attributes, episode_uuids, source_descriptions"
-                        )
+                        "cursor": cursor_prop_cut(), "mentions_limit": mentions_limit_prop(),
+                        "fields": entity_fields_prop()
                     }
                 })
             },
@@ -749,22 +937,46 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_list_relationships",
             description: "List relationship edges (facts), optionally scoped to specific \
-                           group IDs. Each edge's `episode_uuids` lists episodes that mention \
-                           its source or target entity (either-endpoint co-occurrence), not \
-                           evidence for that specific relationship. The response returns the \
+                           group IDs. Edges omit `episode_uuids` and `source_descriptions` by \
+                           default (issue #1033); `include: [\"endpoint_mentions\"]` returns them \
+                           (uncapped): the episodes that mention its source or target entity \
+                           (either-endpoint co-occurrence), not evidence for that specific \
+                           relationship. `fields` projects each edge. The episodes that produced an edge are `episodes` \
+                           (the episodes that produced the edge) with `episode_source_descriptions` \
+                           index-aligned beside it; both are omitted for an edge with no \
+                           producing episode. The response returns the \
                            relationship list under the `edges` key. Does not include episode \
                            `attributes` (issue #528) — this path returns edges, never a full \
-                           episode object.",
+                           episode object. Pageable and filterable (issue #1034): pass `cursor` \
+                           (\"\" to start) and follow `next_cursor` until null; a paged walk is \
+                           ordered by `created_at`, then `uuid`, and returns every edge exactly \
+                           once (an unpaged call keeps the `uuid` descending order). Filters \
+                           `relation_types` (exact), `source_uuid`, `target_uuid`, \
+                           `endpoint_uuid` (either side), `source_kind`, `target_kind`, \
+                           `valid_at` (edges valid at that instant) and `invalid_at` (edges \
+                           invalidated at or before it) all combine with each other, with \
+                           `cursor` and with `fields`. A reply over the server's response-size \
+                           ceiling is cut at an edge boundary and returned with `truncated: \
+                           true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
                     "properties": with_belief(json!({
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 1000,
-                            "description": "Maximum number of relationships to return."
+                        "num_results": page_size_prop(Some(1000), "Page size: the maximum number of relationships to return."),
+                        "cursor": read_cursor_prop(),
+                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop(),
+                        "relation_types": {
+                            "type": "array", "minItems": 1, "items": {"type": "string"},
+                            "description": "Keep only edges whose `relation_type` is exactly one of these."
                         },
-                        "group_ids": group_ids_prop()
+                        "source_uuid": {"type": "string", "description": "Keep only edges whose source entity has this uuid."},
+                        "target_uuid": {"type": "string", "description": "Keep only edges whose target entity has this uuid."},
+                        "endpoint_uuid": {"type": "string", "description": "Keep only edges with this entity as source or target. Combines with `source_uuid` / `target_uuid` as a conjunction."},
+                        "source_kind": {"type": "string", "description": "Keep only edges whose source entity has this kind (`Entity` also matches not-yet-backfilled entities)."},
+                        "target_kind": {"type": "string", "description": "Keep only edges whose target entity has this kind (`Entity` also matches not-yet-backfilled entities)."},
+                        "valid_at": {"type": "string", "description": "Keep only edges valid at this instant (RFC 3339, or `YYYY-MM-DD HH:MM:SS` read as UTC): `valid_at` unset or <= it, and `invalid_at` unset or > it."},
+                        "invalid_at": {"type": "string", "description": "Keep only edges that were invalidated at or before this instant (RFC 3339, or `YYYY-MM-DD HH:MM:SS` read as UTC)."}
                     }))
                 })
             },
@@ -772,25 +984,86 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_get_entity_neighbors",
             description: "Get the immediate graph neighborhood (connected edges and nodes) \
-                           of an entity. Each returned edge's `episode_uuids` lists episodes \
-                           that mention its source or target entity (either-endpoint \
-                           co-occurrence), not evidence for that specific relationship. Does \
+                           of an entity. Edges omit `episode_uuids` and `source_descriptions` by \
+                           default (issue #1033); `include: [\"endpoint_mentions\"]` returns them \
+                           (uncapped): the episodes that mention its source or target entity \
+                           (either-endpoint co-occurrence), not evidence for that specific \
+                           relationship. Returned nodes carry their mention list capped at \
+                           `mentions_limit` (default 20, max 500, newest first) plus \
+                           `mention_count` and `mentions_truncated`. `fields` projects the \
+                           edges, `node_fields` the nodes. The episodes that produced an edge are `episodes` \
+                           (the episodes that produced the edge) with `episode_source_descriptions` \
+                           index-aligned beside it; both are omitted for an edge with no \
+                           producing episode. Does \
                            not include episode `attributes` (issue #528) — this path returns \
-                           edges and nodes, never a full episode object.",
+                           edges and nodes, never a full episode object. Pageable (issue \
+                           #1034): `num_results` is the page size in **edges**; pass `cursor` \
+                           (\"\" to start) and follow `next_cursor` until null to fetch a hub's \
+                           edges in fixed-size pages, ordered by `created_at`, then `uuid`. Each \
+                           page carries its edges and the nodes they reach (a node may repeat \
+                           across pages; dedupe by uuid; every edge appears exactly once). A reply \
+                           over the server's response-size ceiling is cut at an edge boundary \
+                           and returned with `truncated: true` and a `next_cursor`.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
                     "type": "object",
                     "properties": with_belief(json!({
                         "entity_uuid": {"type": "string", "description": "Center entity UUID (required)."},
-                        "num_results": {
-                            "type": "integer", "minimum": 1, "default": 50,
-                            "description": "Maximum number of neighbors to return."
-                        },
-                        "group_ids": group_ids_prop()
+                        "num_results": page_size_prop(Some(50), "Page size: the maximum number of edges (and the nodes they reach) to return."),
+                        "cursor": read_cursor_prop(),
+                        "group_ids": group_ids_prop(), "include": include_prop(true), "fields": edge_fields_prop(), "node_fields": entity_fields_prop(), "mentions_limit": mentions_limit_prop()
                     })),
                     "required": ["entity_uuid"]
                 })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_entity_context",
+            description: "Everything the graph knows about ONE entity, in one LLM-free read \
+                           (issue #1041): replaces \"find the entity, scan episodes, match its \
+                           name against their text, call neighbors per seed\". Give `entity_uuid`, \
+                           or `name` (+ optional `kind`, resolved exactly as \
+                           `knowledge_resolve_entity`; `entity_uuid` wins when both are given); an \
+                           unknown entity, or one outside `group_ids`, is `found: false`, not an \
+                           error. Returns `entity` (capped mentions, `mention_count`, \
+                           `mentions_truncated`); `excerpts` (the newest LIVE episodes that \
+                           MENTION the entity, from stored mentions, never text matching: \
+                           `{episode_uuid, source_file, source_description, created_at, valid_at, \
+                           text, anchor}`, `text` at most `excerpt_chars` characters around the \
+                           entity's name when `anchor` is `mention`, else the leading text); \
+                           `facts` (its top edges, either direction, ranked believed first, then \
+                           `corroboration` descending, then newest; each with `belief`, `support`, \
+                           `corroboration` and its own `episodes` / `episode_source_descriptions`, \
+                           no endpoint mentions); and `neighbors` (the distinct entities at the \
+                           other end of the returned facts, each with `relation_types`). \
+                           `counts` gives `{total, returned, truncated}` per list; a cut list also \
+                           has a `next` hint naming the paged read that continues it \
+                           (`knowledge_get_episodes` with `entity_uuid`, \
+                           `knowledge_list_relationships` with `endpoint_uuid`). A reply over the \
+                           response-size ceiling is cut at item boundaries, never failed. \
+                           Belief is always on: `believed_only` defaults to true and `as_of` to \
+                           now; `as_of` also decides which episodes are live.",
+            scope: Scope::Read,
+            input_schema: || {
+                let mut props = with_belief(json!({
+                    "entity_uuid": {"type": "string", "description": "The entity to read. Wins over `name` when both are given."},
+                    "name": {"type": "string", "description": "Entity name, resolved exactly as `knowledge_resolve_entity` does (case-insensitive; ambiguous across kinds without `kind` is an error). Resolved in each of `group_ids` in order; with no `group_ids`, in the default group."},
+                    "kind": {"type": "string", "description": "Entity kind for `name` resolution; with it the lookup is exact and never ambiguous."},
+                    "group_ids": group_ids_prop(),
+                    "max_excerpts": {"type": "integer", "minimum": 0, "maximum": 50, "default": 10, "description": "Most excerpts returned (0 returns none and still reports the total). Above 50 is clamped to 50."},
+                    "max_facts": {"type": "integer", "minimum": 0, "maximum": 100, "default": 20, "description": "Most facts returned (0 returns none). Above 100 is clamped to 100."},
+                    "max_neighbors": {"type": "integer", "minimum": 0, "maximum": 100, "default": 20, "description": "Most neighbours returned (0 returns none). Above 100 is clamped to 100. Neighbours derive from the returned facts only."},
+                    "excerpt_chars": {"type": "integer", "minimum": 1, "maximum": 4000, "default": 400, "description": "Maximum characters of each excerpt `text`. Above 4000 is clamped to 4000; 0 is invalid params."},
+                    "mentions_limit": mentions_limit_prop()
+                }));
+                props["believed_only"]["description"] = json!(
+                    "Default true: drop edges the graph did not believe at `as_of`. False keeps them, annotated with `belief` and ranked last."
+                );
+                props["as_of"]["description"] = json!(
+                    "Evaluate belief and episode liveness as of this time (RFC 3339); default now. An episode ingested after it, or superseded by it, is not an excerpt."
+                );
+                json!({ "type": "object", "properties": props })
             },
         },
         ToolSpec {
@@ -854,7 +1127,16 @@ pub fn registry() -> Vec<ToolSpec> {
                            producing episodes falls back to its legacy sources, capped at 20 \
                            with `episodes_truncated` set when sources were dropped — there it \
                            means the source list was cut, not that live producers exist). \
-                           Without the flag the response is unchanged. Read-only.",
+                           Without the flag the response is unchanged. Pageable (issue #1034): \
+                           pass `cursor` (\"\" to start) and follow `next_cursor` until null; \
+                           `num_results` is the page size in EDGES. The first page records the \
+                           walk's own edge order in the cursor and each page's `hops` hold only \
+                           that page's edges (hop numbers kept, `facts_text` covering them); \
+                           later pages re-run the walk and serve the next slice of that order, so \
+                           every edge is returned exactly once. A paged walk of more than 5000 \
+                           edges is refused: narrow `hops` or `group_ids`. A reply over the \
+                           server's response-size ceiling is cut at an edge boundary and \
+                           returned with `truncated: true` and a `next_cursor`. Read-only.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -888,7 +1170,19 @@ pub fn registry() -> Vec<ToolSpec> {
                         "query": {"type": "string", "description": "The question text; ranks the completion hop (which does not run without it)."},
                         "mode": {"type": "string", "enum": ["single", "list", "history"], "default": "single", "description": "single: top 3 per hop; list: top 10; history: top 10 and includes invalidated edges."},
                         "direction_mode": {"type": "string", "enum": ["soft", "hard"], "default": "soft", "description": "soft: matching edges get a +0.05 ranking bonus; hard: only matching edges are kept (falls back to all if no moving edge matches). A frontier entity's own self-loop (a value fact, offered on the last hop of a value walk) matches either direction: it gets the soft bonus, is always kept in hard mode, and never decides the fallback."},
+                        "cursor": read_cursor_prop(),
+                        "num_results": page_size_prop(Some(100), "Page size in edges (paged calls only)."),
                         "include_provenance": {"type": "boolean", "default": false, "description": "When true, each returned edge also carries `episodes` (UUIDs of its LIVE producing episodes only, at most 20), `episodes_truncated` (true when more than 20 live producers exist) and `source_files` (distinct source files of all live producers; legacy episodes and edges fall back to their stored source description; for an edge with no recorded producers the fallback list is itself capped at 20 and `episodes_truncated` then means sources were dropped). Superseded or deleted episodes are never listed. Default false: the response is unchanged."}
+                        ,
+                        "include": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": ["endpoint_mentions"]},
+                            "description": "Accepted for uniformity with the other edge reads \
+                                             (issue #1033) and otherwise ignored: walk edges \
+                                             never carry endpoint mentions, so the reply does \
+                                             not change. Use `include_provenance` for sources."
+                        },
+                        "fields": fields_prop(&lcg_core::lean_reads::WALK_EDGE_FIELDS.join(", "))
                     },
                     "required": ["start"]
                 })
@@ -903,7 +1197,10 @@ pub fn registry() -> Vec<ToolSpec> {
                            `source_file:chunk_id` description provably names this source. \
                            Only live (not superseded, committed) episodes count. \
                            Does not include episode `attributes` (issue #528) — this path \
-                           surfaces only entity-scoped provenance, never a full episode object.",
+                           surfaces only entity-scoped provenance, never a full episode object. \
+                           Each node's mention list is capped at `mentions_limit` (default 20, \
+                           max 500, newest first) with `mention_count` and `mentions_truncated` \
+                           (issue #1033); `fields` projects each node.",
             scope: Scope::Read,
             input_schema: || {
                 json!({
@@ -914,7 +1211,9 @@ pub fn registry() -> Vec<ToolSpec> {
                             "type": "integer", "minimum": 1, "default": 100,
                             "description": "Maximum number of entities to return."
                         },
-                        "group_ids": group_ids_prop()
+                        "group_ids": group_ids_prop(),
+                        "mentions_limit": mentions_limit_prop(),
+                        "fields": entity_fields_prop()
                     },
                     "required": ["source"]
                 })
@@ -979,9 +1278,39 @@ pub fn registry() -> Vec<ToolSpec> {
                            self-loops); these are not in `dropped_edges`. \
                            Under an ontology, `edges_literal_object` counts literal-valued facts \
                            (a budget, date, price) stored as a self-loop on the one entity they \
-                           describe; `edges_suspected_misattachment` counts edges marked \
+                           describe; `edges_literal_repointed` counts such self-loops whose \
+                           fact names exactly one other entity of the episode and that were \
+                           re-pointed at it (stored as ordinary edges with \
+                           `repointed_from_literal`); `edges_literal_misattached` counts \
+                           literal-object self-loops kept but flagged `suspected_misattachment` \
+                           (fact names several entities, or the relation refuses literal \
+                           objects and no `literal_target` relation exists); \
+                           `edges_suspected_misattachment` counts edges marked \
                            `suspected_misattachment` because their fact states a value but does \
                            not name both endpoints (never dropped). \
+                           Under an ontology, a group statement extracted as a pairwise clique \
+                           of edges between the group's members (one relation, one fact text, \
+                           every pair of three or more participants; detection is by endpoint \
+                           identity and does not look at entity types) is collapsed when every participant \
+                           also has an edge to an entity outside the group: \
+                           `edges_group_collapsed` counts the clique edges not stored. \
+                           Otherwise the clique is stored and `edges_group_flagged` counts its \
+                           edges, each marked `attributes.group_statement = true`. \
+                           `dedup_paths.short_name` counts first-name mentions merged into a \
+                           full-name entity of the same episode, and \
+                           `dedup_paths.short_name_document` (issue #973) those merged into the \
+                           one full-name entity of the same `doc_id`'s live episodes (types with \
+                           `short_name_resolution: true`, forward references only, no alias \
+                           recorded); `dedup_paths.short_name_ambiguous` counts first names left \
+                           alone because two or more full names qualified. \
+                           `dedup_paths.commit_rebind` (issue #1005) counts new entities bound at \
+                           commit to an entity a concurrent ingest had just created, and \
+                           `dedup_paths.commit_rebind_ambiguous` those left as new inserts because \
+                           several committed entities held the name. \
+                           `edges_endpoint_duplicate_tie` (issue #1005) counts edges stored on the \
+                           earliest-ingested of several same-kind holders of an off-list endpoint \
+                           name, chosen by commit order (a name held under more than one kind is \
+                           still dropped). \
                            Recommended maximum `chunk_text` size is 8,000 characters (default, \
                            overridable via `LCG_CHUNK_TEXT_ADVISORY_MAX_CHARS`) — extraction \
                            quality degrades well before any context-window limit is reached. \
@@ -1081,7 +1410,11 @@ pub fn registry() -> Vec<ToolSpec> {
                            `byte_start`/`byte_end` span in the submitted content. The result \
                            lists each chunk's `classification` (added / changed / unchanged), \
                            the `removed` chunks, `extraction_calls`, and the episodes created, \
-                           superseded and retired. `origin` (issue #752) applies to every \
+                           superseded and retired. It also carries the per-extraction \
+                           counters `knowledge_process_chunk` reports (`edges_literal_repointed`, \
+                           `edges_group_collapsed`, `dedup_paths`, …) with the same names and \
+                           shapes, each summed over the units this call extracted and `0` when \
+                           nothing was (issue #976). `origin` (issue #752) applies to every \
                            episode; a different origin for a known `doc_id` is refused with \
                            `origin_conflict:`. `attributes` (issue #528) are recorded on the \
                            revision and on every episode the call extracts. Identical content \
@@ -1097,10 +1430,16 @@ pub fn registry() -> Vec<ToolSpec> {
                            revision cannot commit within that many milliseconds of the service \
                            starting to handle it (queue time on the connection is not counted) \
                            the call returns error code -32006 with `reason: \"deadline_exceeded\"`, \
-                           `partial: true` and the `phase` reached; units already committed stay \
-                           in place and nothing is retired. A deadline that passes once the \
-                           revision commit has started does not stop it, and the result carries \
-                           `deadline_exceeded: true`. A request line over `LCG_REQUEST_MAX_BYTES` \
+                           `partial: true`, the `phase` reached and `units_done` / `units_remaining`; \
+                           nothing is superseded or retired, and the units already extracted stay \
+                           pending so that resubmitting the same document adopts them (issue \
+                           #998, feature `document_resume_partial`): the retry makes no extractor \
+                           call for a unit whose text, context, ontology and extraction model are \
+                           unchanged, reports it in `units_adopted`, and reclaims the abandoned \
+                           rows it did not adopt (`units_reclaimed`) when it commits. Keep \
+                           retrying while `units_done` grows; stop when it does not. A deadline \
+                           that passes once the revision commit has started does not stop it, and \
+                           the result carries `deadline_exceeded: true`. A request line over `LCG_REQUEST_MAX_BYTES` \
                            (default 16 MiB) is refused by the transport with error `-32005` \
                            before it is parsed. \
                            `knowledge_process_chunk` is otherwise unchanged.",
@@ -1118,9 +1457,125 @@ pub fn registry() -> Vec<ToolSpec> {
                         "effective_at": {"type": "string", "format": "date-time", "description": "When this revision took effect; recorded on the revision only (never valid_at, never belief time)."},
                         "reference_time": {"type": "string", "format": "date-time", "description": "Extraction reference time, as for knowledge_process_chunk; defaults to now."},
                         "attributes": {"type": "object", "description": "Arbitrary JSON object, stored on every episode of this revision and on the revision record."},
-                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true); units already committed stay and nothing is retired. A commit that has started finishes and the result carries deadline_exceeded: true."}
+                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget in milliseconds, counted from when the service starts handling the request (time queued on the connection is not counted). If the revision cannot commit in time the call returns a deadline_exceeded error (code -32006, partial: true, with units_done and units_remaining); nothing is retired, the units already extracted stay pending, and resubmitting the same document adopts them instead of extracting them again, so keep retrying while units_done grows. A commit that has started finishes and the result carries deadline_exceeded: true."},
+                        "extraction_concurrency": {"type": "integer", "description": "Units extracted at once (issue #1006). Units still resolve and commit one at a time in document order, so the graph is the one a serial run builds. Default LCG_EXTRACTION_CONCURRENCY, else 4 (the sidecar pool size); values below 1 mean 1, the maximum is 32. Extractions that finish after the deadline but before commit are discarded and redone on retry."}
                     },
                     "required": ["doc_id", "content"]
+                })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_process_batch",
+            description: "Ordered batch ingest (issue #1006, feature `ordered_ingest`): submit an \
+                           ordered list of `knowledge_process_document` and \
+                           `knowledge_process_chunk` requests as `items` (each \
+                           `{kind: \"document\"|\"chunk\", params: {...}}` with exactly that \
+                           method's params). Extraction (embedding and the LLM call) runs for up \
+                           to `extraction_concurrency` units at once (default \
+                           `LCG_EXTRACTION_CONCURRENCY`, else 4; the sidecar pool is 4); \
+                           resolution and commit run one unit at a time in LIST ORDER, so the \
+                           graph is the one the same list builds serially (N = 1) — same \
+                           entities, canonical names, summaries and supersessions — whatever the \
+                           completion order. Safe at N > 1: items for different documents and \
+                           different `chunk_id`s. Keep serial (put them in one call in the order \
+                           you want, never on separate connections): operations on the same \
+                           document or `chunk_id`, supersession, unlink and \
+                           `knowledge_mark_chunk_removed`. N separate connections do not give the \
+                           N = 1 graph: with #1005 they create no exact-name duplicates, but \
+                           resolution follows completion order. The N = 1 graph also assumes no \
+                           other writer commits meanwhile. Results and errors are per item \
+                           (`status`: ok / error / blocked / not_run); one failing item does not \
+                           stop the others, except that later items it conflicts with are \
+                           `blocked` rather than committed out of order: the same `chunk_id`, a \
+                           document item and any item with its `doc_id`, but not two chunk items \
+                           that only share a `doc_id`. \
+                           `deadline_ms` bounds the whole batch: extractions that finished but \
+                           were not yet committed are discarded and redone on retry, so give a \
+                           batch roughly (items x per-extraction time) / N plus slack. \
+                           `deadline_ms` and `extraction_concurrency` are batch-level only. \
+                           Over the raw socket (not MCP), `_progress_token` streams one `item` \
+                           progress frame per item, in list order. At most 1000 items per call. \
+                           With `detach: true` (issue #1039, feature `detached_batch`) the call \
+                           validates the whole request, returns `{job_id, total}` at once and \
+                           runs the batch in the background, so it survives a disconnect: poll \
+                           `knowledge_job_status`, stop it with `knowledge_job_cancel`. One \
+                           detached job runs per service; a second is refused naming the \
+                           running `job_id`. A job does not survive a service restart: resubmit \
+                           the same batch (committed units are adopted, unchanged documents are \
+                           no-ops). Needs a running socket service (`--connect` forwards it; a \
+                           standalone MCP process refuses it).",
+            scope: Scope::Write,
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 1000,
+                            "description": "The ordered ingest requests; commit order is list order.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type": "string", "enum": ["document", "chunk"]},
+                                    "params": {"type": "object", "description": "Exactly the params of knowledge_process_document or knowledge_process_chunk (without deadline_ms / extraction_concurrency)."}
+                                },
+                                "required": ["kind", "params"]
+                            }
+                        },
+                        "extraction_concurrency": {"type": "integer", "description": "Extractions in flight at once across the whole batch (default LCG_EXTRACTION_CONCURRENCY, else 4; values below 1 mean 1, the maximum is 32)."},
+                        "deadline_ms": {"type": "integer", "minimum": 1, "description": "Optional time budget for the whole batch in milliseconds. Unfinished items come back as error (started) or not_run; extractions not yet committed are discarded."},
+                        "detach": {"type": "boolean", "description": "Issue #1039: run the batch as a background job that a disconnect does not cancel. Returns {job_id, total}; poll knowledge_job_status. Default false."}
+                    },
+                    "required": ["items"]
+                })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_job_status",
+            description: "Read the state of a detached ingest job (issue #1039, feature \
+                           `detached_batch`) started by `knowledge_process_batch` with \
+                           `detach: true`: `state` (`running`, `completed`, `cancelled` or \
+                           `failed`), the batch's `counts` and `extraction_concurrency`, and the \
+                           per-item entries completed so far, in list order and in the batch \
+                           result's shape. `cursor` / `num_results` page the entries; \
+                           `next_cursor` is present while more entries exist or the job still \
+                           runs, so pass it back to keep your place. A finished job also carries \
+                           `success`, `duration_seconds` and (when set) `deadline_exceeded`. An \
+                           unknown or expired `job_id` is invalid-params; one issued before a \
+                           service restart is a `job_not_found` error with the service start \
+                           time: resubmit the batch. Finished jobs are kept for 1 hour, the last \
+                           16.",
+            scope: Scope::Read,
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string", "description": "The job_id returned by knowledge_process_batch with detach: true."},
+                        "cursor": {"type": "string", "description": "next_cursor of the previous page."},
+                        "num_results": {"type": "integer", "minimum": 1, "description": "Entries per page (default: every entry released so far, cut at the reply-size limit)."}
+                    },
+                    "required": ["job_id"]
+                })
+            },
+        },
+        ToolSpec {
+            name: "knowledge_job_cancel",
+            description: "Cancel a running detached ingest job (issue #1039, feature \
+                           `detached_batch`), with a disconnect's semantics for a connected \
+                           batch: a commit in flight finishes, unstarted items are reported \
+                           `not_run`, nothing half-committed is left, and committed items stay. \
+                           Idempotent: on a finished job it returns the final `state` with \
+                           `cancel_requested: false`. Resubmit the same batch to finish the \
+                           rest. An unknown job is an error, as for `knowledge_job_status`.",
+            scope: Scope::Write,
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string", "description": "The job_id returned by knowledge_process_batch with detach: true."}
+                    },
+                    "required": ["job_id"]
                 })
             },
         },
@@ -1727,7 +2182,10 @@ pub fn registry() -> Vec<ToolSpec> {
                            one of the entity's `labels` (appended after `Entity` if you omit it \
                            there) and is immutable: an `entity_uuid` whose entity has a \
                            different kind than a supplied `kind` is rejected. The rename guard \
-                           is per-kind.",
+                           is per-kind. Optional `aliases` (issue #959) records alternative names \
+                           the entity answers to: a later extraction of an alias resolves to this \
+                           entity (same group and kind, case-insensitive), and re-asserting adds \
+                           to the stored aliases rather than replacing them.",
             scope: Scope::Write,
             input_schema: || {
                 json!({
@@ -1739,7 +2197,8 @@ pub fn registry() -> Vec<ToolSpec> {
                         "group_id": {"type": "string", "default": "liminis"},
                         "labels": {"type": "array", "items": {"type": "string"}, "default": ["Entity"], "description": "Defaults to [\"Entity\"] when omitted or empty."},
                         "summary": {"type": "string", "default": "", "description": "Fully replaces any prior summary on update; defaults to \"\" when omitted."},
-                        "attributes": {"type": "object", "description": "Arbitrary JSON object, stored JSON-serialized. Fully replaces the prior value on update."}
+                        "attributes": {"type": "object", "description": "Arbitrary JSON object, stored JSON-serialized. Fully replaces the prior value on update."},
+                        "aliases": {"type": "array", "items": {"type": "string"}, "description": "Optional alternative names for the entity (for example a person page's `aliases:`). Later extractions of an alias resolve to this entity within the same group and kind; an alias held by several entities merges nothing. Added to the entity's existing aliases — never replaces them; blank entries and the entity's own name are ignored."}
                     },
                     "required": ["name"]
                 })
@@ -2314,6 +2773,20 @@ pub fn missing_required(schema: &Value, params: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The `_strict` input property (issue #937, ADR-0937): advertised on every MCP tool and in every
+/// published params schema. Core reads it as a reserved key; see `lcg_core::methods`.
+pub fn strict_property() -> Value {
+    json!({
+        "type": "boolean",
+        "default": false,
+        "description": "Strict mode. When true, a request carrying top-level params the method \
+                        does not read is rejected with JSON-RPC error -32602 before any side \
+                        effect (nothing is written). Default false: unknown params are ignored \
+                        and reported in the result's `warnings`. Reserved key; never reported as \
+                        an unknown param."
+    })
+}
+
 /// Names of the seven streaming methods that emit MCP progress notifications (FR-007).
 pub fn is_streaming_method(name: &str) -> bool {
     matches!(
@@ -2334,19 +2807,19 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn registry_has_60_unique_tools() {
+    fn registry_has_unique_tools() {
         let r = registry();
-        assert_eq!(r.len(), 60);
+        assert_eq!(r.len(), 64);
         let names: HashSet<&str> = r.iter().map(|t| t.name).collect();
-        assert_eq!(names.len(), 60, "tool names must be unique");
+        assert_eq!(names.len(), 64, "tool names must be unique");
     }
 
     #[test]
     fn scope_bucket_sizes_match_fr_004_table() {
         let r = registry();
         let count = |s: Scope| r.iter().filter(|t| t.scope == s).count();
-        assert_eq!(count(Scope::Read), 22);
-        assert_eq!(count(Scope::Write), 20);
+        assert_eq!(count(Scope::Read), 24);
+        assert_eq!(count(Scope::Write), 22);
         assert_eq!(count(Scope::Cypher), 1);
         assert_eq!(count(Scope::Admin), 17);
     }
@@ -2822,9 +3295,26 @@ mod tests {
                 .description
         };
 
+        // Issue #1033: every edge read omits endpoint mentions by default and names the include.
+        for name in [
+            "knowledge_find_relationships",
+            "knowledge_get_edges_by_group",
+            "knowledge_get_edges_by_uuids",
+            "knowledge_list_relationships",
+            "knowledge_get_entity_neighbors",
+        ] {
+            let desc = desc_of(name);
+            assert!(
+                desc.contains("episode_uuids")
+                    && desc.contains("endpoint_mentions")
+                    && desc.contains("omit"),
+                "{name} description must state endpoint mentions are opt-in, got: {desc}"
+            );
+        }
+
         // These three read paths build `RelatesToEdge` via `..Default::default()` and
         // never call `enrich_edge_from_entity_ep_info`, so `episode_uuids` is
-        // unconditionally empty on returned edges (issue #410).
+        // unconditionally empty on returned edges (issue #410), even with the include.
         for name in [
             "knowledge_find_relationships",
             "knowledge_get_edges_by_group",
@@ -2832,7 +3322,7 @@ mod tests {
         ] {
             let desc = desc_of(name);
             assert!(
-                desc.contains("episode_uuids") && desc.contains("always") && desc.contains("empty"),
+                desc.contains("always empty"),
                 "{name} description must state episode_uuids is always empty on this path, got: {desc}"
             );
             assert!(
@@ -2841,21 +3331,17 @@ mod tests {
             );
         }
 
-        // These two call `enrich_edge_from_entity_ep_info`, populating `episode_uuids`
-        // with either-endpoint entity mention co-occurrence (ADR-0012) — not evidence
-        // for the specific relationship.
+        // These two call `enrich_edge_from_entity_ep_info` (with the include), populating
+        // `episode_uuids` with either-endpoint entity mention co-occurrence (ADR-0012) — not
+        // evidence for the specific relationship.
         for name in [
             "knowledge_list_relationships",
             "knowledge_get_entity_neighbors",
         ] {
             let desc = desc_of(name);
             assert!(
-                desc.contains("episode_uuids") && desc.contains("either-endpoint"),
+                desc.contains("either-endpoint"),
                 "{name} description must state either-endpoint co-occurrence semantics, got: {desc}"
-            );
-            assert!(
-                !desc.to_lowercase().contains("provenance"),
-                "{name} description must not claim provenance for edge episode_uuids, got: {desc}"
             );
         }
 

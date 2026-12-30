@@ -1,0 +1,100 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "PurgedGroup": {
+      "description": "Rows removed (or that would be removed, under `dry_run`) from one group.",
+      "properties": {
+        "edges": {
+          "description": "Relationships removed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entities": {
+          "description": "Entities removed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "episodes": {
+          "description": "Episodes removed.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "group_id": {
+          "description": "The group.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group_id",
+        "entities",
+        "episodes",
+        "edges"
+      ],
+      "type": "object"
+    },
+    "UnboundImpact": {
+      "description": "Another group whose relationships point into a purged group's entities.",
+      "properties": {
+        "group_id": {
+          "description": "The group that owns the affected relationships (outside the purge).",
+          "type": "string"
+        },
+        "pointer_count": {
+          "description": "Number of its cross-group relationship endpoints that became unbound.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "group_id",
+        "pointer_count"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Result of knowledge_delete_by_group: per-group purge counts (or the preview, under dry_run).",
+  "properties": {
+    "applied_seq_reset": {
+      "description": "Always `false`: the purge does not reset any group's applied WAL position.",
+      "type": "boolean"
+    },
+    "dry_run": {
+      "description": "`true` when nothing was deleted.",
+      "type": "boolean"
+    },
+    "groups": {
+      "description": "Per-group counts, one entry per requested group.",
+      "items": {
+        "$ref": "#/definitions/PurgedGroup"
+      },
+      "type": "array"
+    },
+    "success": {
+      "description": "Always `true`; failures are JSON-RPC errors.",
+      "type": "boolean"
+    },
+    "unbound_impacts": {
+      "description": "Groups outside the purge that lose cross-group relationship endpoints. Empty when none.",
+      "items": {
+        "$ref": "#/definitions/UnboundImpact"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "success",
+    "dry_run",
+    "groups",
+    "unbound_impacts",
+    "applied_seq_reset"
+  ],
+  "title": "knowledge_delete_by_group result",
+  "type": "object"
+}

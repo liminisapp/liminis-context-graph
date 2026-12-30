@@ -1,5 +1,7 @@
 # ADR-0861: `process_chunk` Progress and Cancel-on-Disconnect Before Commit
 
+> **Amended by [ADR-1039](1039-detached-ingest-jobs.md) (issue #1039):** "a disconnect cancels the batch" holds only for a *connected* `knowledge_process_batch`. With `detach: true` the batch is a background job whose token descends from the service's shutdown token, not from the request's, so a disconnect does not cancel it; `knowledge_job_cancel` does.
+
 **Status**: Accepted
 **Date**: 2026-11-23
 **Issue**: #861 (part 1 of #836)

@@ -81,6 +81,155 @@ pub async fn dispatch_cancellable(
     .await
 }
 
+/// The JSON-RPC error a method's failure is reported as: its code, message and structured data.
+/// Shared by the dispatcher and by `knowledge_process_batch`'s per-item errors (issue #1006), so
+/// a batch item fails with exactly the error its own method would have returned.
+pub(crate) fn ipc_error_for(
+    e: &crate::error::Error,
+    policy: Option<&crate::write_policy::WritableGroups>,
+) -> crate::ipc::IpcError {
+    use crate::error::Error;
+    fn mk(code: i32, message: impl Into<String>, data: Value) -> crate::ipc::IpcError {
+        crate::ipc::IpcError {
+            code,
+            message: message.into(),
+            data: Some(data),
+        }
+    }
+    // A failure shared with joined requests (#914) keeps its own structured code.
+    let e = e.peeled();
+    match e {
+        Error::DbUnavailable(reason) => mk(
+            -32001,
+            "DB unavailable, recovery required",
+            json!({"reason": reason}),
+        ),
+        // A name-only resolution that matched several kinds (issue #615, D2/FR-006): a distinct
+        // code with the candidates as structured data, so a caller can retry with an explicit
+        // `kind` instead of parsing the message.
+        Error::AmbiguousEntity {
+            name,
+            group_id,
+            candidates,
+        } => mk(
+            -32002,
+            e.to_string(),
+            json!({
+                "reason": "ambiguous_entity",
+                "name": name,
+                "group_id": group_id,
+                "candidates": candidates,
+            }),
+        ),
+        // A group's identity-bearing set changed in a way that would reinterpret existing
+        // entities (issue #616, D1). Structured so a client can name the label.
+        Error::IdentitySetChangeRefused {
+            group_id,
+            label,
+            count,
+            ..
+        } => mk(
+            -32003,
+            e.to_string(),
+            json!({
+                "reason": "identity_set_change_refused",
+                "group_id": group_id,
+                "label": label,
+                "entity_count": count,
+            }),
+        ),
+        // `knowledge_move_document` refusals (issue #903): code `-32000` as before, now with
+        // every refused move's index and stable code as structured data.
+        Error::MoveRefused { refusals, .. } => mk(
+            -32000,
+            e.to_string(),
+            json!({"reason": "move_refused", "refusals": refusals}),
+        ),
+        // A write refused by the daemon-wide `--writable-groups` allow-list (issue #742).
+        Error::WriteRefused {
+            reason, group_ids, ..
+        } => mk(
+            -32004,
+            e.to_string(),
+            crate::write_policy::refusal_data(reason, group_ids, policy),
+        ),
+        // The request's `deadline_ms` passed before commit (issue #914, ADR-0914).
+        Error::DeadlineExceeded {
+            phase,
+            document,
+            units,
+        } => {
+            let mut data = json!({
+                "reason": "deadline_exceeded",
+                "phase": phase,
+                "committed": false,
+            });
+            if *document {
+                data["partial"] = json!(true);
+                // Issue #998: lets a client see whether a retry makes progress.
+                if let Some((done, remaining)) = units {
+                    data["units_done"] = json!(done);
+                    data["units_remaining"] = json!(remaining);
+                }
+            }
+            mk(-32006, e.to_string(), data)
+        }
+        // Strict mode (`_strict: true`) refused unknown top-level params (issue #937).
+        Error::InvalidParams { params, .. } => mk(
+            -32602,
+            e.to_string(),
+            json!({"reason": "unknown_params", "params": params}),
+        ),
+        Error::InvalidStrict { .. } => {
+            mk(-32602, e.to_string(), json!({"reason": "invalid_strict"}))
+        }
+        // Detached ingest jobs (issue #1039, ADR-1039).
+        Error::IngestJobRunning { job_id } => mk(
+            -32000,
+            e.to_string(),
+            json!({"reason": "ingest_job_running", "job_id": job_id}),
+        ),
+        Error::JobNotFound {
+            job_id,
+            service_started_at,
+        } => mk(
+            -32000,
+            e.to_string(),
+            json!({
+                "reason": "job_not_found",
+                "job_id": job_id,
+                "service_started_at": service_started_at,
+            }),
+        ),
+        // A bad paging cursor or paged-read param (issue #1034).
+        Error::InvalidCursor(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_cursor"})),
+        Error::InvalidArgument(_) => mk(-32602, e.to_string(), json!({"reason": "invalid_params"})),
+        // A reply over `LCG_RESPONSE_MAX_BYTES` that cannot be cut at an item boundary (#1034).
+        Error::ResponseTooLarge {
+            method,
+            limit_bytes,
+            actual_bytes,
+            setting,
+            ..
+        } => mk(
+            crate::read_guard::RESPONSE_TOO_LARGE_CODE,
+            e.to_string(),
+            json!({
+                "reason": "response_too_large",
+                "limit_bytes": limit_bytes,
+                "actual_bytes": actual_bytes,
+                "setting": setting,
+                "method": method,
+            }),
+        ),
+        _ => crate::ipc::IpcError {
+            code: -32000,
+            message: e.to_string(),
+            data: None,
+        },
+    }
+}
+
 async fn dispatch_inner(
     req: IpcRequest,
     state: Arc<AppState>,
@@ -92,110 +241,39 @@ async fn dispatch_inner(
     let request_id = req.id.clone();
     let start = Instant::now();
 
+    // Top-level params the method does not read (issue #937). In default mode they ride along as
+    // `warnings` on a successful result; `handle` rejects them first under `_strict`.
+    let unknown_params = crate::methods::unknown_params(&method, &req.params);
+
     let (response, success) =
         match handle(&req, Arc::clone(&state), progress_tx, policy, cancel).await {
             Ok(result) => {
                 let result =
                     crate::write_policy::annotate_implicit_default(&method, &req.params, result);
-                (IpcResponse::ok(req.id, result), true)
-            }
-            Err(e) => {
-                use crate::error::Error;
-                // A failure shared with joined requests (#914) keeps its own structured code.
-                let e = e.peeled();
-                match e {
-                    Error::DbUnavailable(reason) => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32001,
-                            "DB unavailable, recovery required",
-                            json!({"reason": reason}),
-                        ),
+                let result = crate::methods::merge_warnings(&method, &unknown_params, result);
+                let resp = IpcResponse::ok(req.id.clone(), result);
+                // Reply-size backstop (issue #1034): a read that could not be cut at an item
+                // boundary is refused rather than emitted oversized.
+                match crate::read_guard::check_reply(&method, &resp) {
+                    Ok(()) => (resp, true),
+                    Err(e) => (
+                        IpcResponse::Err {
+                            jsonrpc: "2.0".to_string(),
+                            id: req.id,
+                            error: ipc_error_for(&e, policy),
+                        },
                         false,
                     ),
-                    // A name-only resolution that matched several kinds (issue #615, D2/FR-006): a
-                    // distinct code with the candidates as structured data, so a caller can retry
-                    // with an explicit `kind` instead of parsing the message.
-                    Error::AmbiguousEntity {
-                        name,
-                        group_id,
-                        candidates,
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32002,
-                            e.to_string(),
-                            json!({
-                                "reason": "ambiguous_entity",
-                                "name": name,
-                                "group_id": group_id,
-                                "candidates": candidates,
-                            }),
-                        ),
-                        false,
-                    ),
-                    // A group's identity-bearing set changed in a way that would reinterpret existing
-                    // entities (issue #616, D1). Structured so a client can name the label.
-                    Error::IdentitySetChangeRefused {
-                        group_id,
-                        label,
-                        count,
-                        ..
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32003,
-                            e.to_string(),
-                            json!({
-                                "reason": "identity_set_change_refused",
-                                "group_id": group_id,
-                                "label": label,
-                                "entity_count": count,
-                            }),
-                        ),
-                        false,
-                    ),
-                    // `knowledge_move_document` refusals (issue #903): code `-32000` as before, now
-                    // with every refused move's index and stable code as structured data.
-                    Error::MoveRefused { refusals, .. } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32000,
-                            e.to_string(),
-                            json!({"reason": "move_refused", "refusals": refusals}),
-                        ),
-                        false,
-                    ),
-                    // A write refused by the daemon-wide `--writable-groups` allow-list (issue #742).
-                    Error::WriteRefused {
-                        reason, group_ids, ..
-                    } => (
-                        IpcResponse::err_with_data(
-                            req.id,
-                            -32004,
-                            e.to_string(),
-                            crate::write_policy::refusal_data(reason, group_ids, policy),
-                        ),
-                        false,
-                    ),
-                    // The request's `deadline_ms` passed before commit (issue #914, ADR-0914).
-                    Error::DeadlineExceeded { phase, document } => {
-                        let mut data = json!({
-                            "reason": "deadline_exceeded",
-                            "phase": phase,
-                            "committed": false,
-                        });
-                        if *document {
-                            data["partial"] = json!(true);
-                        }
-                        (
-                            IpcResponse::err_with_data(req.id, -32006, e.to_string(), data),
-                            false,
-                        )
-                    }
-                    _ => (IpcResponse::err(req.id, -32000, e.to_string()), false),
                 }
             }
+            Err(e) => (
+                IpcResponse::Err {
+                    jsonrpc: "2.0".to_string(),
+                    id: req.id,
+                    error: ipc_error_for(&e, policy),
+                },
+                false,
+            ),
         };
 
     state.sink.emit(TelemetryEvent::IpcCall {
@@ -216,6 +294,33 @@ async fn handle(
     policy: Option<&crate::write_policy::WritableGroups>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<Value, Error> {
+    // Method existence is checked before every other guard (issue #937, FR-013): a method lcg
+    // does not have is `Method not found` even when the database is unavailable, so a missing
+    // method cannot masquerade as a transient outage. The table is the dispatch table
+    // (`methods::METHODS`; a test ties it to the `match` below).
+    if crate::methods::find(&req.method).is_none() {
+        return Err(Error::Ipc(format!("Method not found: {}", req.method)));
+    }
+
+    // A `_strict` that is not a JSON boolean is a client bug; refuse it rather than silently
+    // running in the lenient default.
+    if let Some(got) = crate::methods::invalid_strict(&req.params) {
+        return Err(Error::InvalidStrict { got });
+    }
+
+    // Strict mode: refuse unknown top-level params before the degraded guard, the write-policy
+    // check and any handler work, so a rejected call has no side effect. Default mode only warns
+    // (see `dispatch_inner`).
+    if crate::methods::is_strict(&req.params) {
+        let unknown = crate::methods::unknown_params(&req.method, &req.params);
+        if !unknown.is_empty() {
+            return Err(Error::InvalidParams {
+                method: req.method.clone(),
+                params: unknown,
+            });
+        }
+    }
+
     // Degraded-mode guard: reject all methods except the recovery-safe subset
     // when the DB is unavailable. See ADR-0009.
     let exempt_in_degraded = matches!(
@@ -238,6 +343,10 @@ async fn handle(
             // state.write_lock, never the DB — a pure filesystem transform, same rationale as
             // the wal_mark_* pair above.
             | "knowledge_strip_wal_embeddings"
+            // Detached ingest jobs (issue #1039): in-memory registry reads and a token cancel, no
+            // DB. A host can still read a finished job's result while the service is degraded.
+            | "knowledge_job_status"
+            | "knowledge_job_cancel"
     );
     if !exempt_in_degraded && state.db.load_full().is_none() {
         let reason = state
@@ -266,6 +375,11 @@ async fn handle(
         "knowledge_process_document" => {
             handle_knowledge_process_document(req, state, progress_tx, cancel).await
         }
+        "knowledge_process_batch" => {
+            batch::handle_knowledge_process_batch(req, state, progress_tx, cancel).await
+        }
+        "knowledge_job_status" => batch::handle_knowledge_job_status(req, state).await,
+        "knowledge_job_cancel" => batch::handle_knowledge_job_cancel(req, state).await,
         "knowledge_preview_chunks" => handle_knowledge_preview_chunks(req).await,
         "knowledge_add_episode" => handle_add_episode(req, state).await,
         "knowledge_find_entities" => handle_find_entities(req, state).await,
@@ -306,6 +420,7 @@ async fn handle(
         "knowledge_list_entities" => handle_list_entities(req, state).await,
         "knowledge_list_relationships" => handle_list_relationships(req, state).await,
         "knowledge_get_entity_neighbors" => handle_get_entity_neighbors(req, state).await,
+        "knowledge_entity_context" => entity_context::handle(req, state).await,
         "knowledge_get_ontology" => handle_get_ontology(req, state).await,
         "knowledge_walk" => handle_walk(req, state).await,
         "knowledge_get_entities_by_source" => handle_get_entities_by_source(req, state).await,
@@ -386,46 +501,83 @@ async fn handle_add_episode(req: &IpcRequest, state: Arc<AppState>) -> Result<Va
     Ok(json!({ "episode_uuid": result.episode_uuid }))
 }
 
-/// Builds the `busy` health payload (issue #628) without touching the DB or awaiting anything.
-///
-/// If a rebuild job is `Running`, reports `activity: "rebuilding"` with that job's `job_id` and
-/// `progress` (earliest `start_time` wins, `job_id` breaks ties). Otherwise — no running job, or
-/// the `rebuild_jobs` mutex is contended or poisoned — reports `activity: "writing"` with no
-/// progress. `try_lock` keeps this non-blocking (FR-008).
-fn busy_health_payload(state: &AppState) -> Value {
-    if let Ok(jobs) = state.rebuild_jobs.try_lock() {
-        let running = jobs
-            .values()
+/// The `activity`, `job_id` and `progress` of the background job now running, if any (issue #628
+/// for a rebuild, issue #1039 for a detached ingest job). When both run, the earlier start wins
+/// (`job_id` breaks a rebuild tie). Non-blocking: `try_lock` on the rebuild registry (a contended or poisoned one reads as
+/// "no job"), and the ingest registry's short pointer-sized lock (FR-008).
+fn running_activity_fields(state: &AppState) -> Option<serde_json::Map<String, Value>> {
+    let rebuild = state.rebuild_jobs.try_lock().ok().and_then(|jobs| {
+        jobs.values()
             .filter(|j| j.status == JobStatus::Running)
             .min_by(|a, b| {
                 a.start_time
                     .cmp(&b.start_time)
                     .then_with(|| a.job_id.cmp(&b.job_id))
-            });
-        if let Some(job) = running {
-            return crate::capabilities::with_version_fields(json!({
-                "ok": true,
-                "healthy": false,
-                "state": "busy",
-                "ready_for_reads": true,
-                "activity": "rebuilding",
-                "job_id": job.job_id,
+            })
+            .map(|job| {
+                (
+                    job.start_time,
+                    json!({
+                        "activity": "rebuilding",
+                        "job_id": job.job_id,
+                        "progress": {
+                            "mutations_replayed": job.mutations_replayed,
+                            "wal_files_processed": job.wal_files_processed,
+                            "wal_files_total": job.wal_files_total,
+                            "elapsed_seconds": job.elapsed_seconds(),
+                        },
+                    }),
+                )
+            })
+    });
+    let ingest = state.ingest_jobs.running_summary().map(|j| {
+        (
+            j.started_at,
+            json!({
+                "activity": "ingesting",
+                "job_id": j.job_id,
                 "progress": {
-                    "mutations_replayed": job.mutations_replayed,
-                    "wal_files_processed": job.wal_files_processed,
-                    "wal_files_total": job.wal_files_total,
-                    "elapsed_seconds": job.elapsed_seconds(),
+                    "done": j.done,
+                    "total": j.total,
+                    "elapsed_seconds": j.elapsed_seconds,
                 },
-            }));
-        }
+            }),
+        )
+    });
+    let chosen = match (rebuild, ingest) {
+        (Some(r), Some(i)) => Some(if i.0 < r.0 { i.1 } else { r.1 }),
+        (Some(r), None) => Some(r.1),
+        (None, Some(i)) => Some(i.1),
+        (None, None) => None,
+    };
+    match chosen {
+        Some(Value::Object(m)) => Some(m),
+        _ => None,
     }
-    crate::capabilities::with_version_fields(json!({
+}
+
+/// Builds the `busy` health payload (issue #628) without touching the DB or awaiting anything.
+///
+/// If a rebuild job is `Running`, reports `activity: "rebuilding"` with that job's `job_id` and
+/// `progress`; if a detached ingest job is running, `activity: "ingesting"` (issue #1039); the
+/// earlier start wins. Otherwise — no running job, or the rebuild mutex is contended or poisoned —
+/// reports `activity: "writing"` with no progress. `try_lock` keeps this non-blocking (FR-008).
+fn busy_health_payload(state: &AppState) -> Value {
+    let mut payload = json!({
         "ok": true,
         "healthy": false,
         "state": "busy",
         "ready_for_reads": true,
-        "activity": "writing",
-    }))
+    });
+    match running_activity_fields(state) {
+        Some(fields) => {
+            for (k, v) in fields {
+                payload[k] = v;
+            }
+        }
+        None => payload["activity"] = json!("writing"),
+    }
+    crate::capabilities::with_version_fields(payload)
 }
 
 /// Liveness/readiness probe. Never waits on the write lock (issue #628).
@@ -488,6 +640,12 @@ async fn handle_health_check_inner(state: Arc<AppState>) -> Result<Value, Error>
             })))
         }
         Some(db) => {
+            // A detached ingest job spends most of its time extracting, which does not hold the
+            // write lock, so it is checked first (issue #1039, ADR-1039). `ok` and
+            // `ready_for_reads` stay true, as for a rebuild.
+            if state.ingest_jobs.running_summary().is_some() {
+                return Ok(busy_health_payload(&state));
+            }
             let Ok(_guard) = state.write_lock.try_read() else {
                 return Ok(busy_health_payload(&state));
             };
@@ -585,9 +743,9 @@ enum StatusOutcome {
     },
 }
 
-/// `knowledge_status` wrapper: adds the additive top-level `providers` (#851) and
-/// `search_min_score_default` (issue
-/// #812) to every response shape (degraded, queryable, not-queryable) in one place.
+/// `knowledge_status` wrapper: adds the additive top-level `providers` (#851),
+/// `search_min_score_default` (issue #812) and `consolidation_concurrency` (issue #1012) to every
+/// response shape (degraded, queryable, not-queryable) in one place.
 async fn handle_knowledge_status(state: Arc<AppState>, params: &Value) -> Result<Value, Error> {
     // Opt-in (issue #884): only a literal JSON `true` turns the breakdown on; absent or any
     // other value keeps the pre-existing behaviour and runs no extra query.
@@ -608,9 +766,28 @@ async fn handle_knowledge_status(state: Arc<AppState>, params: &Value) -> Result
     }
     if let Some(obj) = result.as_object_mut() {
         obj.insert("providers".to_string(), providers);
+        // A background job in progress (issue #1039): `activity`, `job_id` and `progress` as
+        // `health_check` reports them while busy. Absent when nothing is running.
+        if let Some(fields) = running_activity_fields(&state) {
+            for (k, v) in fields {
+                obj.insert(k, v);
+            }
+        }
+        // Cassette replay only (issue #1006): misses by call type, which replay otherwise
+        // swallows (a `consolidate_summary` / `judge_duplicates` miss degrades silently).
+        if let Some(m) = state.extractor.cassette_miss_counts() {
+            obj.insert("cassette_misses".to_string(), json!(m));
+        }
         obj.insert(
             "search_min_score_default".to_string(),
             serde_json::json!(crate::search_config::default_min_score()),
+        );
+        // Issue #1012: the limit the next unit's Phase B would use, read the same way it does.
+        obj.insert(
+            "consolidation_concurrency".to_string(),
+            json!(crate::summary_merge::resolve_consolidation_concurrency(
+                None
+            )),
         );
     }
     Ok(result)
@@ -1340,6 +1517,26 @@ fn resolve_chunk_text_advisory_max_chars() -> usize {
         .unwrap_or(CHUNK_TEXT_ADVISORY_MAX_CHARS_DEFAULT)
 }
 
+mod batch;
+mod chunk_ingest;
+mod entity_context;
+
+/// Runs `knowledge_entity_context` synchronously on `conn` against an explicit reply `ceiling`,
+/// bypassing the dispatcher (issue #1041). A test seam: the integration tests call it on their
+/// own thread to read the thread-local query counter ([`crate::db::query_count`]) around one
+/// whole call, which the async handler (it runs on a blocking-pool thread) does not allow.
+#[doc(hidden)]
+pub fn entity_context_blocking(
+    conn: &crate::db::Conn<'_>,
+    params: &Value,
+    ceiling: usize,
+) -> Result<Value, Error> {
+    let p = entity_context::Params::parse(params)?;
+    let outcome = entity_context::build(conn, &p)?;
+    entity_context::assemble(&outcome, ceiling)
+}
+mod paged_reads;
+
 async fn handle_knowledge_process_chunk(
     req: &IpcRequest,
     state: Arc<AppState>,
@@ -1350,108 +1547,12 @@ async fn handle_knowledge_process_chunk(
     // Issue #914: validated before any registration or work.
     let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
 
-    let chunk_text = p["chunk_text"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("chunk_text is required and must be non-empty".to_string()))?
-        .to_string();
-
-    // #293 / ADR-0293: refuse an oversized chunk before any splitting, extraction or write.
-    // Byte length (O(1)), like the document cap; distinct from the character-based advisory
-    // warning below, which stays unchanged for anything at or under this cap.
-    let chunk_cap = crate::request_limits::chunk_text_max_bytes();
-    if chunk_text.len() > chunk_cap {
-        return Err(Error::Ipc(format!(
-            "chunk_text_too_large: chunk_text is {} bytes, over the LCG_CHUNK_TEXT_MAX_BYTES cap \
-             of {chunk_cap} bytes; split the text into smaller chunks, use \
-             knowledge_process_document for whole documents, or raise LCG_CHUNK_TEXT_MAX_BYTES \
-             (nothing was extracted or written)",
-            chunk_text.len()
-        )));
-    }
-
-    let chunk_id = p["chunk_id"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("chunk_id is required".to_string()))?
-        .to_string();
-
-    let source_file = p["source_file"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("source_file is required".to_string()))?
-        .to_string();
-
-    let group_id = p["group_id"]
-        .as_str()
-        .unwrap_or(DEFAULT_GROUP_ID)
-        .to_string();
-    let attributes = attributes_param_to_string(&p["attributes"]);
-    let origin = crate::origin::parse_origin_param(p)?;
-
-    // `explicit_reference_time_us` is the parsed instant of a caller-supplied `reference_time`
-    // (none when omitted, i.e. "now"); the unchanged check (#858) reuses it rather than re-parsing.
-    let (ref_time, explicit_reference_time_us) = match p["reference_time"].as_str() {
-        Some(s) => {
-            let t = chrono::DateTime::parse_from_rfc3339(s)
-                .map_err(|_| Error::Ipc(format!("reference_time is not valid ISO 8601: {s}")))?;
-            (s.to_string(), Some(t.timestamp_micros()))
-        }
-        None => (chrono::Utc::now().to_rfc3339(), None),
-    };
-
-    // #407 FR-001/FR-006: purely observational — character count (not bytes), computed
-    // independent of add_episode's outcome, changing nothing about its inputs or the
-    // episode/WAL/DB path (FR-004, SC-005).
-    let chunk_text_chars = chunk_text.chars().count();
-    let threshold_chars = resolve_chunk_text_advisory_max_chars();
-
+    let ing = chunk_ingest::ChunkIngest::parse(p)?;
+    let (chunk_id, group_id) = (ing.chunk_id.clone(), ing.group_id.clone());
+    let (chunk_text_chars, threshold_chars) = (ing.chunk_text_chars, ing.threshold_chars);
+    let supersede = ing.supersede;
+    let view = ing.view();
     let start = Instant::now();
-    let source_desc = format!("{}:{}", source_file, chunk_id);
-    let source_type = if source_file.to_lowercase().ends_with(".json") {
-        SourceType::Json
-    } else {
-        SourceType::Text
-    };
-    // Issue #705, FR-003: resubmitting a `chunk_id` supersedes that chunk's earlier live episodes in
-    // this group once this ingest has fully succeeded. A multi-unit revision (one chunk split into
-    // several calls under the same `chunk_id`) sends `supersede: false` on every non-final unit and
-    // passes the episode uuids those units returned as `same_revision_episode_uuids` on the final
-    // one, which are then kept live. Stateless: a unit that fails means the final call never
-    // happens and the old episodes stay live.
-    let supersede = match &p["supersede"] {
-        Value::Null => true,
-        Value::Bool(b) => *b,
-        _ => return Err(Error::Ipc("supersede must be a boolean".to_string())),
-    };
-    let keep: Vec<String> = match &p["same_revision_episode_uuids"] {
-        Value::Null => Vec::new(),
-        Value::Array(a) => a
-            .iter()
-            .map(|v| {
-                v.as_str().map(str::to_string).ok_or_else(|| {
-                    Error::Ipc("same_revision_episode_uuids must be an array of strings".into())
-                })
-            })
-            .collect::<Result<_, _>>()?,
-        _ => {
-            return Err(Error::Ipc(
-                "same_revision_episode_uuids must be an array of strings".to_string(),
-            ))
-        }
-    };
-    // Issue #707: never defaulted from `source_file` — omitted means none (FR-001, FR-010).
-    let doc_id = optional_doc_id_param(&p["doc_id"])?;
-
-    let view = crate::chunk_unchanged::ChunkRequestView {
-        chunk_text: &chunk_text,
-        chunk_id: &chunk_id,
-        attributes: &attributes,
-        origin: origin.unwrap_or(crate::origin::Origin::Primary),
-        source_file: &source_file,
-        doc_id: doc_id.as_deref(),
-        explicit_reference_time_us,
-    };
 
     // Issue #914 (ADR-0914): the optional deadline. The clock starts here, after validation; its
     // token replaces the request's own at every pre-commit cancellation point, so it adds none.
@@ -1469,7 +1570,7 @@ async fn handle_knowledge_process_chunk(
     // It waits for that request (the leader) and returns its result, marked `joined`. Only a plain
     // supersede (`supersede` true, no `same_revision_episode_uuids`) takes part; anything else, and
     // a request that differs from the in-flight one, registers independently as before.
-    let joinable = supersede && keep.is_empty();
+    let joinable = supersede && ing.keep.is_empty();
     let fingerprint = crate::chunk_join::ChunkFingerprint::from_view(&view);
     // A leader's own `chunk_inflight` registration lives inside its `LeaderHandle` (released before
     // followers are woken); every other path holds the guard here.
@@ -1526,129 +1627,28 @@ async fn handle_knowledge_process_chunk(
     };
 
     let work = async {
-        // A resubmission identical to the chunk's single live episode is a no-op — no embed, no
-        // extract, no write, no WAL record. Runs only after every validation above (FR-008) and
-        // never for a multi-unit revision (FR-007). Fails closed: anything but one
-        // chunk-attributable live episode that matches on every compared field takes the ordinary
-        // supersede path below.
-        if supersede && keep.is_empty() && alone {
-            // Refusals (#616 identity drift) apply to a no-op exactly as to an ingest.
-            state.check_identity(&group_id)?;
-            let db = load_db(&state)?;
-            let (gid, cid) = (group_id.clone(), chunk_id.clone());
-            // Read under the shared lock, like the other read handlers, so a rebuild or clear in
-            // progress cannot be observed half-applied. Released before the ingest below, which
-            // takes the exclusive lock itself.
-            let live = {
-                let _read = state.write_lock.read().await;
-                tokio::task::spawn_blocking(move || {
-                    let conn = db.connect()?;
-                    conn.live_chunk_snapshot_for_chunk(&cid, &gid, &chrono::Utc::now().to_rfc3339())
-                })
-                .await??
-            };
-            if let Some(existing) = crate::chunk_unchanged::unchanged_episode_uuid(&live, &view) {
-                let existing = existing.to_string();
-                // "One document has one origin": a no-op must be refused exactly where the ingest
-                // it replaces would be (the matched row has the request's origin, but the
-                // document's other chunks may not).
-                if doc_id.is_some() {
-                    let db = load_db(&state)?;
-                    let (gid, cid, did) = (group_id.clone(), chunk_id.clone(), doc_id.clone());
-                    let org = origin.unwrap_or(crate::origin::Origin::Primary);
-                    let _read = state.write_lock.read().await;
-                    tokio::task::spawn_blocking(move || {
-                        let conn = db.connect()?;
-                        episode::check_origin_guards(&conn, &cid, &gid, org, did.as_deref(), true)
-                    })
-                    .await??;
-                }
-                return Ok::<Value, Error>(json!({
-                    "success": true,
-                    "status": "unchanged",
-                    "chunk_id": chunk_id,
-                    "source_file": source_file,
-                    "episode_uuid": existing,
-                }));
+        // A resubmission identical to the chunk's single live episode is a no-op. Runs only after
+        // every validation above (FR-008) and never for a multi-unit revision (FR-007).
+        if ing.noop_eligible() && alone {
+            if let Some(body) = ing.check_unchanged(&state).await? {
+                return Ok::<Value, Error>(body);
             }
         }
-        let opts = episode::EpisodeOpts {
-            supersede: if supersede {
-                episode::SupersedePolicy::ReviseChunk { keep: keep.clone() }
-            } else {
-                episode::SupersedePolicy::None
-            },
-            doc_id: doc_id.clone(),
-            origin,
-            // `chunk_id` is a chunk identity here: a derived/answer unit may not revise a primary
-            // one.
-            guard_chunk_collision: true,
-            // Issue #292: only this handler stamps `chunk`, which is what makes its own prior
-            // writes recognisable to a later revise.
-            write_path: episode::WritePath::Chunk,
-            document: None,
-            // Issue #853: store the two halves of `source_description` separately.
-            source_file: Some(source_file.clone()),
-            // Issue #861: per-request cancel (client disconnect) and phase progress. Issue #914:
-            // the cancel token is the deadline's child, and the phase cell names where a deadline
-            // landed.
-            cancel: Some(token.clone()),
-            progress: progress_tx,
-            phase: Some(phase.clone()),
-        };
         let result = episode::add_episode_with_opts(
             Arc::clone(&state),
-            &chunk_id,
-            &chunk_text,
+            &ing.chunk_id,
+            &ing.chunk_text,
             "text",
-            &source_desc,
-            &ref_time,
-            &group_id,
-            source_type,
+            &ing.source_desc,
+            &ing.ref_time,
+            &ing.group_id,
+            ing.source_type,
             None,
-            &attributes,
-            opts,
+            &ing.attributes,
+            ing.episode_opts(token.clone(), progress_tx, Some(phase.clone())),
         )
         .await?;
-
-        let mut body = json!({
-            "success": true,
-            "chunk_id": chunk_id,
-            "superseded_episode_uuids": result.superseded_episode_uuids,
-            "source_file": source_file,
-            "episode_uuid": result.episode_uuid,
-            "nodes_extracted": result.nodes_extracted,
-            "edges_extracted": result.edges_extracted,
-            "edges_dropped_unresolvable": result.edges_dropped_unresolvable,
-            "edges_dropped_self_loop": result.edges_dropped_self_loop,
-            "dropped_edges": result.dropped_edges,
-            "edges_reclassified_unclassified": result.edges_reclassified_unclassified,
-            "edges_swapped": result.edges_swapped,
-            "edges_signature_mismatch": result.edges_signature_mismatch,
-            "edges_literal_object": result.edges_literal_object,
-            "edges_suspected_misattachment": result.edges_suspected_misattachment,
-            "entities_reclassified_unclassified": result.entities_reclassified_unclassified,
-            "entities_dropped_malformed": result.entities_dropped_malformed,
-            "entities_dropped_source_id": result.entities_dropped_source_id,
-            "edges_dropped_malformed": result.edges_dropped_malformed,
-            "dedup_paths": result.dedup_paths,
-        });
-        // Issue #292: present only when a same-named episode written by another path was left
-        // alone, so an unambiguous call's response is unchanged.
-        if !result.left_alone_episode_uuids.is_empty() {
-            body["left_alone_episode_uuids"] = json!(result.left_alone_episode_uuids);
-        }
-        // #407: oversize telemetry is the leader's alone — a joined request adds no extraction.
-        if chunk_text_chars > threshold_chars {
-            state.sink.emit(TelemetryEvent::ChunkTextOversized {
-                ts_ms: now_ms(),
-                chunk_id: chunk_id.clone(),
-                source_file: source_file.clone(),
-                chunk_text_chars,
-                threshold_chars,
-            });
-        }
-        Ok(body)
+        Ok(ing.result_body(&state, &result))
     };
     let outcome = work.await;
 
@@ -1707,8 +1707,16 @@ fn finish_chunk_response(
     if deadline.exceeded() {
         body["deadline_exceeded"] = json!(true);
     }
-    if chunk_text_chars > threshold_chars {
-        body["warning"] = json!({
+    if let Some(w) = oversize_warning(chunk_text_chars, threshold_chars) {
+        body["warning"] = w;
+    }
+    body
+}
+
+/// The `warning` block of an oversized `chunk_text` (#407), or `None` at or under the threshold.
+fn oversize_warning(chunk_text_chars: usize, threshold_chars: usize) -> Option<Value> {
+    (chunk_text_chars > threshold_chars).then(|| {
+        json!({
             "type": "chunk_text_oversized",
             "chunk_text_chars": chunk_text_chars,
             "recommended_max_chars": threshold_chars,
@@ -1719,9 +1727,8 @@ fn finish_chunk_response(
                  knowledge_process_document instead: the server chunks it by section, \
                  extracts only what changed and handles updates and removed sections."
             ),
-        });
-    }
-    body
+        })
+    })
 }
 
 /// Parses an optional RFC 3339 timestamp param; a present non-string or unparsable value is an
@@ -1747,20 +1754,13 @@ fn optional_string_param(p: &Value, key: &str) -> Result<Option<String>, Error> 
     }
 }
 
-/// `knowledge_process_document` (issue #785, ADR-0785): ingests one whole document under a
-/// completeness claim. The server chunks it, diffs it against the document's previous committed
-/// revision, extracts only added/changed chunks (with document context) and, once every chunk
-/// has succeeded, commits the revision — superseding changed chunks and retiring removed ones in
-/// one step. A failed call retires nothing. `_progress_token` streams per-chunk progress.
-async fn handle_knowledge_process_document(
-    req: &IpcRequest,
-    state: Arc<AppState>,
-    progress_tx: Option<UnboundedSender<Value>>,
-    cancel: tokio_util::sync::CancellationToken,
-) -> Result<Value, Error> {
-    let p = &req.params;
-    // Issue #914: validated before any work.
-    let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
+/// Parses a `knowledge_process_document` request's params (everything but `deadline_ms`); shared
+/// with the ordered batch method's document items (issue #1006).
+fn document_request_from_params(
+    p: &Value,
+    phase: Option<crate::deadline::PhaseCell>,
+    unit_counts: Option<crate::deadline::UnitCountsCell>,
+) -> Result<crate::document::DocumentRequest, Error> {
     let doc_id = optional_doc_id_param(&p["doc_id"])?.ok_or_else(|| {
         Error::Ipc(
             "doc_id is required: a document-mode ingest is a completeness claim about one document"
@@ -1776,11 +1776,10 @@ async fn handle_knowledge_process_document(
         .as_str()
         .unwrap_or(DEFAULT_GROUP_ID)
         .to_string();
-    let reference_time = optional_rfc3339_param(p, "reference_time")?
-        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
-    let phase = crate::deadline::PhaseCell::new("chunked");
-    let request = crate::document::DocumentRequest {
+    let explicit_reference_time = optional_rfc3339_param(p, "reference_time")?;
+    let reference_time_explicit = explicit_reference_time.is_some();
+    let reference_time = explicit_reference_time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+    Ok(crate::document::DocumentRequest {
         doc_id,
         group_id,
         content,
@@ -1790,11 +1789,43 @@ async fn handle_knowledge_process_document(
         effective_at: optional_rfc3339_param(p, "effective_at")?,
         reference_time,
         attributes: attributes_param_to_string(&p["attributes"]),
-        phase: Some(phase.clone()),
-    };
+        phase,
+        reference_time_explicit,
+        unit_counts,
+        extraction_concurrency: parse_extraction_concurrency_param(&p["extraction_concurrency"])?,
+    })
+}
+
+/// `knowledge_process_document` (issue #785, ADR-0785): ingests one whole document under a
+/// completeness claim. The server chunks it, diffs it against the document's previous committed
+/// revision, extracts only added/changed chunks (with document context) and, once every chunk
+/// has succeeded, commits the revision — superseding changed chunks and retiring removed ones in
+/// one step. A failed call retires nothing. `_progress_token` streams per-chunk progress.
+async fn handle_knowledge_process_document(
+    req: &IpcRequest,
+    state: Arc<AppState>,
+    progress_tx: Option<UnboundedSender<Value>>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<Value, Error> {
+    let p = &req.params;
+    // Issue #914: validated before any work.
+    let deadline_ms = crate::deadline::parse_deadline_ms(p)?;
+    let deadline = crate::deadline::RequestDeadline::start(cancel, deadline_ms);
+    let phase = crate::deadline::PhaseCell::new("chunked");
+    let unit_counts = crate::deadline::UnitCountsCell::new();
+    let request = document_request_from_params(p, Some(phase.clone()), Some(unit_counts.clone()))?;
     let result = crate::document::process_document(state, request, progress_tx, deadline.token())
         .await
-        .map_err(|e| deadline.classify(e, phase.get(), true))?;
+        .map_err(|e| match deadline.classify(e, phase.get(), true) {
+            Error::DeadlineExceeded {
+                phase, document, ..
+            } => Error::DeadlineExceeded {
+                phase,
+                document,
+                units: unit_counts.get(),
+            },
+            other => other,
+        })?;
     // The revision's commit step is never interrupted: a deadline that passed after it began
     // leaves a completed write, which the response says (issue #914).
     let mut result = result;
@@ -1802,6 +1833,24 @@ async fn handle_knowledge_process_document(
         result["deadline_exceeded"] = json!(true);
     }
     Ok(result)
+}
+
+/// Parses the optional `extraction_concurrency` param (issue #1006): absent/null is `None` (use
+/// the configured default); an integer is taken as is (below 1 is treated as 1 by the engine);
+/// anything else is a validation error.
+fn parse_extraction_concurrency_param(v: &Value) -> Result<Option<usize>, Error> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => Ok(Some(i.clamp(1, i64::from(u32::MAX)) as usize)),
+            None => Err(Error::Ipc(
+                "extraction_concurrency must be an integer".to_string(),
+            )),
+        },
+        _ => Err(Error::Ipc(
+            "extraction_concurrency must be an integer".to_string(),
+        )),
+    }
 }
 
 /// `knowledge_preview_chunks` (issue #785, FR-006): the chunks `knowledge_process_document`
@@ -1836,6 +1885,8 @@ async fn handle_resolve_entity(req: &IpcRequest, state: Arc<AppState>) -> Result
         .unwrap_or(DEFAULT_GROUP_ID)
         .to_string();
     let kind = optional_kind_param(&p["kind"])?;
+    // Optional projection of `node` (issue #1033); its mention lists are never populated here.
+    let fields = crate::lean_reads::parse_fields(&p["fields"], crate::read_page::ENTITY_FIELDS)?;
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -1852,7 +1903,9 @@ async fn handle_resolve_entity(req: &IpcRequest, state: Arc<AppState>) -> Result
     drop(_guard);
 
     Ok(match resolved {
-        assert::Resolved::Existing(e) => json!({ "found": true, "node": *e }),
+        assert::Resolved::Existing(e) => {
+            json!({ "found": true, "node": crate::lean_reads::entity_value_unenriched(*e, fields.as_deref()) })
+        }
         assert::Resolved::NotFound => json!({ "found": false, "node": Value::Null }),
     })
 }
@@ -1888,96 +1941,7 @@ fn parse_include_episodes(v: &Value) -> Result<bool, Error> {
 }
 
 async fn handle_find_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let p = &req.params;
-    let query = p["query"].as_str().unwrap_or("").to_string();
-    let group_ids = extract_optional_group_ids_preserve_empty(&p["group_ids"]);
-    let limit = p["num_results"].as_u64().unwrap_or(10) as usize;
-    // Optional kind filter (issue #615): omitted ⇒ all kinds (D2's read rule). Multi-row, so
-    // there is nothing to be ambiguous about — every candidate is returned with its own `kind`.
-    let kind = optional_kind_param(&p["kind"])?;
-    // Optional similarity floor (issue #629), parsed once and reused by the retry below.
-    let min_similarity = optional_min_similarity_param(&p["min_similarity"])?;
-    // Optional origin filter (issue #752, FR-014). Applied after fusion — the BM25/vector pools
-    // know nothing about origin — so over-fetch like the belief filter and truncate afterwards.
-    let origins = crate::origin::parse_origins_param(p)?;
-    // Optional provenance (issue #857): fill each hit's mentioning live episodes.
-    let include_episodes = parse_include_episodes(&p["include_episodes"])?;
-    let requested = limit;
-    let limit = if origins.is_some() {
-        limit.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        limit
-    };
-
-    let result = search::hybrid_entity_search_scored(
-        load_db(&state)?,
-        Arc::clone(&state.embedder),
-        &query,
-        group_ids.clone(),
-        limit,
-        kind.clone(),
-        min_similarity,
-    )
-    .await;
-
-    let entities = match result {
-        Ok(e) => e,
-        Err(e) if is_missing_index_error(&e) => {
-            if !state.indices_built.load(Ordering::Acquire) {
-                build_indices_once(&state).await?;
-                search::hybrid_entity_search_scored(
-                    load_db(&state)?,
-                    Arc::clone(&state.embedder),
-                    &query,
-                    group_ids,
-                    limit,
-                    kind,
-                    min_similarity,
-                )
-                .await
-                .map_err(|e2| {
-                    if is_missing_index_error(&e2) {
-                        Error::Ipc(MISSING_INDEX_USER_MSG.to_string())
-                    } else {
-                        e2
-                    }
-                })?
-            } else {
-                return Err(Error::Ipc(MISSING_INDEX_USER_MSG.to_string()));
-            }
-        }
-        Err(e) => return Err(e),
-    };
-
-    // `support` (always) and the `origins` filter (opt-in), derived from mentioning episodes.
-    let db = load_db(&state)?;
-    let nodes = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Error> {
-        let conn = db.connect()?;
-        let uuids: Vec<String> = entities.iter().map(|e| e.entity.uuid.clone()).collect();
-        let sup = crate::origin_reads::entity_support_with_episodes(
-            &conn,
-            &uuids,
-            origins.as_deref(),
-            chrono::Utc::now().timestamp_micros(),
-            include_episodes,
-        )?;
-        let mut out = Vec::with_capacity(entities.len());
-        for e in entities {
-            let s = &sup[&e.entity.uuid];
-            if origins.is_some() && !s.matches {
-                continue;
-            }
-            let mut v = serde_json::to_value(&e).unwrap_or(Value::Null);
-            s.annotate(&mut v);
-            s.annotate_provenance(&mut v);
-            out.push(v);
-        }
-        out.truncate(requested);
-        Ok(out)
-    })
-    .await??;
-    let count = nodes.len();
-    Ok(json!({"nodes": nodes, "count": count}))
+    paged_reads::find_entities(req, state).await
 }
 
 // ── Belief-time reads (issue #705, ADR-0705) ──────────────────────────────────
@@ -2079,113 +2043,46 @@ fn apply_belief<T: serde::Serialize>(
     Ok(out)
 }
 
-async fn handle_find_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let p = &req.params;
-    let query = p["query"].as_str().unwrap_or("").to_string();
-    let group_ids = extract_optional_group_ids_preserve_empty(&p["group_ids"]);
-    let limit = p["num_results"].as_u64().unwrap_or(10) as usize;
-    let min_similarity = optional_min_similarity_param(&p["min_similarity"])?;
-    let belief = parse_belief_query(p)?;
-    let origins = crate::origin::parse_origins_param(p)?;
-    let requested = limit;
-    // Belief and origin filtering happen after fusion (the FTS/vector candidate pools know nothing
-    // about supersession or origin), so over-fetch when either is on and truncate afterwards.
-    let limit = if belief.as_ref().is_some_and(|b| b.filter) || origins.is_some() {
-        limit.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        limit
-    };
-
-    let result = search::hybrid_edge_search_scored(
-        load_db(&state)?,
-        Arc::clone(&state.embedder),
-        &query,
-        group_ids.clone(),
-        limit,
-        min_similarity,
-    )
-    .await;
-
-    let edges = match result {
-        Ok(e) => e,
-        Err(e) if is_missing_index_error(&e) => {
-            if !state.indices_built.load(Ordering::Acquire) {
-                build_indices_once(&state).await?;
-                search::hybrid_edge_search_scored(
-                    load_db(&state)?,
-                    Arc::clone(&state.embedder),
-                    &query,
-                    group_ids,
-                    limit,
-                    min_similarity,
-                )
-                .await
-                .map_err(|e2| {
-                    if is_missing_index_error(&e2) {
-                        Error::Ipc(MISSING_INDEX_USER_MSG.to_string())
-                    } else {
-                        e2
-                    }
-                })?
-            } else {
-                return Err(Error::Ipc(MISSING_INDEX_USER_MSG.to_string()));
-            }
+/// Attaches edge provenance to already-serialized edges (issue #960): `episodes` (the episodes
+/// that produced the edge, #705) and `episode_source_descriptions`, index-aligned with it. A
+/// producing episode that no longer exists, or has no description, gives `""`. Edges with no
+/// producing episodes (direct assertions, legacy rows) get neither key. Only the producing
+/// episodes are looked up; the endpoint-mention fields (`episode_uuids`, `source_descriptions`,
+/// ADR-0012) are untouched.
+fn attach_edge_provenance(conn: &crate::db::Conn<'_>, edges: &mut [Value]) -> Result<(), Error> {
+    let uuids: Vec<String> = edges
+        .iter()
+        .filter_map(|v| v["uuid"].as_str().map(str::to_string))
+        .collect();
+    let mut rows: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for chunk in uuids.chunks(200) {
+        for (uuid, row) in conn.get_edge_belief_rows(chunk)? {
+            rows.insert(uuid, row.episodes);
         }
-        Err(e) => return Err(e),
-    };
-
-    let db = load_db(&state)?;
-    let support_as_of_us = belief
-        .as_ref()
-        .map_or_else(|| chrono::Utc::now().timestamp_micros(), |b| b.as_of_us);
-    let mut edges = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Error> {
-        let conn = db.connect()?;
-        // `support` (always) and the `origins` filter (opt-in), from each edge's producing
-        // episodes and its same-fact siblings (issue #752).
-        let keys: Vec<crate::origin_reads::EdgeKey> = edges
+    }
+    let mut ep_uuids: Vec<String> = rows.values().flatten().cloned().collect();
+    ep_uuids.sort();
+    ep_uuids.dedup();
+    let descs = conn.get_episode_source_descriptions(&ep_uuids)?;
+    for v in edges.iter_mut() {
+        let Some(eps) = v["uuid"].as_str().and_then(|u| rows.get(u)) else {
+            continue;
+        };
+        if eps.is_empty() {
+            continue;
+        }
+        let sds: Vec<Value> = eps
             .iter()
-            .map(|e| crate::origin_reads::EdgeKey {
-                uuid: e.edge.uuid.clone(),
-                group_id: e.edge.group_id.clone(),
-                source_uuid: e.edge.source_node_uuid.clone(),
-                target_uuid: e.edge.target_node_uuid.clone(),
-                name: e.edge.name.clone(),
-            })
+            .map(|e| Value::String(descs.get(e).cloned().unwrap_or_default()))
             .collect();
-        let sup = crate::origin_reads::edge_support(
-            &conn,
-            &keys,
-            origins.as_deref(),
-            // Evaluate liveness at the belief query's instant when one is present, so `as_of` +
-            // `origins` / `support` agree with the `belief` block; otherwise "now".
-            support_as_of_us,
-        )?;
-        let edges: Vec<_> = if origins.is_some() {
-            edges
-                .into_iter()
-                .filter(|e| sup[&e.edge.uuid].matches)
-                .collect()
-        } else {
-            edges
-        };
-        let mut vals: Vec<Value> = match &belief {
-            Some(q) => apply_belief(&conn, edges, |e| e.edge.uuid.as_str(), q)?,
-            None => edges
-                .iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect(),
-        };
-        for v in &mut vals {
-            if let Some(s) = v["uuid"].as_str().and_then(|u| sup.get(u)) {
-                s.clone().annotate(v);
-            }
-        }
-        Ok(vals)
-    })
-    .await??;
-    edges.truncate(requested);
-    let count = edges.len();
-    Ok(json!({"edges": edges, "count": count}))
+        v["episodes"] = json!(eps);
+        v["episode_source_descriptions"] = Value::Array(sds);
+    }
+    Ok(())
+}
+
+async fn handle_find_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
+    paged_reads::find_relationships(req, state).await
 }
 
 // ── Other read handlers — hold shared read guard across spawn_blocking ────────
@@ -2226,6 +2123,16 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
         (None, None) => 50,
     };
     let opts = rp::parse_read_opts(p, rp::EPISODE_FIELDS)?;
+    // Optional entity filter (issue #1033): only the episodes that mention this entity.
+    let entity_uuid: Option<String> = match &p["entity_uuid"] {
+        Value::Null => None,
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        _ => {
+            return Err(Error::Ipc(
+                "entity_uuid must be a non-empty string".to_string(),
+            ))
+        }
+    };
     // Issue #667: `group_ids` and the legacy single-group `group_id` alias are unioned; neither
     // given ⇒ every group (reads broad, ADR-0615 D2), not the old `liminis` default.
     let groups = episode_group_scope(p);
@@ -2245,6 +2152,9 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
     );
     if let Some(u) = &uuids {
         shape = rp::episodes_uuids_shape_hash(&shape, u);
+    }
+    if let Some(e) = &entity_uuid {
+        shape = rp::episodes_entity_shape_hash(&shape, e);
     }
     let after: Option<(i64, String)> = match opts.cursor.as_deref() {
         None => None,
@@ -2277,25 +2187,20 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
             name_prefix.as_deref(),
             after.as_ref().map(|(us, u)| (*us, u.as_str())),
             uuid_refs.as_deref(),
+            entity_uuid.as_deref(),
         )
     })
     .await??;
     drop(_guard);
 
-    let next_cursor = if rows.len() > last_n {
-        rows.truncate(last_n);
-        rows.last().map(|(row, us)| {
-            rp::encode_cursor(
-                rp::EPISODES_TAG,
-                &shape,
-                json!({ "created_at_us": us, "uuid": row.uuid }),
-            )
-        })
-    } else {
-        None
-    };
-
-    let count = rows.len();
+    let has_more = rows.len() > last_n;
+    rows.truncate(last_n);
+    // Resume position after each kept row; the size guard may cut the page short of `last_n`
+    // (issue #1034), in which case the cursor continues from the last row that survived.
+    let positions: Vec<Value> = rows
+        .iter()
+        .map(|(row, us)| json!({ "created_at_us": us, "uuid": row.uuid }))
+        .collect();
     let episodes: Vec<Value> = rows
         .into_iter()
         .map(|(row, _)| {
@@ -2306,11 +2211,25 @@ async fn handle_get_episodes(req: &IpcRequest, state: Arc<AppState>) -> Result<V
             }
         })
         .collect();
-    if opts.paged {
-        Ok(json!({"episodes": episodes, "count": count, "next_cursor": next_cursor}))
-    } else {
-        Ok(json!({"episodes": episodes, "count": count}))
-    }
+    let total = episodes.len();
+    paged_reads::finish(
+        "knowledge_get_episodes",
+        "episodes",
+        episodes,
+        serde_json::Map::new(),
+        rp::EPISODES_TAG,
+        &shape,
+        opts.paged,
+        |k| {
+            if k < total {
+                positions.get(k.saturating_sub(1)).cloned()
+            } else if has_more {
+                positions.last().cloned()
+            } else {
+                None
+            }
+        },
+    )
 }
 
 /// `knowledge_lint` (issue #755, ADR-0755): a deterministic, LLM-free, read-only health report.
@@ -2416,49 +2335,11 @@ async fn handle_delete_episode(req: &IpcRequest, state: Arc<AppState>) -> Result
 }
 
 async fn handle_get_nodes_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let nodes = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Option<Vec<&str>> = group_ids
-            .as_ref()
-            .map(|v| v.iter().map(String::as_str).collect());
-        conn.get_entities_by_group_ids(gid_refs.as_deref())
-    })
-    .await??;
-    drop(_guard);
-
-    let count = nodes.len();
-    Ok(json!({"nodes": nodes, "count": count}))
+    paged_reads::get_nodes_by_group(req, state).await
 }
 
 async fn handle_get_edges_by_group(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let group_ids = extract_optional_group_ids_preserve_empty(&req.params["group_ids"]);
-    let belief = parse_belief_query(&req.params)?;
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let edges = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Option<Vec<&str>> = group_ids
-            .as_ref()
-            .map(|v| v.iter().map(String::as_str).collect());
-        let edges = conn.get_edges_by_group_ids(gid_refs.as_deref())?;
-        match &belief {
-            Some(q) => apply_belief(&conn, edges, |e| e.uuid.as_str(), q),
-            None => Ok(edges
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect()),
-        }
-    })
-    .await??;
-    drop(_guard);
-
-    let count = edges.len();
-    Ok(json!({"edges": edges, "count": count}))
+    paged_reads::get_edges_by_group(req, state).await
 }
 
 async fn handle_get_edges_by_uuids(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
@@ -2471,6 +2352,12 @@ async fn handle_get_edges_by_uuids(req: &IpcRequest, state: Arc<AppState>) -> Re
         })
         .unwrap_or_default();
     let belief = parse_belief_query(&req.params)?;
+    // Lean reads (issue #1033): endpoint mentions are opt-in; this read never populates them, so
+    // `include` returns the keys as `[]` (ADR-0012, #410).
+    let include = crate::lean_reads::parse_include(&req.params["include"])?;
+    let fields =
+        crate::lean_reads::parse_fields(&req.params["fields"], crate::lean_reads::EDGE_FIELDS)?;
+    crate::lean_reads::check_fields_vs_include(fields.as_deref(), include)?;
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -2489,6 +2376,7 @@ async fn handle_get_edges_by_uuids(req: &IpcRequest, state: Arc<AppState>) -> Re
     .await??;
     drop(_guard);
 
+    let edges = crate::lean_reads::shape_edges(edges, include, fields.as_deref());
     let count = edges.len();
     Ok(json!({"edges": edges, "count": count}))
 }
@@ -2711,6 +2599,11 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
     };
     let belief =
         search::resolve_belief_aware(belief_request, search::belief_aware_default_from_env());
+    // Superseded passages (issue #1054): by default a passage whose episode is no longer believed
+    // is left out of every mode, whatever `belief_aware` says (exclusion is about currency, not
+    // ranking); `include_superseded: true` returns them, marked, ranked by the stale rule.
+    let include_superseded =
+        optional_bool_param(&p["include_superseded"], "include_superseded")?.unwrap_or(false);
 
     // Caller-supplied variants (issue #802). Validated before any embedding; empty means the
     // unchanged single-query path. Variants run the request's full pipeline (`mode`,
@@ -2752,6 +2645,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
             origins,
             mode,
             belief,
+            include_superseded,
             query.clone(),
             variants.clone(),
         );
@@ -2798,6 +2692,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                     origins,
                     mode,
                     belief,
+                    include_superseded,
                 )
                 .await;
             }
@@ -2811,6 +2706,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                         num_results,
                         min_score,
                         origins,
+                        include_superseded,
                     )
                     .await
                 }
@@ -2823,6 +2719,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                         num_results,
                         min_score,
                         origins,
+                        include_superseded,
                     )
                     .await
                 }
@@ -2836,6 +2733,7 @@ async fn handle_search_passages(req: &IpcRequest, state: Arc<AppState>) -> Resul
                         min_score,
                         origins,
                         belief,
+                        include_superseded,
                     )
                     .await
                 }
@@ -2885,6 +2783,7 @@ fn staged_first_stage(
     origins: Option<Vec<crate::origin::Origin>>,
     mode: search::PassageSearchMode,
     belief: bool,
+    include_superseded: bool,
     original_query: String,
     caller_variants: Vec<crate::query_variants::Variant>,
 ) -> crate::staged_search::FirstStageFn {
@@ -2910,7 +2809,15 @@ fn staged_first_stage(
                     // hybrid workspace keeps its BM25 leg under the staged path too.
                     if role == EmbedRole::Document {
                         return search::search_passages_with_role(
-                            db, embedder, &query, role, group_ids, n, min_score, origins,
+                            db,
+                            embedder,
+                            &query,
+                            role,
+                            group_ids,
+                            n,
+                            min_score,
+                            origins,
+                            include_superseded,
                         )
                         .await;
                     }
@@ -2929,25 +2836,48 @@ fn staged_first_stage(
                             origins,
                             mode,
                             belief,
+                            include_superseded,
                         )
                         .await;
                     }
                     match mode {
                         search::PassageSearchMode::Vector if !belief => {
                             search::search_passages(
-                                db, embedder, &query, group_ids, n, min_score, origins,
+                                db,
+                                embedder,
+                                &query,
+                                group_ids,
+                                n,
+                                min_score,
+                                origins,
+                                include_superseded,
                             )
                             .await
                         }
                         search::PassageSearchMode::Vector => {
                             search::search_passages_vector_belief(
-                                db, embedder, &query, group_ids, n, min_score, origins,
+                                db,
+                                embedder,
+                                &query,
+                                group_ids,
+                                n,
+                                min_score,
+                                origins,
+                                include_superseded,
                             )
                             .await
                         }
                         search::PassageSearchMode::Hybrid => {
                             search::search_passages_hybrid(
-                                db, embedder, &query, group_ids, n, min_score, origins, belief,
+                                db,
+                                embedder,
+                                &query,
+                                group_ids,
+                                n,
+                                min_score,
+                                origins,
+                                belief,
+                                include_superseded,
                             )
                             .await
                         }
@@ -3010,16 +2940,15 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
             }
         }
     };
-    // The enrichment pass only feeds these two fields; skip it when they are projected away.
-    let needs_enrichment = opts.fields.as_ref().is_none_or(|f| {
-        f.iter()
-            .any(|n| n == "episode_uuids" || n == "source_descriptions")
-    });
+    // The enrichment pass only feeds the mention keys; skip it when they are projected away.
+    // Mentions are capped, newest first (issue #1033); `mentions_limit` raises the cap.
+    let mentions_limit = crate::lean_reads::parse_mentions_limit(&p["mentions_limit"])?;
+    let needs_enrichment = crate::lean_reads::entity_needs_mentions(opts.fields.as_deref());
 
     let name_prefix = opts.name_prefix.clone();
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
-    let (nodes, has_more) = tokio::task::spawn_blocking(move || {
+    let (nodes, pages, has_more) = tokio::task::spawn_blocking(move || {
         let conn = db.connect()?;
         let gid_refs: Vec<&str> = group_ids
             .as_deref()
@@ -3036,99 +2965,48 @@ async fn handle_list_entities(req: &IpcRequest, state: Arc<AppState>) -> Result<
         )?;
         let has_more = nodes.len() > num_results;
         nodes.truncate(num_results);
-        if needs_enrichment {
-            let uuid_owned: Vec<String> = nodes.iter().map(|n| n.uuid.clone()).collect();
-            let uuid_refs: Vec<&str> = uuid_owned.iter().map(String::as_str).collect();
-            let mut ep_info = conn
-                .get_episode_info_for_entities(&uuid_refs, gid_slice)
-                .unwrap_or_default();
-            for node in &mut nodes {
-                if let Some((ep_uuids, src_descs)) = ep_info.remove(&node.uuid) {
-                    node.episode_uuids = ep_uuids;
-                    node.source_descriptions = src_descs;
-                }
-            }
-        }
-        Ok::<_, crate::error::Error>((nodes, has_more))
+        let pages = if needs_enrichment {
+            let uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
+            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)?
+        } else {
+            HashMap::new()
+        };
+        Ok::<_, crate::error::Error>((nodes, pages, has_more))
     })
     .await??;
     drop(_guard);
 
-    let next_cursor = if has_more {
-        nodes
-            .last()
-            .map(|n| rp::encode_cursor(rp::ENTITIES_TAG, &shape, json!({ "uuid": n.uuid })))
-    } else {
-        None
-    };
-    let count = nodes.len();
+    let positions: Vec<Value> = nodes.iter().map(|n| json!({ "uuid": n.uuid })).collect();
     let nodes: Vec<Value> = nodes
         .into_iter()
         .map(|n| {
-            let item = serde_json::to_value(n).unwrap_or(Value::Null);
-            match &opts.fields {
-                Some(fields) => rp::project(item, fields),
-                None => item,
-            }
+            let page = pages.get(&n.uuid);
+            crate::lean_reads::entity_value(n, page, opts.fields.as_deref())
         })
         .collect();
-    if opts.paged {
-        Ok(json!({ "nodes": nodes, "count": count, "next_cursor": next_cursor }))
-    } else {
-        Ok(json!({ "nodes": nodes, "count": count }))
-    }
+    let total = nodes.len();
+    paged_reads::finish(
+        "knowledge_list_entities",
+        "nodes",
+        nodes,
+        serde_json::Map::new(),
+        rp::ENTITIES_TAG,
+        &shape,
+        opts.paged,
+        |k| {
+            if k < total {
+                positions.get(k.saturating_sub(1)).cloned()
+            } else if has_more {
+                positions.last().cloned()
+            } else {
+                None
+            }
+        },
+    )
 }
 
 async fn handle_list_relationships(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    let p = &req.params;
-    let num_results_raw = p["num_results"].as_i64().unwrap_or(1000);
-    if num_results_raw <= 0 {
-        return Err(Error::Ipc("num_results must be > 0".to_string()));
-    }
-    let num_results = num_results_raw as usize;
-    let group_ids = extract_optional_group_ids(&p["group_ids"]);
-    let belief = parse_belief_query(p)?;
-    let fetch = if belief.as_ref().is_some_and(|b| b.filter) {
-        num_results.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        num_results
-    };
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let facts = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Vec<&str> = group_ids
-            .as_deref()
-            .map(|v| v.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
-        let mut facts = conn.list_relationships(gid_slice, fetch)?;
-        let entity_uuids_owned = edge_endpoint_uuids(&facts);
-        let entity_uuid_refs: Vec<&str> = entity_uuids_owned.iter().map(String::as_str).collect();
-        let ep_info = conn
-            .get_episode_info_for_entities(&entity_uuid_refs, gid_slice)
-            .unwrap_or_default();
-        for edge in &mut facts {
-            enrich_edge_from_entity_ep_info(edge, &ep_info);
-        }
-        match &belief {
-            Some(q) => {
-                let mut v = apply_belief(&conn, facts, |e| e.uuid.as_str(), q)?;
-                v.truncate(num_results);
-                Ok::<_, crate::error::Error>(v)
-            }
-            None => Ok(facts
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect()),
-        }
-    })
-    .await??;
-    drop(_guard);
-
-    let count = facts.len();
-    Ok(json!({ "edges": facts, "count": count }))
+    paged_reads::list_relationships(req, state).await
 }
 
 // ── knowledge_get_ontology / knowledge_walk (issue #820, ADR-0820) ────────────
@@ -3164,6 +3042,7 @@ fn ontology_view(onto: Option<&crate::ontology::Ontology>, include_asserted: boo
                 "parent": t.parent,
                 "identity": t.identity,
                 "extract": t.extract,
+                "short_name_resolution": t.short_name_resolution,
             })
         })
         .collect();
@@ -3182,6 +3061,8 @@ fn ontology_view(onto: Option<&crate::ontology::Ontology>, include_asserted: boo
                 "aliases": r.aliases,
                 "keywords": r.keywords,
                 "extract": r.extract,
+                "literal_object": r.literal_object,
+                "literal_target": r.literal_target,
             })
         })
         .collect();
@@ -3342,207 +3223,22 @@ fn resolve_walk_start(
 /// `knowledge_walk`: executes a caller-planned typed walk (see [`crate::walk`]). Read-only; makes
 /// no LLM call (it only embeds the hop phrases and `query`).
 async fn handle_walk(req: &IpcRequest, state: Arc<AppState>) -> Result<Value, Error> {
-    use crate::walk;
-    let p = &req.params;
-    let group_ids = extract_optional_group_ids(&p["group_ids"])
-        .unwrap_or_else(|| vec![DEFAULT_GROUP_ID.to_string()]);
-    // Pure param parsing and shape validation live in `walk::parse_request`, so a caller that
-    // builds walk requests (lcg-eval graph-qa, #821) can check them with the same code.
-    let walk::ParsedWalkRequest { start, mut plan } = walk::parse_request(p)?;
-    let (mode, direction_mode) = (plan.mode, plan.direction_mode);
-
-    // Embed the hop phrases and the query (query-side instruction). An embedder failure is an
-    // explicit error, never a walk over zero vectors.
-    let mut hop_embs = Vec::with_capacity(plan.hops.len());
-    for h in &plan.hops {
-        hop_embs.push(state.embedder.embed(&h.phrase, EmbedRole::Query).await?);
-    }
-    let query_emb = match plan.query.as_deref() {
-        Some(q) if plan.answer_type.is_some() => {
-            Some(state.embedder.embed(q, EmbedRole::Query).await?)
-        }
-        _ => None,
-    };
-    let embeddings = walk::WalkEmbeddings {
-        hops: hop_embs,
-        query: query_emb,
-    };
-
-    // One effective ontology per walked group: `signature_mismatch` is checked against the
-    // ontology of each edge's own group.
-    let ontologies: std::collections::HashMap<String, Option<Arc<crate::ontology::Ontology>>> =
-        group_ids
-            .iter()
-            .map(|g| (g.clone(), state.peek_or_load_ontology(g)))
-            .collect();
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let gids = group_ids.clone();
-    let start_name = start.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let starts = resolve_walk_start(&conn, &gids, &start_name)?;
-        if starts.is_empty() {
-            return Ok::<_, Error>(None);
-        }
-        plan.start = starts.iter().map(|e| e.uuid.clone()).collect();
-        let graph = DbWalkGraph {
-            conn: &conn,
-            group_ids: gids,
-        };
-        let resolve = |gid: &str| ontologies.get(gid).and_then(|o| o.as_deref());
-        let outcome = walk::run_with_ontologies(&graph, &resolve, &plan, &embeddings)?;
-        Ok(Some((starts, outcome)))
-    })
-    .await??;
-    drop(_guard);
-
-    let (starts, outcome) = match result {
-        Some(r) => r,
-        None => {
-            return Ok(json!({
-                "found": false,
-                "start": start,
-                "message": format!(
-                    "start {start:?} did not resolve to any entity in group(s) {group_ids:?}"
-                ),
-                "start_entities": [],
-                "start_entity_count": 0,
-                "hops": [],
-                "fallbacks": walk::WalkFallbacks::default(),
-                "completion_hop_ran": false,
-                "dead_end_at": null,
-                "facts_text": "",
-            }));
-        }
-    };
-    let start_entities: Vec<Value> = starts
-        .iter()
-        .map(|e| {
-            json!({
-                "uuid": e.uuid,
-                "name": e.name,
-                "type": walk::primary_type(&e.labels),
-                "group_id": e.group_id,
-            })
-        })
-        .collect();
-    let hops: Vec<Value> = outcome
-        .hops
-        .iter()
-        .map(|h| {
-            json!({
-                "hop": h.hop,
-                "completion": h.completion,
-                "candidate_count": h.candidate_count,
-                "count": h.edges.len(),
-                "edges": h.edges,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "found": true,
-        "start": start,
-        "group_ids": group_ids,
-        "mode": mode,
-        "direction_mode": direction_mode,
-        "start_entity_count": start_entities.len(),
-        "start_entities": start_entities,
-        "hops": hops,
-        "fallbacks": outcome.fallbacks,
-        "completion_hop_ran": outcome.completion_hop_ran,
-        "dead_end_at": outcome.dead_end_at,
-        "facts_text": outcome.facts_text,
-    }))
+    paged_reads::walk(req, state).await
 }
 
 async fn handle_get_entity_neighbors(
     req: &IpcRequest,
     state: Arc<AppState>,
 ) -> Result<Value, Error> {
-    let p = &req.params;
-    let entity_uuid = p["entity_uuid"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Ipc("entity_uuid is required".to_string()))?
-        .to_string();
-    let num_results = p["num_results"].as_u64().unwrap_or(50) as usize;
-    let group_ids = extract_optional_group_ids(&p["group_ids"]);
-    let belief = parse_belief_query(p)?;
-    let fetch = if belief.as_ref().is_some_and(|b| b.filter) {
-        num_results.saturating_mul(BELIEF_OVERFETCH)
-    } else {
-        num_results
-    };
-
-    let db = load_db(&state)?;
-    let _guard = state.write_lock.read().await;
-    let (edges, nodes) = tokio::task::spawn_blocking(move || {
-        let conn = db.connect()?;
-        let gid_refs: Vec<&str> = group_ids
-            .as_deref()
-            .map(|v| v.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
-        let (mut edges, neighbor_uuids) =
-            conn.get_entity_neighbors(&entity_uuid, gid_slice, fetch)?;
-        let mut nodes = conn.get_entities_by_uuids(&neighbor_uuids)?;
-        // Collect all entity UUIDs: neighbor nodes + edge endpoints (for edge enrichment).
-        let mut all_entity_uuids_owned = edge_endpoint_uuids(&edges);
-        let mut seen: std::collections::HashSet<String> =
-            all_entity_uuids_owned.iter().cloned().collect();
-        for n in &nodes {
-            if seen.insert(n.uuid.clone()) {
-                all_entity_uuids_owned.push(n.uuid.clone());
-            }
-        }
-        let all_entity_uuid_refs: Vec<&str> =
-            all_entity_uuids_owned.iter().map(String::as_str).collect();
-        let ep_info = conn
-            .get_episode_info_for_entities(&all_entity_uuid_refs, gid_slice)
-            .unwrap_or_default();
-        for node in &mut nodes {
-            if let Some((ep_uuids, src_descs)) = ep_info.get(&node.uuid) {
-                node.episode_uuids = ep_uuids.clone();
-                node.source_descriptions = src_descs.clone();
-            }
-        }
-        for edge in &mut edges {
-            enrich_edge_from_entity_ep_info(edge, &ep_info);
-        }
-        let edges: Vec<Value> = match &belief {
-            Some(q) => {
-                let mut v = apply_belief(&conn, edges, |e| e.uuid.as_str(), q)?;
-                v.truncate(num_results);
-                v
-            }
-            None => edges
-                .into_iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .collect(),
-        };
-        Ok::<_, crate::error::Error>((edges, nodes))
-    })
-    .await??;
-    drop(_guard);
-
-    let center_uuid = p["entity_uuid"].as_str().unwrap_or("").to_string();
-    let node_count = nodes.len();
-    let edge_count = edges.len();
-    Ok(json!({
-        "center_uuid": center_uuid,
-        "nodes": nodes,
-        "edges": edges,
-        "count": node_count,
-        "node_count": node_count,
-        "edge_count": edge_count,
-    }))
+    paged_reads::get_entity_neighbors(req, state).await
 }
 
 async fn handle_get_entities_by_source(
     req: &IpcRequest,
     state: Arc<AppState>,
 ) -> Result<Value, Error> {
+    use crate::lean_reads as lean;
+
     let p = &req.params;
     let source = p["source"]
         .as_str()
@@ -3551,6 +3247,10 @@ async fn handle_get_entities_by_source(
         .to_string();
     let num_results = p["num_results"].as_u64().unwrap_or(100) as usize;
     let group_ids = extract_optional_group_ids(&p["group_ids"]);
+    // Lean reads (issue #1033): capped, newest-first entity mentions; optional projection.
+    let mentions_limit = lean::parse_mentions_limit(&p["mentions_limit"])?;
+    let fields = lean::parse_fields(&p["fields"], crate::read_page::ENTITY_FIELDS)?;
+    let needs_mentions = lean::entity_needs_mentions(fields.as_deref());
 
     let db = load_db(&state)?;
     let _guard = state.write_lock.read().await;
@@ -3561,18 +3261,20 @@ async fn handle_get_entities_by_source(
             .map(|v| v.iter().map(String::as_str).collect())
             .unwrap_or_default();
         let gid_slice = group_ids.as_deref().map(|_| gid_refs.as_slice());
-        let mut nodes = conn.get_entities_by_source(&source, gid_slice, num_results)?;
-        let uuid_owned: Vec<String> = nodes.iter().map(|n| n.uuid.clone()).collect();
-        let uuid_refs: Vec<&str> = uuid_owned.iter().map(String::as_str).collect();
-        let mut ep_info = conn
-            .get_episode_info_for_entities(&uuid_refs, gid_slice)
-            .unwrap_or_default();
-        for node in &mut nodes {
-            if let Some((ep_uuids, src_descs)) = ep_info.remove(&node.uuid) {
-                node.episode_uuids = ep_uuids;
-                node.source_descriptions = src_descs;
-            }
-        }
+        let nodes = conn.get_entities_by_source(&source, gid_slice, num_results)?;
+        let pages = if needs_mentions {
+            let uuid_refs: Vec<&str> = nodes.iter().map(|n| n.uuid.as_str()).collect();
+            conn.entity_mentions_capped(&uuid_refs, gid_slice, mentions_limit)?
+        } else {
+            HashMap::new()
+        };
+        let nodes: Vec<Value> = nodes
+            .into_iter()
+            .map(|n| {
+                let page = pages.get(&n.uuid);
+                lean::entity_value(n, page, fields.as_deref())
+            })
+            .collect();
         Ok::<_, crate::error::Error>(nodes)
     })
     .await??;
@@ -4684,6 +4386,47 @@ async fn handle_clear_all(req: &IpcRequest, state: Arc<AppState>) -> Result<Valu
     state
         .indices_built
         .store(false, std::sync::atomic::Ordering::Release);
+
+    // Recreate (`preserve_wal:false`) leaves an empty graph with nothing to drift from, so the
+    // on-disk drift records must describe the *current* ontology (#970, ADR-0970). They are
+    // rewritten, never deleted: a missing record plus data in scope counts as drift
+    // (`compute_drift_from_sidecar`, ADR-0018), so assert-only writes after the clear would
+    // report drift again. With `preserve_wal:true` the replayed data really was built under the
+    // old ontology, so the records are left alone. Failures are non-fatal.
+    if !preserve_wal {
+        if let Some(root) = state.workspace_root.as_deref() {
+            // Workspace record + in-memory flag: same pattern as the ingest and replay paths.
+            if let Err(e) = ontology_sidecar::write_sidecar(root, state.ontology.as_deref()) {
+                eprintln!(
+                    "liminis-context-graph: ontology-sidecar: clear_all write failed {:?}: {}",
+                    root, e
+                );
+            } else if let Ok(mut guard) = state.ontology_drift.lock() {
+                *guard = OntologyDriftState::default();
+            }
+
+            // Per-group records: only groups that already have one. `peek_or_load_ontology`,
+            // not `resolve_ontology`, so fetching the value never computes or warns about drift
+            // against the stale record (same choice as the WAL-replay path).
+            for gid in ontology_sidecar::list_group_sidecar_ids(root) {
+                let group_ontology = state.peek_or_load_ontology(&gid);
+                if let Err(e) =
+                    ontology_sidecar::write_group_sidecar(root, &gid, group_ontology.as_deref())
+                {
+                    eprintln!(
+                        "liminis-context-graph: ontology-sidecar: clear_all group sidecar write failed for {:?}: {}",
+                        gid, e
+                    );
+                }
+            }
+
+            // A concurrent `resolve_ontology` (it does not hold `write_lock`) may have cached a
+            // `Resolved` entry carrying drift from the stale record between the first
+            // invalidation above and the rewrite. `clear_group_drift` is a no-op on an absent
+            // entry, so invalidate again so every group re-resolves against the fresh records.
+            state.invalidate_all_group_ontologies();
+        }
+    }
 
     // No eager WAL writer re-init here (unlike the pre-378 regression fix for #100): lazy
     // per-group creation (FR-003) means the next write to any group creates its writer and
@@ -6647,6 +6390,7 @@ fn resolve_and_update_entity(
     labels: &[String],
     summary: &str,
     attributes: &str,
+    aliases: &[String],
 ) -> Result<Option<String>, Error> {
     let resolved = if let Some(eu) = entity_uuid {
         let e = assert::resolve_entity_by_uuid(conn, group_id, eu)?;
@@ -6699,6 +6443,19 @@ fn resolve_and_update_entity(
         )));
     }
     conn.update_entity_core(&existing, name, labels, summary, attributes)?;
+    // Host-supplied aliases (#959) are added to the stored set — unlike `summary`/`attributes`/
+    // `labels` they never replace it — read fresh under this lock and logged as the final list,
+    // in a statement of their own. Omitted, null and `[]` leave the entity untouched.
+    if !aliases.is_empty() {
+        let stored = conn
+            .get_entity_alias_state(&existing.uuid)?
+            .map(|(_, a)| a)
+            .unwrap_or_default();
+        let merged = crate::aliases::union_aliases(&stored, aliases, name);
+        if merged != stored {
+            conn.update_entity_aliases(&existing.uuid, &merged)?;
+        }
+    }
     let seq = wal_exec::wal_flush_ungrouped(state, gid_wal, conn.drain_mutations());
     wal_exec::advance_wal_position(conn, gid_wal, seq, state);
     Ok(Some(existing.uuid))
@@ -6748,6 +6505,25 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
         .unwrap_or_else(|| vec!["Entity".to_string()]);
     let summary = p["summary"].as_str().unwrap_or("").to_string();
     let attributes = attributes_param_to_string(&p["attributes"]);
+    // `aliases` (#959): optional array of alternative names; omitted or null means none. Entries
+    // are normalised and de-duplicated downstream by `aliases::union_aliases`, which also drops
+    // blank entries and any equal to the entity's own name.
+    let aliases: Vec<String> = match &p["aliases"] {
+        Value::Null => Vec::new(),
+        Value::Array(arr) => arr
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| Error::Ipc("aliases must be an array of strings".to_string()))
+            })
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(Error::Ipc(
+                "aliases must be an array of strings".to_string(),
+            ))
+        }
+    };
     // `kind` (issue #615, FR-003/FR-012): omitted ⇒ the default kind `Entity` — a write only ever
     // acts on one kind (D2). A supplied kind is validated and, if absent from `labels`, appended
     // by `labels_with_kind` (after `Entity`) on both the create and the update path.
@@ -6775,6 +6551,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
         let labels1 = labels.clone();
         let summary1 = summary.clone();
         let attributes1 = attributes.clone();
+        let aliases1 = aliases.clone();
         let entity_uuid1 = entity_uuid.clone();
         tokio::task::spawn_blocking(move || {
             let conn = db1.connect().map_err(|e| Error::Ipc(format!("db: {e}")))?;
@@ -6790,6 +6567,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                 &labels1,
                 &summary1,
                 &attributes1,
+                &aliases1,
             )
         })
         .await??
@@ -6838,6 +6616,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
             let labels2 = labels.clone();
             let summary2 = summary.clone();
             let attributes2 = attributes.clone();
+            let aliases2 = aliases.clone();
             let (uuid, race_created) = tokio::task::spawn_blocking(move || {
                 let conn = db2.connect().map_err(|e| Error::Ipc(format!("db: {e}")))?;
                 if let Some(uuid) = resolve_and_update_entity(
@@ -6852,6 +6631,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                     &labels2,
                     &summary2,
                     &attributes2,
+                    &aliases2,
                 )? {
                     // Lost the race: a concurrent writer created or altered this entity while
                     // this call's lock was dropped for the embed. Take the update path against
@@ -6859,6 +6639,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                     return Ok::<_, Error>((uuid, false));
                 }
                 let ts = chrono::Utc::now().to_rfc3339();
+                let row_aliases = crate::aliases::union_aliases(&[], &aliases2, &name2);
                 let row = EntityRow {
                     ingested_at: String::new(),
                     uuid: Uuid::new_v4().to_string(),
@@ -6873,6 +6654,7 @@ async fn handle_assert_entity(req: &IpcRequest, state: Arc<AppState>) -> Result<
                     episode_uuids: vec![],
                     source_descriptions: vec![],
                     summary_embedding,
+                    aliases: row_aliases,
                 };
                 conn.insert_entity(&row)?;
                 let seq = wal_exec::wal_flush_ungrouped(&state2, &gid2, conn.drain_mutations());
@@ -7358,12 +7140,19 @@ async fn handle_reprocess_entity_types(
 
     if entities.is_empty() {
         if dry_run {
-            return Ok(json!({ "would_reclassify_count": 0, "plan": [] }));
+            return Ok(json!({
+                "would_reclassify_count": 0,
+                "plan": [],
+                "failed_count": 0,
+                "failed_batches": 0,
+            }));
         }
         return Ok(json!({
             "success": true,
             "reclassified_count": 0,
             "unchanged_count": 0,
+            "failed_count": 0,
+            "failed_batches": 0,
             "group_id": group_id,
         }));
     }
@@ -7396,8 +7185,16 @@ async fn handle_reprocess_entity_types(
             "total": total,
         }));
     }
-    let mut types: Vec<String> = Vec::with_capacity(total);
+    // One slot per entity. `None` marks an item whose batch failed (#936): it is left exactly as it
+    // was and counted in `failed_count`, never in `unchanged_count`. `Some("")` is the classifier's
+    // own "no assignment" (#177 FR-010).
+    let mut types: Vec<Option<String>> = Vec::with_capacity(total);
+    let mut failed_batches: usize = 0;
+    let mut failed_count: usize = 0;
+    let mut total_batches: usize = 0;
+    let mut last_batch_error: Option<String> = None;
     for (i, chunk) in pairs.chunks(corrections::REPROCESS_BATCH_SIZE).enumerate() {
+        total_batches += 1;
         let processed = i * corrections::REPROCESS_BATCH_SIZE;
         if processed > 0 && processed.is_multiple_of(REPROCESS_PROGRESS_EVERY) {
             if let Some(ref tx) = progress_tx {
@@ -7420,16 +7217,36 @@ async fn handle_reprocess_entity_types(
         {
             Ok(mut batch) => {
                 batch.resize(chunk.len(), String::new());
-                types.extend(batch);
+                types.extend(batch.into_iter().map(Some));
             }
             Err(e) => {
-                return Ok(json!({
-                    "success": false,
-                    "group_id": group_id,
-                    "error": format!("Failed to reprocess entity types: {e}"),
-                }));
+                // Fail this batch only (#936): earlier batches' assignments are kept, later
+                // batches still run, and this batch's entities are left unchanged.
+                eprintln!(
+                    "liminis-context-graph: reprocess_entity_types: classification batch {i} \
+                     ({} entities) failed: {e}; leaving them unchanged",
+                    chunk.len()
+                );
+                failed_batches += 1;
+                failed_count += chunk.len();
+                last_batch_error = Some(e.to_string());
+                types.extend(std::iter::repeat_n(None, chunk.len()));
             }
         }
+    }
+
+    if failed_batches == total_batches {
+        return Ok(json!({
+            "success": false,
+            "group_id": group_id,
+            "error": format!(
+                "Failed to reprocess entity types: all {total_batches} classification batches \
+                 failed (last error: {})",
+                last_batch_error.unwrap_or_default()
+            ),
+            "failed_count": failed_count,
+            "failed_batches": failed_batches,
+        }));
     }
 
     // Build plan + updates, applying idempotency and low-confidence skips.
@@ -7439,7 +7256,11 @@ async fn handle_reprocess_entity_types(
     // Entities whose fresh classification disagrees with their identity-bearing kind (issue #616,
     // D3). Report-only: kind is immutable, so a merge-or-split decision is left to a person.
     let mut kind_disagreements: Vec<serde_json::Value> = Vec::new();
-    for (entity, assigned_type) in entities.iter().zip(types.iter()) {
+    for (entity, assigned) in entities.iter().zip(types.iter()) {
+        // Failed batch (#936): leave unchanged; counted in `failed_count`, not `unchanged_count`.
+        let Some(assigned_type) = assigned else {
+            continue;
+        };
         if assigned_type.is_empty() {
             // LLM returned no assignment (FR-010): leave unchanged.
             unchanged_count += 1;
@@ -7483,6 +7304,8 @@ async fn handle_reprocess_entity_types(
             "would_reclassify_count": plan.len(),
             "plan": plan,
             "kind_disagreements": kind_disagreements,
+            "failed_count": failed_count,
+            "failed_batches": failed_batches,
         }));
     }
 
@@ -7653,6 +7476,8 @@ async fn handle_reprocess_entity_types(
         "unchanged_count": unchanged_count,
         "restamped_count": restamped,
         "kind_disagreements": kind_disagreements,
+        "failed_count": failed_count,
+        "failed_batches": failed_batches,
         "group_id": group_id,
     }))
 }

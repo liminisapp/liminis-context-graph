@@ -172,21 +172,39 @@ const SINGLE_ENTITY_RULES_DEFAULT: &str = "\
    - GOOD: \"Alice feels happy about Bob's promotion\" → Alice FEELS_HAPPY_ABOUT Bob's promotion
    - GOOD: \"Alice congratulated Bob\" (relationship between two entities), \"Alice lives in Paris\" (relationship between entity and place)";
 
-/// The TASK bullet rendered under an ontology (#823).
+/// The TASK bullet rendered under an ontology (#823, narrowed by #950).
 const TASK_ENDPOINT_CLAUSE_LITERAL: &str = "\
-- involve two DISTINCT ENTITIES from the ENTITIES list, or state a literal value about a single entity from the list (see rule 3),";
+- involve two DISTINCT ENTITIES from the ENTITIES list, or state a literal value (a number, amount, date, duration, status, role or title) about a single entity from the list (see rule 3) — never a bare description of an entity,";
 
-/// Extraction rules 2–3 rendered under an ontology (#823): a literal-valued fact about one entity
-/// is a self-referencing edge on that entity, never pinned to a nearby entity it does not involve.
+/// Extraction rules 2–3 rendered under an ontology (#823, narrowed by #950): a literal-valued fact
+/// about one entity is a self-referencing edge on that entity, never pinned to a nearby entity it
+/// does not involve — and never used when the fact names another listed entity, or states no value.
 const SINGLE_ENTITY_RULES_LITERAL: &str = "\
 2. When a fact relates two entities, source_name and target_name are two distinct entities from the ENTITIES list.
-3. **Literal values**: when a fact states a literal value — an amount, price, budget, cost, date, deadline, duration, percentage, count, score, version, role or title — about ONE entity, and no other listed entity takes part in that fact, set BOTH source_name and target_name to that entity. The value stays in the fact text.
+3. **Literal values**: when a fact states a literal value — a number, amount, price, budget, cost, date, deadline, duration, percentage, count, score, version, status, role or title — about ONE entity, and no other listed entity takes part in that fact, set BOTH source_name and target_name to that entity. The value stays in the fact text.
+   - This same-entity form is ONLY for a literal value. It is NEVER used when the object of the fact is another entity in the ENTITIES list, or when the fact names one: extract the edge to that entity instead.
+   - A description of an entity that contains no value is not a fact. Do not extract it (a description or quality is not a literal value).
    - \"Marlin Core has a monthly budget of $4,200\" → source_name: Marlin Core, target_name: Marlin Core
    - \"Orbit Supply charges $43 per unit\" → source_name: Orbit Supply, target_name: Orbit Supply
    - NEVER attach such a fact to another listed entity just because that entity appears nearby in the message. If the fact does not name the other entity, the other entity is not part of it.
    - If another listed entity genuinely takes part in the fact, extract the edge between the two as usual: \"Tomas Kowalski set Marlin Core's monthly budget at $4,200\" → Tomas Kowalski and Marlin Core.
    - A role or title held *in* another listed entity is a relation between the two, not a literal: \"Lena Moreau is the project lead of Marlin Core\" → Lena Moreau and Marlin Core. Only a role with no other listed entity (\"Lena Moreau is a senior engineer\") is a single-entity fact.
+   - BAD: \"Marlin Core has Lena Moreau as a key stakeholder\" → Marlin Core and Marlin Core (the fact names Lena Moreau, a listed entity)
+   - GOOD: \"Marlin Core has Lena Moreau as a key stakeholder\" → source_name: Marlin Core, target_name: Lena Moreau
+   - BAD: \"Tomas Kowalski is Lena Moreau's counterpart on the launch\" → Tomas Kowalski and Tomas Kowalski
+   - GOOD: \"Tomas Kowalski is Lena Moreau's counterpart on the launch\" → source_name: Tomas Kowalski, target_name: Lena Moreau
+   - BAD: \"Orbit Supply is the subject of strategic direction and oversight\" → Orbit Supply and Orbit Supply (no value is stated — skip it)
    - Do not extract a single entity's mood or feeling as a literal value; for a state or feeling, identify the second entity it relates to (\"Alice feels happy about Bob's promotion\") or skip it.";
+
+/// Group-statement rule appended to the ontology-mode rules (#957): a statement about a group of
+/// people yields one edge per participant to the topic (or the meeting), never the pairwise
+/// participant↔participant clique. Exactly one GOOD and one BAD example, reusing the prompt's
+/// existing fictional names. Deliberately says nothing about attendance edges — the host asserts
+/// those itself. Ontology mode only; the free-form prompt never includes this text.
+const GROUP_STATEMENT_RULES_LITERAL: &str = "\
+   - **Group statements**: when one sentence states something about a GROUP of people (three or more, for example \"A, B, C and D discussed X\"), extract one edge from EACH participant to the topic, using the relation the text supports (discussed, decided, approved, ...). When the topic is not an entity in the ENTITIES list, link each participant to the meeting instead. NEVER extract the pairwise participant-to-participant edges for such a sentence (n people would produce n(n-1)/2 identical facts) — unless the text states a relationship between two specific people (\"Alice and Bob will pair on the rollout\", \"Bob reports to Lena Moreau\"); that one is extracted as usual.
+   - GOOD: \"Tomas Kowalski, Lena Moreau, Alice and Bob discussed the Marlin Core budget\" → Tomas Kowalski, Lena Moreau, Alice and Bob each linked to Marlin Core (four edges)
+   - BAD: the same sentence → Tomas Kowalski–Lena Moreau, Tomas Kowalski–Alice, Tomas Kowalski–Bob, Lena Moreau–Alice, Lena Moreau–Bob and Alice–Bob, all with the same fact (six pairwise edges)";
 
 /// Returns the edge extraction system prompt with optional ontology injection.
 ///
@@ -195,13 +213,19 @@ const SINGLE_ENTITY_RULES_LITERAL: &str = "\
 pub fn edge_system_prompt(ontology: Option<&Ontology>) -> String {
     let section = build_fact_types_section(ontology);
     let (task, rules) = if literal_object_edges_enabled(ontology) {
-        (TASK_ENDPOINT_CLAUSE_LITERAL, SINGLE_ENTITY_RULES_LITERAL)
+        (
+            TASK_ENDPOINT_CLAUSE_LITERAL,
+            format!("{SINGLE_ENTITY_RULES_LITERAL}\n{GROUP_STATEMENT_RULES_LITERAL}"),
+        )
     } else {
-        (TASK_ENDPOINT_CLAUSE_DEFAULT, SINGLE_ENTITY_RULES_DEFAULT)
+        (
+            TASK_ENDPOINT_CLAUSE_DEFAULT,
+            SINGLE_ENTITY_RULES_DEFAULT.to_string(),
+        )
     };
     EXTRACT_EDGES
         .replace("{{TASK_ENDPOINT_CLAUSE}}", task)
-        .replace("{{SINGLE_ENTITY_RULES}}", rules)
+        .replace("{{SINGLE_ENTITY_RULES}}", &rules)
         .replace("{{FACT_TYPES_SECTION}}", &section)
 }
 
@@ -440,6 +464,8 @@ mod tests {
                     aliases: vec!["LAUNCHED_BY".to_string(), "LAUNCHED_FROM".to_string()],
                     keywords: vec!["launch".to_string()],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
                 crate::ontology::RelationTypeDef {
                     name: "USES".to_string(),
@@ -451,6 +477,8 @@ mod tests {
                     aliases: vec![],
                     keywords: vec![],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
             ],
             ancestor_map: std::collections::HashMap::new(),
@@ -591,6 +619,7 @@ mod tests {
                     parent: None,
                     identity: false,
                     extract: true,
+                    short_name_resolution: false,
                 },
                 EntityTypeDef {
                     name: "Source".to_string(),
@@ -598,6 +627,7 @@ mod tests {
                     parent: None,
                     identity: true,
                     extract: flag,
+                    short_name_resolution: false,
                 },
             ],
             relation_types: vec![
@@ -611,6 +641,8 @@ mod tests {
                     aliases: vec![],
                     keywords: vec![],
                     extract: true,
+                    literal_object: true,
+                    literal_target: false,
                 },
                 RelationTypeDef {
                     name: "DERIVED_FROM".to_string(),
@@ -622,6 +654,8 @@ mod tests {
                     aliases: vec!["SOURCED_FROM".to_string()],
                     keywords: vec![],
                     extract: flag,
+                    literal_object: true,
+                    literal_target: false,
                 },
             ],
             ancestor_map: std::collections::HashMap::new(),
@@ -686,6 +720,7 @@ mod tests {
                 parent: None,
                 identity: true,
                 extract: false,
+                short_name_resolution: false,
             }],
             relation_types: vec![RelationTypeDef {
                 name: "DERIVED_FROM".to_string(),
@@ -697,6 +732,8 @@ mod tests {
                 aliases: vec![],
                 keywords: vec![],
                 extract: false,
+                literal_object: true,
+                literal_target: false,
             }],
             ancestor_map: std::collections::HashMap::new(),
         };
@@ -725,6 +762,8 @@ mod tests {
             aliases: vec![],
             keywords: vec![],
             extract: true,
+            literal_object: !symmetric,
+            literal_target: false,
         }
     }
 
@@ -738,6 +777,7 @@ mod tests {
                     parent: None,
                     identity: false,
                     extract: true,
+                    short_name_resolution: false,
                 })
                 .collect();
         let ancestor_map = crate::ontology::compute_ancestor_map(&entity_types);
@@ -825,6 +865,32 @@ mod tests {
         assert_eq!(edge_system_prompt(Some(&onto)), NO_ONTOLOGY_GOLDEN);
     }
 
+    // #957: ontology mode carries the group-statement rule with exactly one GOOD and one BAD
+    // example, no attendance rule, and the free-form prompt never contains it.
+    #[test]
+    fn ontology_edge_prompt_carries_group_statement_rule_in_both_modes() {
+        for mode in [OntologyMode::Open, OntologyMode::Strict] {
+            let onto = direction_ontology(mode);
+            let prompt = edge_system_prompt(Some(&onto));
+            let start = prompt
+                .find("**Group statements**")
+                .expect("group-statement rule present");
+            let rule = &prompt[start..];
+            let rule = &rule[..rule.find("\n4. ").expect("rule 4 follows")];
+            assert!(rule.contains("EACH participant to the topic"));
+            assert!(rule.contains("link each participant to the meeting"));
+            assert!(rule.contains("NEVER extract the pairwise participant-to-participant edges"));
+            assert!(rule.contains("unless the text states a relationship between two specific"));
+            assert_eq!(rule.matches("- GOOD:").count(), 1);
+            assert_eq!(rule.matches("- BAD:").count(), 1);
+            // FR-003: no rule asking for attendance edges anywhere in the prompt.
+            assert!(!prompt.to_uppercase().contains("ATTENDED"));
+            assert!(!prompt.to_lowercase().contains("attendee"));
+        }
+        let free_form = edge_system_prompt(None);
+        assert!(!free_form.contains("Group statements"));
+    }
+
     #[test]
     fn ontology_edge_prompt_carries_literal_object_rule_in_both_modes() {
         for mode in [OntologyMode::Open, OntologyMode::Strict] {
@@ -835,7 +901,14 @@ mod tests {
             assert!(prompt.contains("source_name: Marlin Core, target_name: Marlin Core"));
             assert!(prompt.contains("NEVER attach such a fact to another listed entity"));
             assert!(prompt.contains("Tomas Kowalski and Marlin Core"));
-            assert!(prompt.contains("or state a literal value about a single entity"));
+            assert!(prompt.contains("state a literal value"));
+            // #950: the same-entity form is for literal values only.
+            assert!(prompt.contains("ONLY for a literal value"));
+            assert!(prompt.contains("NEVER used when the object of the fact is another entity"));
+            assert!(prompt.contains("is not a fact. Do not extract it"));
+            assert!(prompt.contains("duration, status, role or title"));
+            assert!(prompt.contains("BAD: \"Marlin Core has Lena Moreau as a key stakeholder\""));
+            assert!(prompt.contains("GOOD: \"Marlin Core has Lena Moreau as a key stakeholder\""));
             // The contradictory free-form rules must not survive alongside the new rule.
             assert!(
                 !prompt.contains("NEVER refer to the same entity"),

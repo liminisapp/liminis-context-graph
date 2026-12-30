@@ -37,6 +37,9 @@
 #   - the `host` job's "Stage response JSON Schemas" step (#852), which copies contract/*.schema.json
 #     plus a generated contract-manifest.json into `artifacts/` before `gh release create`, so the
 #     published response schemas ride along as release assets.
+#   - the two `Install dist` steps in `plan` and `build-local-artifacts` (#980), which retry
+#     the install (scripts/install-dist.sh, self-tested in ci.yml; a PowerShell loop on
+#     Windows) instead of the generated one-shot `curl … | sh` / `irm … | iex`.
 #
 # The secret-masking trap (#725, ADR-0725): the runner silently DROPS a job output that
 # looks like a credential ("Skip output 'val' since it may contain secret"). `plan`'s `val`
@@ -100,11 +103,11 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      # HAND-EDITED (#980): the generated one-shot `curl … | sh` is replaced by a retrying
+      # install that checks `dist --version`; transient HTTP 618s from GitHub failed it often.
       - name: Install dist
-        # we specify bash to get pipefail; it guards against the `curl` command
-        # failing. otherwise `sh` won't catch that `curl` returned non-0
         shell: bash
-        run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.32.0/cargo-dist-installer.sh | sh"
+        run: scripts/install-dist.sh
       - name: Cache dist
         uses: actions/upload-artifact@v7
         with:
@@ -280,8 +283,33 @@ jobs:
           esac
           bash scripts/stage-lbug-extensions.sh "$platform" "$(pwd)"
 
+      # HAND-EDITED (#980): the generated step ran `${{ matrix.install_dist.run }}` once in the
+      # runner's default shell. On Linux and macOS that is `sh`, without pipefail, so a failed
+      # installer download left no dist and the job failed later with `dist: command not found`.
+      # Both steps now retry and require the installed dist to run.
       - name: Install dist
-        run: ${{ matrix.install_dist.run }}
+        if: runner.os != 'Windows'
+        shell: bash
+        run: scripts/install-dist.sh
+      - name: Install dist (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = Join-Path $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }) 'bin\dist.exe'
+          $attempts = 5
+          for ($i = 1; $i -le $attempts; $i++) {
+            Write-Host "install dist: attempt $i/$attempts"
+            try {
+              ${{ matrix.install_dist.run }}
+              & $bin --version
+              if ($LASTEXITCODE -eq 0) { exit 0 }
+            } catch {
+              Write-Host "install dist: attempt $i failed: $_"
+            }
+            if ($i -lt $attempts) { Start-Sleep -Seconds (2 * [math]::Pow(2, $i - 1)) }
+          }
+          Write-Error "could not install dist after $attempts attempts"
+          exit 1
       # Get the dist-manifest
       - name: Fetch local artifacts
         uses: actions/download-artifact@v8

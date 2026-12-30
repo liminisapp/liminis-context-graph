@@ -122,6 +122,10 @@ ingest for that group (`knowledge_add_episode`, e.g. following "Recreate + re-in
 `knowledge_rebuild_from_wal` replay for that group. Clearing one group's drift never clears (or
 affects) any other group's drift status.
 
+**Recreate** (`knowledge_clear_all` with `preserve_wal: false`) also clears drift: the empty graph has nothing to
+drift from, so the workspace record and every existing per-group record are rewritten to the current ontology.
+With `preserve_wal: true` they are left alone, because the replayed data was built under the old ontology.
+
 ## Reading the effective ontology
 
 `knowledge_get_ontology {group_id?, include_asserted?}` (MCP tool of the same name, `read` scope)
@@ -213,6 +217,7 @@ mode: strict
 entity_types:
   - name: Person           # normalized to PascalCase
     description: A human individual, not a role or title.
+    short_name_resolution: true   # optional: merge "Dana" into "Dana Whitfield" within one episode
   - name: Organization
   - name: Document
   - name: Rfc
@@ -258,7 +263,9 @@ unchanged and keeps its hash):
 |-------|---------|
 | `source_type` / `target_type` | The entity type(s) allowed at that end: a single name (`source_type: Person`) or a list (`source_type: [Person, Team]`). A type matches if it, **or one of its declared ancestors** (`parent`), is listed. An unset side accepts any type. |
 | `inverse_aliases` | Names that read the relation the other way, e.g. `APPROVED_BY` for `APPROVES`. They resolve to the canonical type **with source and target swapped**. |
-| `symmetric: true` | Endpoint order carries no meaning (e.g. `COLLABORATES_WITH`). It is never checked or swapped. |
+| `symmetric: true` | Endpoint order carries no meaning (e.g. `COLLABORATES_WITH`). It is never checked or swapped. It also turns `literal_object` off by default (see [Literal-valued facts](#literal-valued-facts)). |
+| `literal_object` | Whether a literal-object self-loop may be stored on this relation. Default `true`, except `false` for a `symmetric: true` relation; an explicit value always wins. |
+| `literal_target: true` | This relation receives genuine value facts from relations with `literal_object: false`. At most one extractable relation per ontology (more is a load error naming both). Default `false`. |
 
 ```yaml
 relation_types:
@@ -335,7 +342,11 @@ extractable relation type), the edge prompt's endpoint rules say:
   $4,200"), extract the edge between the two as usual;
 - a role or title held *in* another listed entity is a relation, not a literal ("Lena Moreau is the
   project lead of Marlin Core" links the two). Only a role with no other listed entity ("Lena Moreau
-  is a senior engineer") becomes a self-loop.
+  is a senior engineer") becomes a self-loop;
+- since #950 the same-entity form is **only** for a literal value: a number, amount, date,
+  duration, status, role or title. It is never used when the object is another listed entity or the
+  fact names one (emit the edge to that entity), and a description that contains no value is not a
+  fact and is not extracted. The prompt carries BAD/GOOD examples of each.
 
 With no ontology, or one whose relation types are all `extract: false`, the edge prompt is unchanged.
 
@@ -372,13 +383,96 @@ whose fact states a literal value (it contains a digit or one of `$ € £ ¥`) 
 endpoints (case-insensitive, whole-word) is stored unchanged with `"suspected_misattachment": true`
 and counted in `edges_suspected_misattachment`. It is never dropped: the check is a text heuristic,
 so a fact that refers to an endpoint by a nickname is a false positive. Use the mark to find
-residual pins. A literal-object self-loop is never checked, so the inverse error goes unmarked: a
-self-loop whose fact names a second entity that does take part ("Tomas Kowalski set Marlin Core's
-budget at $4,200" stored as `Marlin Core → Marlin Core`) loses the link to Tomas silently. See
-[ADR-0823](adr/0823-literal-object-edges-as-self-loops.md) for why this is not marked.
+residual pins. A literal-object self-loop is not subject to this check; the inverse error (a self-loop whose
+fact names a second entity that does take part, "Tomas Kowalski set Marlin Core's budget at $4,200"
+stored as `Marlin Core → Marlin Core`) is handled by the re-point-or-flag step below (#950).
+
+**A self-loop that names another entity is re-pointed or flagged (#950).** The model does not
+always follow the prompt, and in practice most mis-stored self-loops name a second entity of the
+same chunk ("Program X has Person A as a key stakeholder" stored as `Program X → Program X`). When
+an edge would be stored as `literal_object`, ingest matches its fact against the *other* entities of
+the same chunk, by whole word, case-insensitively, allowing a possessive (`Person B's`), on the
+entity's name or an alias (another extracted name that resolved to the same entity). The subject's
+own name and aliases, and any name contained in the subject's name ("Marlin Core" inside "Marlin
+Core Platform"), are not candidates. Then:
+
+| Entities named | Result |
+|---|---|
+| exactly one | **Re-pointed**: stored as an ordinary edge to that entity, with `"repointed_from_literal": true` and no `literal_object`. It goes through the direction/signature check like any two-entity edge (swap or `signature_mismatch`). Counted in `edges_literal_repointed`. |
+| several | Kept as a self-loop, marked `literal_object` **and** `"suspected_misattachment": true`. Counted in `edges_literal_object` and `edges_literal_misattached`. |
+| none | A genuine value: stored as before (subject to `literal_object`, below). |
+
+A fact that names no entity and states no value (a page description) is not detected at ingest; only
+the prompt discourages it.
+
+**Per-relation control: `literal_object` and `literal_target`.** Some relations can never sensibly
+hold a value about one entity. A symmetric `COLLABORATES_WITH` pointing an entity at itself is
+always an error, so `symmetric: true` relations default to `literal_object: false`; every other
+relation defaults to `true`. Set either explicitly to override. On a relation with
+`literal_object: false` a self-loop is first re-pointed as above. If no entity is named, it is a
+genuine value on a relation that refuses it:
+
+- if the ontology declares a `literal_target` relation, the self-loop is **stored there** instead:
+  `relation_type` becomes that relation, the model's choice is kept in
+  `attributes.original_relation_type`, and `literal_object` stays `true`;
+- otherwise it stays on the model's relation, marked `suspected_misattachment`, and is counted in
+  `edges_literal_misattached`.
+
+lcg declares no relation type of its own. Declare the attribute relation in your base ontology:
+
+```yaml
+relation_types:
+  - name: HAS_ATTRIBUTE          # receives values from relations that refuse them
+    literal_target: true
+  - name: COLLABORATES_WITH
+    symmetric: true              # literal_object defaults to false here
+  - name: RELATED_TO
+    literal_object: false        # structural relation: never a value
+```
+
+At most one extractable relation may set `literal_target`; two (or more) make the ontology fail to
+load, naming them (the runtime falls back to free-form extraction, as for any invalid ontology;
+`lcg-eval` reports the error). A `literal_target` on an `extract: false` relation is ignored with a
+warning. Both fields join the ontology hash only when they differ from their defaults, so an ontology
+that does not use them keeps its hash. **Upgrade note:** an existing `symmetric: true` relation that
+relied on storing literal self-loops now re-points, diverts or flags them; set `literal_object: true`
+on it to keep the old behaviour. `knowledge_get_ontology` returns both fields per relation, and
+`knowledge_process_chunk` reports `edges_literal_repointed` and `edges_literal_misattached`
+([ADR-0950](adr/0950-literal-object-repoint-and-flag.md)).
 
 **Graphs extracted before this change are not repaired.** Re-process a group to get the new
 representation.
+
+### Group statements (#957)
+
+A sentence about a group of people ("Alice, Bob, Tomas Kowalski and Lena Moreau discussed the Marlin
+Core budget") is sometimes extracted as every pairwise edge between the people, all with the same
+fact: *n(n-1)/2* edges (6 for four people, 45 for ten). They bury the useful participant → topic
+facts and make a relation such as `COLLABORATES_WITH` mean "were in the same room". Two layers
+address it, both under an ontology only:
+
+- **Prompt.** The edge prompt tells the model to link each participant to the topic (or to the
+  meeting, when the topic is not an entity) using the relation the text supports, and never to emit
+  the pairwise participant-to-participant edges unless the text states a relationship between two
+  specific people ("Alice and Bob will pair on the rollout", "Bob reports to Lena Moreau"). It has
+  one GOOD and one BAD example and no rule about attendance edges: the host asserts attendance from
+  the note's attendee list itself.
+- **Commit.** When an episode's edges are stored, a **group clique** is detected: at least three
+  edges that share one relation type and one fact text (trimmed, case-folded, whitespace
+  collapsed) and whose endpoints, as unordered pairs, cover every pair of a set of at least three
+  participants. If every participant also has an edge *from the same episode* to an entity outside
+  the participant set (the topic or the meeting), the clique's edges are **not stored** and are
+  counted in `edges_group_collapsed`. Otherwise they are **stored** with `"group_statement": true`
+  in their `attributes` and counted in `edges_group_flagged`: nothing is dropped without a fallback.
+
+Edges outside a clique are untouched, including two-person edges with the same fact text, a set of
+edges that is not a complete graph, and an explicit statement about two specific people. A
+participant's fallback is any such edge of any relation or direction that is not itself part of a
+detected clique, so overlapping cliques cannot justify each other's collapse. Detection does not look
+at entity types: it is the prompt that is about people, and any three entities sharing one relation
+and one fact text, each with an outside edge, are treated the same way. Free-form extraction
+and graphs extracted earlier are unchanged and not repaired. Advertised by the
+`group_statement_collapse` feature; see [ADR-0957](adr/0957-group-statement-collapse.md).
 
 ### Entity type hierarchy
 
@@ -389,6 +483,106 @@ The optional `parent: <TypeName>` field on an entity type declares a single-pare
 - **Safe degrades**: an undeclared parent is cleared with a warning; cycles are detected and broken at startup (no crash).
 - **Flat ontologies unaffected**: types without `parent` fields behave exactly as before — `["Entity", <SpecificType>]`.
 - **Drift detection**: adding, removing, or changing a `parent` changes the ontology content hash, which triggers a `drifted: true` status in `knowledge_status`. Run `knowledge_reprocess_entity_types` to propagate new hierarchy to existing nodes.
+
+### Short-name resolution (`short_name_resolution`)
+
+An episode often names a person in full once and by first name afterwards. The extractor returns
+two entities ("Dana Whitfield" and "Dana"), and nothing downstream joins them: the two names embed too
+far apart to become dedup candidates, so the graph ends up with a duplicate Person per first-name
+mention. Mark a type `short_name_resolution: true` to opt it in to a deterministic rule that runs
+**within one episode**, before any graph lookup:
+
+```yaml
+entity_types:
+  - name: Person
+    short_name_resolution: true   # optional; absent means false
+```
+
+For each extracted entity of a flagged type, if its name is a **whole-token prefix** of exactly one
+other name of the **same type** extracted from the **same episode**, it is merged into that entity:
+facts the model attached to the short name (edges, and a summary that adds something) go to the
+full-name entity, which then resolves against the existing graph by the normal steps (exact name
+match, embedding candidates with the identifier veto, the LLM check) exactly as if the model had
+only ever extracted the full name.
+
+- **Matching.** Names compare case-insensitively after trimming and collapsing whitespace. Tokens
+  are whitespace-separated and punctuation stays attached, so `Dana` matches `Dana W.` and
+  `Dana Whitfield`; `Da` matches neither; `Dana W.` matches `Dana W. Smith` but not `Dana Walsh`. The
+  short name must have strictly fewer tokens than the longer one, so `Dana Whitfield` and `Dana Brandt`
+  never match each other. Names equal after normalisation are not a short/long pair.
+- **Ambiguity.** If two or more *distinct* longer names qualify (`Dana Whitfield`, `Dana Brandt`, and a
+  bare `Dana`), nothing merges and the case is counted in `short_name_ambiguous`. With `Dana`,
+  `Dana W.` and `Dana W. Smith`, `Dana` is ambiguous (two candidates) while `Dana W.` merges into
+  `Dana W. Smith`. Every name is evaluated against the extracted list, so the result does not depend
+  on the order the model emitted entities in. The same applies when the short name is also the name
+  of an entity of another type in the episode: edges name endpoints by name only, so they could not
+  be attributed and nothing is guessed.
+- **Same type only.** A Person `Dana` never matches an Organization `Dana Industries`. Parent and
+  child types do not match each other (Person against Employee). The flag is read from the short
+  name's own type and is **not inherited** through `parent`: an `Employee` under a flagged `Person`
+  is unaffected unless it sets the flag itself.
+- **Edges.** Edges that named the short mention are rewritten to the full name. An edge between the
+  two mentions (`Dana` → `Dana Whitfield`) relates one entity to itself and is dropped.
+- **Scope.** The rule above compares only entities extracted from the same episode; initials,
+  surname-only mentions and nicknames are not handled. Existing graphs are not repaired. For
+  documents, see [Document scope](#document-scope) below.
+- **No aliases (#972).** A short-name merge does **not** record the short form as an
+  [alias](ipc-mcp-reference.md#entity-aliases-issue-959) of the surviving entity. Aliases match
+  group-wide and persist, so one merge of `Dana` into `Dana Whitfield` would make every later bare `Dana`,
+  in any document, resolve to `Dana Whitfield`, and the alias would outlive the episode that justified
+  it. A first name is too weak an identifier for that. A later episode that says only `Dana` is
+  therefore a new entity. Aliases come only from deliberate sources: `knowledge_merge_entities` and
+  `same_as` corrections, and the host's `aliases` on `knowledge_assert_entity`. See
+  [ADR-0959](adr/0959-entity-aliases.md).
+
+#### Document scope
+
+A document is ingested one section per episode, so a person named in full in one section and by
+first name in later ones never shares an episode with their full name, and the within-episode rule
+has nothing to merge. When the episode has a `doc_id` (`knowledge_process_document`, or
+`knowledge_process_chunk` / `knowledge_add_episode` with a `doc_id`), an extracted entity of a
+flagged type that the within-episode rule did not merge is also checked against the entities of the
+**same document**:
+
+- **Candidates** are entities of the same group, kind and type mentioned by the document's *live*
+  episodes: the current revision's already-written sections count, and sections the revision is
+  replacing or removing, superseded episodes and `Merged` tombstones do not. A candidate matches
+  when the extracted name is a strict whole-token prefix of its name, by the same matching rules as
+  above. An entity with exactly the same name is not a candidate; the exact-name step handles it.
+- **One candidate:** the entity resolves to it, like an exact-name match. The identifier veto,
+  embedding and LLM steps are skipped, and the origin guard still applies. Counted in
+  `dedup_paths.short_name_document`.
+- **Two or more** (`Dana Whitfield` and `Dana Brandt` both appear): nothing merges, the case is
+  counted in `short_name_ambiguous`, and the entity continues through the normal steps.
+- **None:** the normal steps, unchanged.
+
+This check runs before the exact-name and alias steps, because the document is more specific
+evidence than a group-wide name. It is one query per episode, and only for an episode with a
+`doc_id` whose ontology has a flagged type; an episode with no `doc_id` issues no extra query.
+
+Limits and risks:
+
+- **Forward references only.** A first name used *before* the full name appears in the document is
+  not resolved; that would need merging entities at the document commit.
+- **The same first name for two people.** If a document names two different people `Dana` but
+  spells only one of them out in full, every bare `Dana` merges into that one. This is an accepted
+  risk; the ambiguity rule protects only the case where both full names appear.
+- **No aliases.** A document-scope merge records no alias. The lookup is recomputed from the
+  document's live episodes every time, so it follows the document's current content: re-ingesting a
+  revision that changes only a first-name section still resolves it through the unchanged
+  sections.
+- **An aborted revision** leaves its already-written sections pending, and they still count as
+  live candidates for a retry.
+- **Scope.** Nothing resolves across documents or for episodes without a `doc_id`. Existing graphs
+  are not repaired; re-ingest fixes them. There is no storage migration.
+
+The flag enters the [ontology hash](#drift-detection) only when set, so an ontology that never
+mentions it keeps its hash. `knowledge_get_ontology` returns it on
+each entity type, and `knowledge_process_chunk` reports `dedup_paths.short_name` (merges),
+`dedup_paths.short_name_document` (document-scope merges) and `dedup_paths.short_name_ambiguous`.
+See [ADR-0958](adr/0958-short-name-resolution.md) and
+[ADR-0973](adr/0973-document-scoped-short-name-resolution.md); detect support with the
+`short_name_resolution_document` feature.
 
 ### Identity-bearing types
 
@@ -529,7 +723,13 @@ declared.
   [`knowledge_reload_ontology`](#reloading-a-groups-ontology) accepts it. Ontologies with no
   `extract: false` type hash exactly as before.
 
-See [`docs/examples/ontology.example.yaml`](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/examples/ontology.example.yaml) for a fully annotated scientific-paper-domain example.
+For a complete file, see
+[`docs/examples/ontology.example.yaml`](https://github.com/liminisapp/liminis-context-graph/blob/main/docs/examples/ontology.example.yaml),
+a short scientific-paper-domain example with a `parent` hierarchy and relation signatures. It
+does not use the newer optional fields on this page (such as `inverse_aliases`, `symmetric`,
+`literal_object` and `extract: false`), and two of its comments are out of date: strict mode does not drop out-of-vocabulary entities and edges (see
+[Modes](#modes)), and signatures are not merely informational (see [Edge direction](#edge-direction)).
+Where the example and this page disagree, this page is current.
 
 ### Extracted entities named after a source note ID
 

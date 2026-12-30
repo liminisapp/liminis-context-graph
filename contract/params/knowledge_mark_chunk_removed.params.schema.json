@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_mark_chunk_removed. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "chunk_id": {
+      "description": "Chunk ID that no longer exists (required, non-empty).",
+      "type": "string"
+    },
+    "group_ids": {
+      "description": "Non-empty array of groups to restrict the supersession to (required). An unscoped, all-groups call is not supported.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "origin": {
+      "description": "What kind of content this episode is (issue #752): `primary` (a human-written note — the default when omitted), `external` (clipped or imported third-party material), `derived` (an agent-written page or a consolidation) or `answer` (a filed Q&A response). A claim by the caller, not authenticated. `derived` and `answer` episodes are cited but never counted as corroboration, never override primary/external content, and every episode of one `doc_id` must share one origin.",
+      "enum": [
+        "primary",
+        "external",
+        "derived",
+        "answer"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "chunk_id",
+    "group_ids"
+  ],
+  "title": "knowledge_mark_chunk_removed params",
+  "type": "object"
+}

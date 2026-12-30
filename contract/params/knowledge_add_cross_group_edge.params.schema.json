@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_add_cross_group_edge. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "fact": {
+      "description": "Natural-language fact text for the edge.",
+      "type": "string"
+    },
+    "group_id": {
+      "default": "liminis",
+      "description": "The edge's own (layer) group_id.",
+      "type": "string"
+    },
+    "name": {
+      "description": "Relation name, e.g. RELATES_TO subtype label.",
+      "type": "string"
+    },
+    "relation_type": {
+      "description": "Optional ontology relation type.",
+      "type": "string"
+    },
+    "source": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An endpoint already known to live in the edge's own group_id.",
+          "properties": {
+            "uuid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "uuid"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A foreign endpoint, resolved by name against source_group_id.",
+          "properties": {
+            "endpoint_name": {
+              "type": "string"
+            },
+            "source_group_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source_group_id",
+            "endpoint_name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "source_kind": {
+      "description": "Optional kind for a foreign `source` endpoint (pins the pointer to that kind). Rejected for a {uuid} endpoint.",
+      "type": "string"
+    },
+    "target": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An endpoint already known to live in the edge's own group_id.",
+          "properties": {
+            "uuid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "uuid"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A foreign endpoint, resolved by name against source_group_id.",
+          "properties": {
+            "endpoint_name": {
+              "type": "string"
+            },
+            "source_group_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source_group_id",
+            "endpoint_name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "target_kind": {
+      "description": "Optional kind for a foreign `target` endpoint (pins the pointer to that kind). Rejected for a {uuid} endpoint.",
+      "type": "string"
+    },
+    "valid_at": {
+      "description": "Optional ISO-8601 timestamp this fact became true.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "source",
+    "target",
+    "fact"
+  ],
+  "title": "knowledge_add_cross_group_edge params",
+  "type": "object"
+}

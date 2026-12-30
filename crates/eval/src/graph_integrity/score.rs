@@ -271,9 +271,54 @@ pub fn score(inp: ScoreInput<'_>) -> Report {
         by_attribute: by_attr,
         unmapped_attributes: unmapped_attrs.into_iter().collect(),
     };
+    // Self-loops whose fact names another node (#950). A node whose name is contained in the
+    // subject's own name is not "another" entity ("Marlin Core" inside "Marlin Core Platform").
+    let node_names: Vec<(String, &str)> = inp
+        .nodes
+        .iter()
+        .map(|n| (normalize(&n.name), n.uuid.as_str()))
+        .filter(|(n, _)| !n.is_empty())
+        .collect();
+    let node_name_of: HashMap<&str, &str> =
+        node_names.iter().map(|(n, u)| (*u, n.as_str())).collect();
+    let mut self_loops = 0;
+    let mut self_loops_naming = 0;
+    for (ei, e) in inp.edges.iter().enumerate() {
+        if e.source_node_uuid != e.target_node_uuid {
+            continue;
+        }
+        self_loops += 1;
+        let subject = node_name_of
+            .get(e.source_node_uuid.as_str())
+            .copied()
+            .unwrap_or("");
+        let names_other = node_names.iter().any(|(name, uuid)| {
+            *uuid != e.source_node_uuid
+                && !contains_bounded(subject, name)
+                && contains_bounded(&edge_facts[ei], name)
+        });
+        self_loops_naming += usize::from(names_other);
+    }
+    // Group-clique edges (#957): the commit-time detector, minus its fallback test — this
+    // measures what is stored.
+    let group_edges: Vec<lcg_core::group_statement::GroupEdge> = inp
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| lcg_core::group_statement::GroupEdge {
+            idx: i,
+            a: e.source_node_uuid.clone(),
+            b: e.target_node_uuid.clone(),
+            relation: e.relation_type.clone(),
+            fact: e.fact.clone(),
+        })
+        .collect();
+    let clique_edges = lcg_core::group_statement::clique_edge_count(&group_edges);
     let value_facts = ValueFacts {
         stated: Ratio::new(stated, value_total),
         misattached: Ratio::new(misattached, value_total),
+        self_loop_naming_entity: Ratio::new(self_loops_naming, self_loops),
+        clique_edges: Ratio::new(clique_edges, inp.edges.len()),
     };
     let unstated_breakdown = inp.unstated_breakdown.then(|| {
         classify_unstated(
@@ -963,6 +1008,76 @@ mod tests {
         let r = run(&s, &m, &n, &e, None);
         assert_eq!(r.value_facts.stated, Ratio::new(1, 1));
         assert_eq!(r.value_facts.misattached, Ratio::new(0, 1));
+    }
+
+    // #950: a self-loop whose fact names another graph entity is counted; a genuine value
+    // self-loop, and one that names only a node contained in the subject's own name, are not.
+    #[test]
+    fn self_loop_naming_another_entity_is_counted() {
+        let s = skeleton(&fact("Marlin Core", "Budget", "$4,200"));
+        let m = mapping();
+        let n = vec![
+            node("marlin", "Marlin Core", "Project"),
+            node("tomas", "Tomas Kowalski", "Person"),
+            node("platform", "Marlin Core Platform", "Project"),
+        ];
+        let e = vec![
+            edge(
+                "1",
+                "HAS_MEASURE",
+                "marlin",
+                "marlin",
+                "Marlin Core has a monthly budget of $4,200",
+            ),
+            edge(
+                "2",
+                "RELATED_TO",
+                "marlin",
+                "marlin",
+                "Marlin Core has Tomas Kowalski as a key stakeholder",
+            ),
+            edge(
+                "3",
+                "HAS_MEASURE",
+                "platform",
+                "platform",
+                "Marlin Core Platform costs $9",
+            ),
+            edge(
+                "4",
+                "RELATED_TO",
+                "marlin",
+                "tomas",
+                "Tomas Kowalski sponsors Marlin Core",
+            ),
+        ];
+        let r = run(&s, &m, &n, &e, None);
+        assert_eq!(r.value_facts.self_loop_naming_entity, Ratio::new(1, 3));
+    }
+
+    // #957: pairwise edges sharing one relation and fact text over a complete set of three or
+    // more nodes are clique edges; a pair, a path and a differing-fact edge are not.
+    #[test]
+    fn group_clique_edges_are_counted() {
+        let s = skeleton(&fact("Marlin Core", "Budget", "$4,200"));
+        let m = mapping();
+        let n = vec![
+            node("a", "Alice", "Person"),
+            node("b", "Bob", "Person"),
+            node("c", "Lena Moreau", "Person"),
+            node("d", "Tomas Kowalski", "Person"),
+        ];
+        let f = "They discussed the budget";
+        let e = vec![
+            edge("1", "DISCUSSED", "a", "b", f),
+            edge("2", "DISCUSSED", "b", "c", "  THEY discussed   the budget "),
+            edge("3", "DISCUSSED", "c", "a", f),
+            // Same fact but a different relation: not part of the clique.
+            edge("4", "DECIDED", "a", "d", f),
+            edge("5", "REPORTS_TO", "b", "c", "Bob reports to Lena Moreau"),
+        ];
+        let r = run(&s, &m, &n, &e, None);
+        assert_eq!(r.value_facts.clique_edges, Ratio::new(3, 5));
     }
 
     #[test]

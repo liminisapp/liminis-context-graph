@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Result of knowledge_add_episode: the new episode's uuid.",
+  "properties": {
+    "episode_uuid": {
+      "description": "UUID of the episode that was written.",
+      "type": "string"
+    },
+    "warnings": {
+      "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "episode_uuid"
+  ],
+  "title": "knowledge_add_episode result",
+  "type": "object"
+}

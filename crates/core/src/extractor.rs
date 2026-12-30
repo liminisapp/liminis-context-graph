@@ -4,7 +4,6 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use reqwest::Client;
 use serde_json::{json, Value};
-use tokio::time::sleep;
 
 use crate::{
     anthropic_config::{AnthropicAuth, AnthropicEndpointConfig, VersionPlacement},
@@ -12,12 +11,17 @@ use crate::{
     dedup_judge::{self, DedupVerdict, DuplicatePair},
     env::lcg_env_var,
     error::Error,
+    llm_retry::{
+        is_retryable_status, is_transport_failure, retries_suffix, retry_after_from_headers,
+        retry_transient, Cause, RetryCtx, RetryPolicy, Retryable,
+    },
     ontology::{normalize_relation_type, Ontology},
     prompts,
     telemetry::{cost_for_usage, now_ms, TelemetryEvent, TelemetrySink},
     token_budget::{
-        compute_initial_max_tokens, next_retry_max_tokens, resolve_max_tokens_ceiling,
-        ExtractionCallType,
+        classify_max_tokens, compute_initial_max_tokens, next_retry_max_tokens,
+        resolve_max_tokens_ceiling, short_call_effort, short_call_first_cap,
+        thinking_retry_max_tokens, thinks_by_default, ExtractionCallType, ShortCallEffort,
     },
     types::{
         ExtractedEdge, ExtractedEntity, ExtractionOutcome, ExtractionResult, RequiredFieldsPresent,
@@ -135,15 +139,41 @@ pub trait Extractor: Send + Sync {
     fn is_test_provider(&self) -> bool {
         false
     }
+
+    /// Identity of the model(s) behind [`Extractor::extract`], folded into the document-mode
+    /// extraction fingerprint (issue #998, ADR-0998): a pending unit is adopted by a resubmission
+    /// only when the same identity extracted it. `None` — the default — means "unknown", so no
+    /// unit this extractor produced is ever adopted; that is the safe answer for a test double or
+    /// a provider that cannot name its model.
+    fn extraction_identity(&self) -> Option<String> {
+        None
+    }
+
+    /// Cassette misses so far, by call type (issue #1006, ADR-1006): `Some` only for a cassette
+    /// replay, which reports them on `knowledge_status`. The default is `None`.
+    fn cassette_miss_counts(&self) -> Option<crate::cassette::MissCounts> {
+        None
+    }
 }
 
-/// Builds the `extract_edges` tool schema for the Anthropic tool-use call. Constrains
-/// `source_name`/`target_name` to `sanitized_names` via a JSON-schema `enum` (FR-001) — this is
-/// enforced by the provider regardless of whether the model attends to the prompt's own
-/// "names not in the list will be rejected" instruction. `sanitized_names` must be non-empty and
-/// already sanitized via `prompts::sanitize_entity_names` (an empty `enum` is invalid schema and
-/// the caller should skip the extraction call entirely in that case).
-fn build_edge_tool_schema(sanitized_names: &[String]) -> Value {
+/// Builds the `extract_edges` tool schema for the Anthropic tool-use call.
+///
+/// `endpoint_names = Some(names)` (default path) constrains `source_name`/`target_name` to the
+/// batch's sanitized names via a JSON-schema `enum` (FR-001) — enforced by the provider regardless
+/// of whether the model attends to the prompt's own "names not in the list will be rejected"
+/// instruction. The names must be non-empty and already sanitized via
+/// `prompts::sanitize_entity_names` (an empty `enum` is invalid schema; the caller skips the call
+/// in that case). That tool differs per batch, so it can never be part of a cached prefix.
+///
+/// `endpoint_names = None` (opt-in `LCG_EXTRACTION_STABLE_EDGE_TOOL=on`, #961) returns a constant
+/// schema with plain-string endpoints: byte-identical across calls, so the `tools` + `system`
+/// prefix is cacheable. The batch's names are already in the user message (`<ENTITIES>`), and
+/// endpoint salvage / Phase C (ADR-0051) remain the authority for names outside the batch.
+fn build_edge_tool_schema(endpoint_names: Option<&[String]>) -> Value {
+    let endpoint = match endpoint_names {
+        Some(names) => json!({"type": "string", "enum": names}),
+        None => json!({"type": "string"}),
+    };
     json!({
         "name": "extract_edges",
         "description": "Extract factual relationship edges between the given entities.",
@@ -155,8 +185,8 @@ fn build_edge_tool_schema(sanitized_names: &[String]) -> Value {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "source_name": {"type": "string", "enum": sanitized_names},
-                            "target_name": {"type": "string", "enum": sanitized_names},
+                            "source_name": endpoint.clone(),
+                            "target_name": endpoint,
                             "fact": {"type": "string"},
                             "relation_type": {"type": ["string", "null"]},
                             "valid_at": {"type": ["string", "null"]},
@@ -187,6 +217,16 @@ pub struct AnthropicExtractor {
     model: String,
     client: Client,
     sink: Arc<dyn TelemetrySink>,
+    /// Test/embedder override for `LCG_SHORT_CALL_EFFORT` (#991); `None` reads the environment.
+    short_call_effort: Option<ShortCallEffort>,
+}
+
+/// Request sizing for one short-answer call (#991): the first-attempt `max_tokens` and the
+/// `output_config.effort` to send, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShortCallPlan {
+    max_tokens: u32,
+    effort: Option<&'static str>,
 }
 
 impl AnthropicExtractor {
@@ -213,6 +253,7 @@ impl AnthropicExtractor {
             model,
             client: Client::new(),
             sink,
+            short_call_effort: None,
         }
     }
 
@@ -222,6 +263,7 @@ impl AnthropicExtractor {
             model,
             client: Client::new(),
             sink,
+            short_call_effort: None,
         }
     }
 
@@ -237,6 +279,7 @@ impl AnthropicExtractor {
             model,
             client: Client::new(),
             sink,
+            short_call_effort: None,
         }
     }
 
@@ -247,23 +290,85 @@ impl AnthropicExtractor {
         self
     }
 
+    /// Sets a client-side request timeout (default: none, as before). A timeout is never retried
+    /// (ADR-0040): it surfaces as a failure after exactly one request. Used by tests; production
+    /// keeps the historical "no client timeout".
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.client = Client::builder()
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        self
+    }
+
+    /// Pins the `LCG_SHORT_CALL_EFFORT` setting instead of reading the environment (#991).
+    pub fn with_short_call_effort(mut self, effort: ShortCallEffort) -> Self {
+        self.short_call_effort = Some(effort);
+        self
+    }
+
     pub fn model_name(&self) -> &str {
         &self.model
     }
 
-    fn is_sonnet(&self) -> bool {
-        self.model.to_lowercase().contains("sonnet")
+    /// Sizes a short-answer call's first request (#991). On a model that thinks by default the cap
+    /// is raised to `max(2048, baseline_cap)` (clamped to `ceiling`) and the configured effort is
+    /// requested; thinking is left unset. On every other model the plan is the historical
+    /// `baseline_cap` with no effort, so the request bytes are unchanged.
+    fn short_call_plan(&self, baseline_cap: u32, ceiling: u32) -> ShortCallPlan {
+        if !thinks_by_default(&self.model) {
+            return ShortCallPlan {
+                max_tokens: baseline_cap,
+                effort: None,
+            };
+        }
+        let effort = self.short_call_effort.unwrap_or_else(short_call_effort);
+        ShortCallPlan {
+            max_tokens: short_call_first_cap(baseline_cap, ceiling),
+            effort: effort.as_wire(),
+        }
     }
 
-    /// Prompt caching (the `anthropic-beta` header and `cache_control` system blocks) applies to
-    /// Sonnet-class models unless the operator turned it off for a strict gateway (#346).
+    /// Adds `output_config: {"effort": ...}` when the plan carries an effort. Never touches
+    /// `thinking`: disabling it is rejected on models where thinking is always on (#991).
+    fn apply_short_call_effort(&self, body: &mut Value, plan: ShortCallPlan) {
+        if let (Some(effort), Some(obj)) = (plan.effort, body.as_object_mut()) {
+            obj.insert("output_config".to_string(), json!({"effort": effort}));
+        }
+    }
+
+    /// Reports a first-attempt output-cap hit for a short-answer call (#991).
+    fn emit_cap_hit(&self, call: &str, max_tokens: u32) {
+        self.sink.emit(TelemetryEvent::ShortCallCapHit {
+            ts_ms: now_ms(),
+            call: call.to_string(),
+            model: self.model.clone(),
+            max_tokens,
+            thinking_default: thinks_by_default(&self.model),
+        });
+    }
+
+    /// Prompt caching (`cache_control` on the stable system prefix) applies to every Anthropic
+    /// model unless the operator turned it off for a strict gateway (#346). A prefix below the
+    /// model's minimum cacheable length is accepted by the API and simply not cached (#961).
     fn caching_enabled(&self) -> bool {
-        self.is_sonnet() && self.endpoint.prompt_caching
+        self.endpoint.prompt_caching
     }
 
-    /// Builds the POST request with URL, auth, version header (header placement only) and the
-    /// prompt-caching beta header. The single place that decides request headers, so every
-    /// Anthropic-backed call path shares one gateway shape (#346 FR-009).
+    /// Renders the `system` field: a single text block carrying `cache_control` when caching is
+    /// on, the plain string otherwise (strict gateways, `LCG_ANTHROPIC_PROMPT_CACHING=off`).
+    fn system_block(&self, text: &str) -> Value {
+        if self.caching_enabled() {
+            json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}])
+        } else {
+            json!(text)
+        }
+    }
+
+    /// Builds the POST request with URL, auth and version header (header placement only). No
+    /// `anthropic-beta` header is sent: prompt caching is generally available (#961). The single
+    /// place that decides request headers, so every Anthropic-backed call path shares one gateway
+    /// shape (#346 FR-009).
     fn post(&self) -> reqwest::RequestBuilder {
         let mut req = self.client.post(&self.endpoint.url);
         req = match &self.endpoint.auth {
@@ -272,9 +377,6 @@ impl AnthropicExtractor {
         };
         if self.endpoint.version_in == VersionPlacement::Header {
             req = req.header("anthropic-version", &self.endpoint.version);
-        }
-        if self.caching_enabled() {
-            req = req.header("anthropic-beta", "prompt-caching-2024-07-31");
         }
         req
     }
@@ -296,47 +398,61 @@ impl AnthropicExtractor {
         }
     }
 
-    /// Sends `body` to the Anthropic Messages API, retrying up to 3 times on 429/529 with
-    /// exponential backoff. Reads the response body as text before checking status (#306
-    /// FR-001: `.error_for_status()` used to discard the body on a non-2xx status before any
-    /// caller could see it), so a caller can capture the complete raw body for
+    /// Sends `body` to the Anthropic Messages API under the shared transient-failure retry policy
+    /// (#1015, ADR-1015): 429, 503 and 529 and pre-response transport failures are retried with
+    /// jittered exponential backoff, honouring `Retry-After`. `call` names the call type for
+    /// telemetry. The retry sits inside every caller's one-shot output-token-cap loop, so the two
+    /// budgets are independent (FR-017).
+    async fn send_with_retry(
+        &self,
+        call: &'static str,
+        body: &Value,
+    ) -> Result<Value, ChatFailure> {
+        let ctx = RetryCtx {
+            sink: self.sink.clone(),
+            call,
+            backend: "anthropic",
+        };
+        retry_transient(
+            RetryPolicy::from_env(),
+            &ctx,
+            || self.send_once(body),
+            |f| classify_failure(f, true),
+        )
+        .await
+        .map_err(|f| f.err.with_retries(f.retries))
+    }
+
+    /// One attempt. Reads the response body as text before checking status (#306 FR-001:
+    /// `.error_for_status()` used to discard the body on a non-2xx status before any caller could
+    /// see it), so a caller can capture the complete raw body for
     /// `TelemetryEvent::ExtractionFailure` on failure. A connection-level failure (no response
-    /// ever received) propagates directly as `SendOutcome::Transport` — there is no body to
-    /// capture for that case, distinct from a *received* response with an empty or malformed
-    /// body, which lands in `SendOutcome::HttpFailure`.
-    async fn send_with_retry(&self, body: &Value) -> SendOutcome {
-        let mut attempt = 0u32;
-        loop {
-            let req = self.post();
-
-            let http_resp = match req.json(body).send().await {
-                Ok(r) => r,
-                Err(e) => return SendOutcome::Transport(scrub_err(e)),
-            };
-            let status = http_resp.status();
-
-            if (status == 429 || status == 529) && attempt < 3 {
-                let delay = Duration::from_secs(1u64 << attempt);
-                sleep(delay).await;
-                attempt += 1;
-                continue;
+    /// ever received) is `ChatFailure::Transport` — there is no body to capture for that case,
+    /// distinct from a *received* response with an empty or malformed body.
+    async fn send_once(&self, body: &Value) -> Result<Value, ChatFailure> {
+        let http_resp = self.post().json(body).send().await.map_err(|e| {
+            let retryable = is_transport_failure(&e);
+            ChatFailure::Transport {
+                err: scrub_err(e),
+                retryable,
+                retries: 0,
             }
-
-            let text = match http_resp.text().await {
-                Ok(t) => t,
-                Err(e) => format!("<failed to read response body: {e}>"),
-            };
-            if !status.is_success() {
-                return SendOutcome::HttpFailure {
-                    status: status.as_u16(),
-                    body: text,
-                };
-            }
-            return match serde_json::from_str::<Value>(&text) {
-                Ok(v) => SendOutcome::Ok(v),
-                Err(_) => SendOutcome::MalformedBody { body: text },
-            };
+        })?;
+        let status = http_resp.status();
+        let retry_after = retry_after_from_headers(http_resp.headers());
+        let text = match http_resp.text().await {
+            Ok(t) => t,
+            Err(e) => format!("<failed to read response body: {e}>"),
+        };
+        if !status.is_success() {
+            return Err(ChatFailure::Http {
+                status: status.as_u16(),
+                body: text,
+                retry_after,
+                retries: 0,
+            });
         }
+        serde_json::from_str::<Value>(&text).map_err(|_| ChatFailure::Malformed { body: text })
     }
 
     async fn do_extract_entities(
@@ -353,11 +469,7 @@ impl AnthropicExtractor {
             ),
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let entity_tool = json!({
             "name": "extract_entities",
@@ -403,9 +515,14 @@ impl AnthropicExtractor {
             let current_max_tokens = body["max_tokens"]
                 .as_u64()
                 .unwrap_or(initial_max_tokens as u64) as u32;
-            let resp = match self.send_with_retry(&body).await {
-                SendOutcome::Ok(v) => v,
-                SendOutcome::HttpFailure { status, body: raw } => {
+            let resp = match self.send_with_retry("extract_entities", &body).await {
+                Ok(v) => v,
+                Err(ChatFailure::Http {
+                    status,
+                    body: raw,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -418,9 +535,12 @@ impl AnthropicExtractor {
                         max_tokens: current_max_tokens,
                         entities_extracted: None,
                     });
-                    return Err(Error::Ipc(format!("entity extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "entity extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
-                SendOutcome::MalformedBody { body: raw } => {
+                Err(ChatFailure::Malformed { body: raw }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -437,19 +557,33 @@ impl AnthropicExtractor {
                         "entity extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                SendOutcome::Transport(e) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("entity extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
             let resp_for_failure = resp.clone();
 
             match parse_entity_response(resp) {
-                EntityOutcome::Success { entities, dropped } => {
+                EntityOutcome::Success {
+                    entities,
+                    dropped,
+                    decoded_string_array,
+                } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
                         call_type: "entities".to_string(),
                         outcome: if dropped > 0 { "salvaged" } else { "clean" }.to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "entities".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -535,13 +669,21 @@ impl AnthropicExtractor {
             ),
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
+        // `cache_control` on the edge system block covers `tools` + `system`. With the per-batch
+        // `enum` tool that prefix changes on every call, so a marker would pay the cache-write
+        // premium each time and never read back: only mark it when the tool is stable (#961).
+        let stable = self.endpoint.stable_edge_tool;
+        let system_value: Value = if stable {
+            self.system_block(&system_text)
         } else {
             json!(system_text)
         };
 
-        let edge_tool = build_edge_tool_schema(&sanitized_names);
+        let edge_tool = build_edge_tool_schema(if stable {
+            None
+        } else {
+            Some(sanitized_names.as_slice())
+        });
 
         let ceiling = resolve_max_tokens_ceiling();
         let chunk_len_bytes = opts.episode_body.len();
@@ -565,9 +707,14 @@ impl AnthropicExtractor {
             let current_max_tokens = body["max_tokens"]
                 .as_u64()
                 .unwrap_or(initial_max_tokens as u64) as u32;
-            let resp = match self.send_with_retry(&body).await {
-                SendOutcome::Ok(v) => v,
-                SendOutcome::HttpFailure { status, body: raw } => {
+            let resp = match self.send_with_retry("extract_edges", &body).await {
+                Ok(v) => v,
+                Err(ChatFailure::Http {
+                    status,
+                    body: raw,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -580,9 +727,12 @@ impl AnthropicExtractor {
                         max_tokens: current_max_tokens,
                         entities_extracted,
                     });
-                    return Err(Error::Ipc(format!("edge extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "edge extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
-                SendOutcome::MalformedBody { body: raw } => {
+                Err(ChatFailure::Malformed { body: raw }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -599,19 +749,33 @@ impl AnthropicExtractor {
                         "edge extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                SendOutcome::Transport(e) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("edge extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
             let resp_for_failure = resp.clone();
 
             match parse_edge_response(resp) {
-                EdgeOutcome::Success { mut edges, dropped } => {
+                EdgeOutcome::Success {
+                    mut edges,
+                    dropped,
+                    decoded_string_array,
+                } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
                         call_type: "edges".to_string(),
                         outcome: if dropped > 0 { "salvaged" } else { "clean" }.to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "edges".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -739,42 +903,37 @@ impl AnthropicExtractor {
     ) -> Result<String, Error> {
         let (system_text, user_text) =
             crate::summary_merge::consolidation_prompts(entity_name, existing, incoming);
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
+        let ceiling = resolve_max_tokens_ceiling();
+        let plan = self.short_call_plan(512, ceiling);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 512,
+            "max_tokens": plan.max_tokens,
             "system": system_value,
             "messages": [{"role": "user", "content": user_text}]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
-        let mut attempt = 0u32;
+        let mut cap_retried = false;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
-            if (status == 429 || status == 529) && attempt < 3 {
-                sleep(Duration::from_secs(1u64 << attempt)).await;
-                attempt += 1;
-                continue;
-            }
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
+            let resp = self
+                .send_with_retry("consolidate_summary", &body)
                 .await
-                .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("consolidate_summary response missing content text".to_string())
-                })?;
+                .map_err(Error::from)?;
+            self.emit_token_usage_for("consolidate", &resp);
+            let content = match anthropic_answer_text(&resp) {
+                Ok(text) => text,
+                Err(miss) => {
+                    if miss.is_max_tokens() && !cap_retried {
+                        self.emit_cap_hit("consolidate_summary", plan.max_tokens);
+                    }
+                    if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
+                        continue;
+                    }
+                    return Err(miss.to_error("consolidate_summary"));
+                }
+            };
             return parse_consolidation_reply(content);
         }
     }
@@ -806,20 +965,19 @@ impl AnthropicExtractor {
                 .to_string()
         };
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let input: Vec<Value> = entities
             .iter()
             .map(|(name, summary)| json!({"name": name, "summary": summary}))
             .collect();
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let plan = self.short_call_plan(classify_max_tokens(entities.len(), 512), ceiling);
+        let initial_max_tokens = plan.max_tokens;
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 512,
+            "max_tokens": initial_max_tokens,
             "system": system_value,
             "messages": [
                 {
@@ -833,34 +991,48 @@ impl AnthropicExtractor {
             ]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
-        let mut attempt = 0u32;
+        let mut truncation_retried = false;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
+            let resp = self
+                .send_with_retry("classify_entities", &body)
+                .await
+                .map_err(Error::from)?;
+            self.emit_token_usage_for("classify", &resp);
 
-            if (status == 429 || status == 529) && attempt < 3 {
-                let delay = Duration::from_secs(1u64 << attempt);
-                sleep(delay).await;
-                attempt += 1;
-                continue;
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if resp["stop_reason"].as_str() == Some("max_tokens") {
+                let current = body["max_tokens"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(initial_max_tokens);
+                if !truncation_retried {
+                    self.emit_cap_hit("classify_entities", current);
+                }
+                match classify_retry_limit(current, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        body["max_tokens"] = json!(next);
+                        continue;
+                    }
+                    None => {
+                        // No text block at all: adaptive thinking spent the budget (issue #975).
+                        // Name the stop reason and block types rather than reporting a batch
+                        // truncation; a truncated *answer* (text present) stays ClassifyTruncated.
+                        if let Err(miss) = anthropic_answer_text(&resp) {
+                            return Err(miss.to_error("classify_entities"));
+                        }
+                        return Err(Error::ClassifyTruncated {
+                            max_tokens: current,
+                        });
+                    }
+                }
             }
 
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
-                .await
-                .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
-
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("classify_entities response missing content text".to_string())
-                })?;
+            let content =
+                anthropic_answer_text(&resp).map_err(|m| m.to_error("classify_entities"))?;
 
             let json_str = extract_json_block(content);
             let types: Vec<String> = serde_json::from_str(json_str)?;
@@ -889,42 +1061,37 @@ impl AnthropicExtractor {
         if pairs.is_empty() {
             return Ok(vec![]);
         }
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": dedup_judge::JUDGE_SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(dedup_judge::JUDGE_SYSTEM_PROMPT)
-        };
+        let system_value: Value = self.system_block(dedup_judge::JUDGE_SYSTEM_PROMPT);
+        let ceiling = resolve_max_tokens_ceiling();
+        let plan = self.short_call_plan(dedup_judge::JUDGE_MAX_TOKENS, ceiling);
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": dedup_judge::JUDGE_MAX_TOKENS,
+            "max_tokens": plan.max_tokens,
             "system": system_value,
             "messages": [{"role": "user", "content": dedup_judge::user_prompt(pairs)}]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
-        let mut attempt = 0u32;
+        let mut cap_retried = false;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
-            if (status == 429 || status == 529) && attempt < 3 {
-                sleep(Duration::from_secs(1u64 << attempt)).await;
-                attempt += 1;
-                continue;
-            }
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
+            let resp = self
+                .send_with_retry("judge_duplicates", &body)
                 .await
-                .map_err(scrub_err)?;
+                .map_err(Error::from)?;
             self.emit_token_usage_for("dedup", &resp);
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("judge_duplicates response missing content text".to_string())
-                })?;
+            let content = match anthropic_answer_text(&resp) {
+                Ok(text) => text,
+                Err(miss) => {
+                    if miss.is_max_tokens() && !cap_retried {
+                        self.emit_cap_hit("judge_duplicates", plan.max_tokens);
+                    }
+                    if bump_max_tokens_after_thinking(&mut body, &miss, &mut cap_retried, ceiling) {
+                        continue;
+                    }
+                    return Err(miss.to_error("judge_duplicates"));
+                }
+            };
             return Ok(dedup_judge::parse_verdicts(content, pairs.len()));
         }
     }
@@ -957,20 +1124,19 @@ impl AnthropicExtractor {
             input."
         );
 
-        let system_value: Value = if self.caching_enabled() {
-            json!([{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}])
-        } else {
-            json!(system_text)
-        };
+        let system_value: Value = self.system_block(&system_text);
 
         let input: Vec<Value> = edges
             .iter()
             .map(|(fact, current_type)| json!({"fact": fact, "current_type": current_type}))
             .collect();
 
+        let ceiling = resolve_max_tokens_ceiling();
+        let plan = self.short_call_plan(classify_max_tokens(edges.len(), 1024), ceiling);
+        let initial_max_tokens = plan.max_tokens;
         let mut body = json!({
             "model": &self.model,
-            "max_tokens": 1024,
+            "max_tokens": initial_max_tokens,
             "system": system_value,
             "messages": [
                 {
@@ -984,34 +1150,47 @@ impl AnthropicExtractor {
             ]
         });
         self.shape_body(&mut body);
+        self.apply_short_call_effort(&mut body, plan);
 
-        let mut attempt = 0u32;
+        let mut truncation_retried = false;
         loop {
-            let http_resp = self.post().json(&body).send().await.map_err(scrub_err)?;
-            let status = http_resp.status();
+            let resp = self
+                .send_with_retry("classify_relations", &body)
+                .await
+                .map_err(Error::from)?;
+            self.emit_token_usage_for("classify", &resp);
 
-            if (status == 429 || status == 529) && attempt < 3 {
-                let delay = Duration::from_secs(1u64 << attempt);
-                sleep(delay).await;
-                attempt += 1;
-                continue;
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if resp["stop_reason"].as_str() == Some("max_tokens") {
+                let current = body["max_tokens"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(initial_max_tokens);
+                if !truncation_retried {
+                    self.emit_cap_hit("classify_relations", current);
+                }
+                match classify_retry_limit(current, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        body["max_tokens"] = json!(next);
+                        continue;
+                    }
+                    None => {
+                        // No text block at all: adaptive thinking spent the budget (issue #975).
+                        // See `do_classify_entities`.
+                        if let Err(miss) = anthropic_answer_text(&resp) {
+                            return Err(miss.to_error("classify_relations"));
+                        }
+                        return Err(Error::ClassifyTruncated {
+                            max_tokens: current,
+                        });
+                    }
+                }
             }
 
-            let resp: Value = http_resp
-                .error_for_status()
-                .map_err(scrub_err)?
-                .json()
-                .await
-                .map_err(scrub_err)?;
-            self.emit_token_usage(&resp);
-
-            let content = resp["content"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|block| block["text"].as_str())
-                .ok_or_else(|| {
-                    Error::Ipc("classify_relations response missing content text".to_string())
-                })?;
+            let content =
+                anthropic_answer_text(&resp).map_err(|m| m.to_error("classify_relations"))?;
 
             let json_str = extract_json_block(content);
             let types: Vec<String> = serde_json::from_str(json_str)?;
@@ -1095,6 +1274,10 @@ impl AnthropicExtractor {
 }
 
 impl Extractor for AnthropicExtractor {
+    fn extraction_identity(&self) -> Option<String> {
+        Some(format!("anthropic:{}", self.model))
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,
@@ -1135,32 +1318,14 @@ impl Extractor for AnthropicExtractor {
     }
 }
 
-// ── SendOutcome (AnthropicExtractor::send_with_retry) ─────────────────────────
-
-/// Outcome of one `AnthropicExtractor::send_with_retry` call, after the internal 429/529
-/// backoff loop has already run its course.
-enum SendOutcome {
-    /// A 2xx response with a valid JSON body.
-    Ok(Value),
-    /// A non-2xx status was returned. Carries the complete raw body either way (#306 FR-002),
-    /// even when it's empty (Edge Case: "HTTP-level failures with no body").
-    HttpFailure { status: u16, body: String },
-    /// A 2xx status whose body isn't valid JSON — distinct from `HttpFailure` because the HTTP
-    /// layer itself succeeded; classified `"malformed"`, not `"http_error"`, so the sidecar and
-    /// any error message don't claim a successful status failed.
-    MalformedBody { body: String },
-    /// No response was ever received (connection refused, timeout, etc.) — there is nothing
-    /// to capture as a raw body, so this propagates directly rather than through
-    /// `TelemetryEvent::ExtractionFailure`.
-    Transport(Error),
-}
-
 // ── EntityOutcome / EdgeOutcome ───────────────────────────────────────────────
 
 enum EntityOutcome {
     Success {
         entities: Vec<ExtractedEntity>,
         dropped: usize,
+        /// `true` when the `entities` array arrived string-encoded and was decoded (#1056).
+        decoded_string_array: bool,
     },
     BudgetExhausted,
     ParseError(Error),
@@ -1170,6 +1335,8 @@ enum EdgeOutcome {
     Success {
         edges: Vec<ExtractedEdge>,
         dropped: usize,
+        /// `true` when the `edges` array arrived string-encoded and was decoded (#1056).
+        decoded_string_array: bool,
     },
     BudgetExhausted,
     ParseError(Error),
@@ -1202,6 +1369,31 @@ fn salvage_items<T: serde::de::DeserializeOwned + RequiredFieldsPresent>(
         }
     }
     (items, dropped)
+}
+
+/// Repairs a model quirk where a nested array parameter arrives as a JSON-encoded *string*
+/// (`{"entities": "[{\"name\": …}]"}`) instead of a real array (#1056, community request #1017).
+///
+/// If `payload[key]` is a `Value::String`, it is parsed as JSON exactly once; the field is replaced
+/// only when the result is a `Value::Array`, and `true` is returned. Anything else (an object,
+/// invalid JSON, a non-array value, a double-encoded string) leaves the original string in place
+/// and returns `false`, so the typed deserialisation that follows fails with the same
+/// `schema_invalid` error as before. Never recurses. A non-object payload or an absent key is a
+/// no-op (`get_mut`, not indexing, so a bare string/array payload cannot panic).
+fn decode_string_array(payload: &mut Value, key: &str) -> bool {
+    let Some(field) = payload.get_mut(key) else {
+        return false;
+    };
+    let Value::String(text) = field else {
+        return false;
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(decoded @ Value::Array(_)) => {
+            *field = decoded;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Classifies why a response failed to parse, per #314 FR-003: distinguishes content that never
@@ -1237,7 +1429,7 @@ fn parse_entity_response(mut resp: Value) -> EntityOutcome {
         ));
     };
 
-    let input = block["input"].take();
+    let mut input = block["input"].take();
     if input.is_null() {
         return EntityOutcome::ParseError(Error::Ipc(
             "entity extraction tool_use block has null input".to_string(),
@@ -1249,10 +1441,15 @@ fn parse_entity_response(mut resp: Value) -> EntityOutcome {
         entities: Vec<Value>,
     }
 
+    let decoded_string_array = decode_string_array(&mut input, "entities");
     match serde_json::from_value::<EntityPayload>(input) {
         Ok(payload) => {
             let (entities, dropped) = salvage_items(payload.entities);
-            EntityOutcome::Success { entities, dropped }
+            EntityOutcome::Success {
+                entities,
+                dropped,
+                decoded_string_array,
+            }
         }
         Err(e) => EntityOutcome::ParseError(Error::Json(e)),
     }
@@ -1276,7 +1473,7 @@ fn parse_edge_response(mut resp: Value) -> EdgeOutcome {
         ));
     };
 
-    let input = block["input"].take();
+    let mut input = block["input"].take();
     if input.is_null() {
         return EdgeOutcome::ParseError(Error::Ipc(
             "edge extraction tool_use block has null input".to_string(),
@@ -1288,10 +1485,15 @@ fn parse_edge_response(mut resp: Value) -> EdgeOutcome {
         edges: Vec<Value>,
     }
 
+    let decoded_string_array = decode_string_array(&mut input, "edges");
     match serde_json::from_value::<EdgePayload>(input) {
         Ok(payload) => {
             let (edges, dropped) = salvage_items(payload.edges);
-            EdgeOutcome::Success { edges, dropped }
+            EdgeOutcome::Success {
+                edges,
+                dropped,
+                decoded_string_array,
+            }
         }
         Err(e) => EdgeOutcome::ParseError(Error::Json(e)),
     }
@@ -1302,25 +1504,119 @@ fn parse_edge_response(mut resp: Value) -> EdgeOutcome {
 /// Outcome of a failed `OaiExtractor::send_chat`/`send_chat_uds` call.
 enum ChatFailure {
     /// A non-2xx status was returned. Carries the complete raw body either way (#306 FR-002).
-    Http { status: u16, body: String },
+    /// `retry_after` is the parsed `Retry-After` header, if any; `retries` is how many shared
+    /// transient retries were made before this became the final failure (#1015).
+    Http {
+        status: u16,
+        body: String,
+        retry_after: Option<Duration>,
+        retries: u32,
+    },
     /// A 2xx status whose body isn't valid JSON — distinct from `Http` because the HTTP layer
     /// itself succeeded; classified `"malformed"`, not `"http_error"`, at the call site.
     Malformed { body: String },
     /// No response was ever received (connection refused, dial failure, etc.) — there is
-    /// nothing to capture as a raw body.
-    Transport(Error),
+    /// nothing to capture as a raw body. `retryable` is true for a failure the shared policy
+    /// retries (connect/send failure, UDS dial or re-dial failure) and false for one it must not
+    /// (a request-build or serialisation error, a client-side timeout); `retries` as for `Http`.
+    Transport {
+        err: Error,
+        retryable: bool,
+        retries: u32,
+    },
+}
+
+impl ChatFailure {
+    /// A retryable pre-response failure.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the UDS transport constructs it
+    fn transport(err: Error) -> Self {
+        ChatFailure::Transport {
+            err,
+            retryable: true,
+            retries: 0,
+        }
+    }
+
+    /// A pre-response failure no retry can fix.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the UDS transport constructs it
+    fn fatal_transport(err: Error) -> Self {
+        ChatFailure::Transport {
+            err,
+            retryable: false,
+            retries: 0,
+        }
+    }
+
+    /// Records how many retries preceded this final failure.
+    fn with_retries(mut self, n: u32) -> Self {
+        match &mut self {
+            ChatFailure::Http { retries, .. } | ChatFailure::Transport { retries, .. } => {
+                *retries = n
+            }
+            ChatFailure::Malformed { .. } => {}
+        }
+        self
+    }
+}
+
+/// The shared policy's classification of an OpenAI-compatible failure: 429 and 503, and a
+/// pre-response transport failure (529 is Anthropic-only, FR-003).
+fn classify_chat_failure(f: &ChatFailure) -> Option<Retryable> {
+    classify_failure(f, false)
+}
+
+/// As [`classify_chat_failure`], with 529 also retryable when `anthropic` (FR-003).
+fn classify_failure(f: &ChatFailure, anthropic: bool) -> Option<Retryable> {
+    match f {
+        ChatFailure::Http {
+            status,
+            retry_after,
+            ..
+        } if is_retryable_status(*status, anthropic) => Some(Retryable {
+            cause: Cause::Status(*status),
+            retry_after: *retry_after,
+        }),
+        ChatFailure::Transport {
+            retryable: true, ..
+        } => Some(Retryable {
+            cause: Cause::Transport,
+            retry_after: None,
+        }),
+        _ => None,
+    }
+}
+
+/// The final error for a transport failure: the bare cause when nothing was retried, else it says
+/// the call was retried and names the last cause (FR-021).
+fn transport_error(label: &str, err: Error, retries: u32) -> Error {
+    if retries == 0 {
+        err
+    } else {
+        Error::Ipc(format!(
+            "{label} failed after {retries} {}: transport error: {err}",
+            if retries == 1 { "retry" } else { "retries" }
+        ))
+    }
 }
 
 impl From<ChatFailure> for Error {
     fn from(e: ChatFailure) -> Self {
         match e {
-            ChatFailure::Http { status, body } => {
-                Error::Ipc(format!("chat completion HTTP {status}: {body}"))
-            }
+            ChatFailure::Http {
+                status,
+                body,
+                retries,
+                ..
+            } => Error::Ipc(format!(
+                "chat completion HTTP {status}{}: {body}",
+                retries_suffix(retries)
+            )),
             ChatFailure::Malformed { body } => Error::Ipc(format!(
                 "chat completion: response body was not valid JSON: {body}"
             )),
-            ChatFailure::Transport(e) => e,
+            ChatFailure::Transport { err, retries, .. } => {
+                transport_error("chat completion", err, retries)
+            }
         }
     }
 }
@@ -1413,6 +1709,7 @@ enum UdsAttemptError {
     HttpStatus {
         status: u16,
         body: String,
+        retry_after: Option<Duration>,
     },
     /// A 2xx status whose body isn't valid JSON — distinct from `HttpStatus` because the HTTP
     /// layer itself succeeded; classified `"malformed"`, not `"http_error"`, at the call site.
@@ -1448,6 +1745,8 @@ async fn send_and_read_uds(
     })?;
 
     let status = resp.status();
+    // Headers are dropped by `into_body()`, so read `Retry-After` first (#1015).
+    let retry_after = retry_after_from_headers(resp.headers());
     // Read the body before checking status (#306 FR-001): with HTTP/1.1 keep-alive, leaving
     // it unread would desync framing for the next request reusing this pooled connection —
     // and a non-2xx/malformed body must still be preserved for `ExtractionFailure` rather
@@ -1463,6 +1762,7 @@ async fn send_and_read_uds(
         return Err(UdsAttemptError::HttpStatus {
             status: status.as_u16(),
             body: String::from_utf8_lossy(&bytes).into_owned(),
+            retry_after,
         });
     }
 
@@ -1604,6 +1904,21 @@ impl OaiExtractor {
         self
     }
 
+    /// Sets a client-side request timeout on the HTTP transport (default: none, as before). A
+    /// timeout is never retried (ADR-0040). Used by tests; a UDS extractor has no client timeout
+    /// and ignores this.
+    // On non-unix targets `Http` is the only variant, so the pattern is irrefutable.
+    #[cfg_attr(not(unix), allow(irrefutable_let_patterns))]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        if let ExtractTransport::Http { client, .. } = &mut self.transport {
+            *client = Client::builder()
+                .timeout(timeout)
+                .build()
+                .unwrap_or_else(|_| Client::new());
+        }
+        self
+    }
+
     pub fn model_name(&self) -> &str {
         &self.model
     }
@@ -1617,8 +1932,23 @@ impl OaiExtractor {
         }
     }
 
+    /// Telemetry label for the configured transport.
+    fn backend_label(&self) -> &'static str {
+        match &self.transport {
+            ExtractTransport::Http { .. } => "oai_http",
+            #[cfg(unix)]
+            ExtractTransport::Uds { .. } => "oai_uds",
+        }
+    }
+
+    /// Sends one chat-completion request under the shared transient-failure retry policy
+    /// (#1015, ADR-1015): 429/503 and pre-response transport failures are retried with jittered
+    /// exponential backoff, honouring `Retry-After`. The retry wraps [`Self::send_chat_once`], so
+    /// a UDS pool slot is released while sleeping and the slot's one-shot re-dial stays inside a
+    /// single attempt. `call` names the call type for telemetry.
     async fn send_chat(
         &self,
+        call: &'static str,
         system_text: &str,
         user_text: &str,
         max_tokens: u32,
@@ -1632,19 +1962,43 @@ impl OaiExtractor {
                 {"role": "user", "content": user_text}
             ]
         });
+        let ctx = RetryCtx {
+            sink: self.sink.clone(),
+            call,
+            backend: self.backend_label(),
+        };
+        retry_transient(
+            RetryPolicy::from_env(),
+            &ctx,
+            || self.send_chat_once(&body),
+            classify_chat_failure,
+        )
+        .await
+        .map_err(|f| f.err.with_retries(f.retries))
+    }
+
+    /// One attempt: a single request and its response, with no retry of its own (UDS aside, see
+    /// [`Self::send_chat_uds`]).
+    async fn send_chat_once(&self, body: &Value) -> Result<Value, ChatFailure> {
         match &self.transport {
             ExtractTransport::Http { client, url } => {
-                let mut req = client.post(url).json(&body);
+                let mut req = client.post(url).json(body);
                 if let Some(key) = &self.api_key {
                     req = req.bearer_auth(key);
                 }
-                let resp = req
-                    .send()
-                    .await
-                    .map_err(|e| ChatFailure::Transport(Error::from(e)))?;
+                let resp = req.send().await.map_err(|e| {
+                    let retryable = is_transport_failure(&e);
+                    // Scrubbed: `reqwest`'s Display embeds the URL (#346 FR-010).
+                    ChatFailure::Transport {
+                        err: scrub_err(e),
+                        retryable,
+                        retries: 0,
+                    }
+                })?;
                 // Read the body before checking status (#306 FR-001): `.error_for_status()`
                 // discards it on a non-2xx status before any caller could see it.
                 let status = resp.status();
+                let retry_after = retry_after_from_headers(resp.headers());
                 let text = match resp.text().await {
                     Ok(t) => t,
                     Err(e) => format!("<failed to read response body: {e}>"),
@@ -1653,13 +2007,15 @@ impl OaiExtractor {
                     return Err(ChatFailure::Http {
                         status: status.as_u16(),
                         body: text,
+                        retry_after,
+                        retries: 0,
                     });
                 }
                 serde_json::from_str::<Value>(&text)
                     .map_err(|_| ChatFailure::Malformed { body: text })
             }
             #[cfg(unix)]
-            ExtractTransport::Uds { path, pool } => self.send_chat_uds(path, pool, &body).await,
+            ExtractTransport::Uds { path, pool } => self.send_chat_uds(path, pool, body).await,
         }
     }
 
@@ -1682,13 +2038,13 @@ impl OaiExtractor {
         let mut slot = pool.slots[idx].lock().await;
 
         let body_bytes = hyper::body::Bytes::from(serde_json::to_vec(body).map_err(|e| {
-            ChatFailure::Transport(Error::Ipc(format!(
+            ChatFailure::fatal_transport(Error::Ipc(format!(
                 "serialize chat completion request: {e}"
             )))
         })?);
 
         if slot.is_none() {
-            *slot = Some(dial_uds(path).await.map_err(ChatFailure::Transport)?);
+            *slot = Some(dial_uds(path).await.map_err(ChatFailure::transport)?);
         }
 
         let first = {
@@ -1704,33 +2060,47 @@ impl OaiExtractor {
 
         match first {
             Ok(resp) => Ok(resp),
-            Err(UdsAttemptError::HttpStatus { status, body }) => {
-                Err(ChatFailure::Http { status, body })
-            }
+            Err(UdsAttemptError::HttpStatus {
+                status,
+                body,
+                retry_after,
+            }) => Err(ChatFailure::Http {
+                status,
+                body,
+                retry_after,
+                retries: 0,
+            }),
             Err(UdsAttemptError::Malformed { body }) => Err(ChatFailure::Malformed { body }),
-            Err(UdsAttemptError::Other(e)) => Err(ChatFailure::Transport(e)),
+            Err(UdsAttemptError::Other(e)) => Err(ChatFailure::fatal_transport(e)),
             Err(UdsAttemptError::ConnectionBroken(_)) => {
                 *slot = None;
-                *slot = Some(dial_uds(path).await.map_err(ChatFailure::Transport)?);
+                *slot = Some(dial_uds(path).await.map_err(ChatFailure::transport)?);
                 let mut guard = PoisonGuard::new(&mut slot);
                 let result = send_and_read_uds(guard.sender_mut(), body_bytes).await;
                 guard.disarm();
                 drop(guard);
                 match result {
                     Ok(resp) => Ok(resp),
-                    Err(UdsAttemptError::HttpStatus { status, body }) => {
-                        Err(ChatFailure::Http { status, body })
-                    }
+                    Err(UdsAttemptError::HttpStatus {
+                        status,
+                        body,
+                        retry_after,
+                    }) => Err(ChatFailure::Http {
+                        status,
+                        body,
+                        retry_after,
+                        retries: 0,
+                    }),
                     Err(UdsAttemptError::Malformed { body }) => {
                         Err(ChatFailure::Malformed { body })
                     }
-                    Err(UdsAttemptError::Other(e)) => Err(ChatFailure::Transport(e)),
+                    Err(UdsAttemptError::Other(e)) => Err(ChatFailure::fatal_transport(e)),
                     Err(UdsAttemptError::ConnectionBroken(e)) => {
                         // The redial-and-retry also failed against a fresh
                         // connection — don't leave the known-bad sender in
                         // the slot for the next unrelated call to trip over.
                         *slot = None;
-                        Err(ChatFailure::Transport(e))
+                        Err(ChatFailure::transport(e))
                     }
                 }
             }
@@ -1821,9 +2191,17 @@ impl OaiExtractor {
         let mut max_tokens_retried = false;
 
         loop {
-            let resp = match self.send_chat(&system_text, &user_text, max_tokens).await {
+            let resp = match self
+                .send_chat("extract_entities", &system_text, &user_text, max_tokens)
+                .await
+            {
                 Ok(v) => v,
-                Err(ChatFailure::Http { status, body }) => {
+                Err(ChatFailure::Http {
+                    status,
+                    body,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -1836,7 +2214,10 @@ impl OaiExtractor {
                         max_tokens,
                         entities_extracted: None,
                     });
-                    return Err(Error::Ipc(format!("entity extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "entity extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
                 Err(ChatFailure::Malformed { body }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
@@ -1855,7 +2236,9 @@ impl OaiExtractor {
                         "entity extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                Err(ChatFailure::Transport(e)) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("entity extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
 
@@ -1864,6 +2247,7 @@ impl OaiExtractor {
                     value: entities,
                     defensive_parse,
                     dropped,
+                    decoded_string_array,
                 } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
@@ -1878,6 +2262,14 @@ impl OaiExtractor {
                         }
                         .to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "entities".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -1981,9 +2373,17 @@ impl OaiExtractor {
         let mut max_tokens_retried = false;
 
         loop {
-            let resp = match self.send_chat(&system_text, &user_text, max_tokens).await {
+            let resp = match self
+                .send_chat("extract_edges", &system_text, &user_text, max_tokens)
+                .await
+            {
                 Ok(v) => v,
-                Err(ChatFailure::Http { status, body }) => {
+                Err(ChatFailure::Http {
+                    status,
+                    body,
+                    retries,
+                    ..
+                }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
@@ -1996,7 +2396,10 @@ impl OaiExtractor {
                         max_tokens,
                         entities_extracted,
                     });
-                    return Err(Error::Ipc(format!("edge extraction HTTP {status}")));
+                    return Err(Error::Ipc(format!(
+                        "edge extraction HTTP {status}{}",
+                        retries_suffix(retries)
+                    )));
                 }
                 Err(ChatFailure::Malformed { body }) => {
                     self.sink.emit(TelemetryEvent::ExtractionFailure {
@@ -2015,7 +2418,9 @@ impl OaiExtractor {
                         "edge extraction: response body was not valid JSON".to_string(),
                     ));
                 }
-                Err(ChatFailure::Transport(e)) => return Err(e),
+                Err(ChatFailure::Transport { err, retries, .. }) => {
+                    return Err(transport_error("edge extraction", err, retries))
+                }
             };
             self.emit_token_usage(&resp);
 
@@ -2024,6 +2429,7 @@ impl OaiExtractor {
                     value: mut edges,
                     defensive_parse,
                     dropped,
+                    decoded_string_array,
                 } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
@@ -2038,6 +2444,14 @@ impl OaiExtractor {
                         }
                         .to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "edges".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -2162,7 +2576,9 @@ impl OaiExtractor {
     ) -> Result<String, Error> {
         let (system_text, user_text) =
             crate::summary_merge::consolidation_prompts(entity_name, existing, incoming);
-        let resp = self.send_chat(&system_text, &user_text, 512).await?;
+        let resp = self
+            .send_chat("consolidate_summary", &system_text, &user_text, 512)
+            .await?;
         self.emit_token_usage(&resp);
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("consolidate_summary response missing message content".to_string())
@@ -2211,8 +2627,28 @@ impl OaiExtractor {
                 .map_err(|e| Error::Ipc(format!("failed to serialize entities: {e}")))?
         );
 
-        let resp = self.send_chat(&system_text, &user_text, 512).await?;
-        self.emit_token_usage(&resp);
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut max_tokens = classify_max_tokens(entities.len(), 512);
+        let mut truncation_retried = false;
+        let resp = loop {
+            let resp = self
+                .send_chat("classify_entities", &system_text, &user_text, max_tokens)
+                .await?;
+            self.emit_token_usage_for("classify", &resp);
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if oai_finish_reason(&resp) == Some("length") {
+                match classify_retry_limit(max_tokens, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        max_tokens = next;
+                        continue;
+                    }
+                    None => return Err(Error::ClassifyTruncated { max_tokens }),
+                }
+            }
+            break resp;
+        };
 
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("classify_entities response missing message content".to_string())
@@ -2248,6 +2684,7 @@ impl OaiExtractor {
         }
         let resp = self
             .send_chat(
+                "judge_duplicates",
                 dedup_judge::JUDGE_SYSTEM_PROMPT,
                 &dedup_judge::user_prompt(pairs),
                 dedup_judge::JUDGE_MAX_TOKENS,
@@ -2299,8 +2736,28 @@ impl OaiExtractor {
                 .map_err(|e| Error::Ipc(format!("failed to serialize edges: {e}")))?
         );
 
-        let resp = self.send_chat(&system_text, &user_text, 1024).await?;
-        self.emit_token_usage(&resp);
+        let ceiling = resolve_max_tokens_ceiling();
+        let mut max_tokens = classify_max_tokens(edges.len(), 1024);
+        let mut truncation_retried = false;
+        let resp = loop {
+            let resp = self
+                .send_chat("classify_relations", &system_text, &user_text, max_tokens)
+                .await?;
+            self.emit_token_usage_for("classify", &resp);
+            // A response cut off by the output-token limit is never parsed as a complete result
+            // (issue #936): retry once with a larger limit, else report truncation.
+            if oai_finish_reason(&resp) == Some("length") {
+                match classify_retry_limit(max_tokens, ceiling, truncation_retried) {
+                    Some(next) => {
+                        truncation_retried = true;
+                        max_tokens = next;
+                        continue;
+                    }
+                    None => return Err(Error::ClassifyTruncated { max_tokens }),
+                }
+            }
+            break resp;
+        };
 
         let content = oai_message_content(&resp).ok_or_else(|| {
             Error::Ipc("classify_relations response missing message content".to_string())
@@ -2329,6 +2786,10 @@ impl OaiExtractor {
 }
 
 impl Extractor for OaiExtractor {
+    fn extraction_identity(&self) -> Option<String> {
+        Some(format!("oai:{}", self.model))
+    }
+
     fn extract<'a>(
         &'a self,
         opts: ExtractOptions<'a>,
@@ -2376,13 +2837,131 @@ enum OaiChatOutcome<T> {
     /// needed to isolate the JSON payload (i.e. the raw content wasn't already valid JSON
     /// on its own), `false` when the raw content parsed as-is. `dropped` is the count of
     /// per-item elements salvaged (dropped) during deserialization (#342 FR-001).
+    ///
+    /// `decoded_string_array` is `true` when the `entities`/`edges` array arrived as a
+    /// JSON-encoded string and was decoded by [`decode_string_array`] (#1056).
     Success {
         value: T,
         defensive_parse: bool,
         dropped: usize,
+        decoded_string_array: bool,
     },
     BudgetExhausted,
     ParseError(Error),
+}
+
+/// Next `max_tokens` for a truncated classification call (issue #936): one doubling retry, clamped
+/// to `ceiling`. `None` when the retry was already spent, or `current` is already at the ceiling
+/// (a larger request is impossible) — the caller then reports `Error::ClassifyTruncated`.
+fn classify_retry_limit(current: u32, ceiling: u32, already_retried: bool) -> Option<u32> {
+    if already_retried {
+        return None;
+    }
+    next_retry_max_tokens(current, ceiling)
+}
+
+/// Why an Anthropic Messages reply held no `text` block (issue #975). Carries only the
+/// `stop_reason` and the ordered block `type` names — never block contents, which may hold user
+/// content or model reasoning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NoTextBlock {
+    stop_reason: String,
+    block_types: Vec<String>,
+}
+
+impl NoTextBlock {
+    fn is_max_tokens(&self) -> bool {
+        self.stop_reason == "max_tokens"
+    }
+
+    /// The `Error::Ipc` for this miss. Keeps the historical "response missing content text"
+    /// wording and appends `stop_reason=… blocks=[…]`.
+    fn to_error(&self, call: &str) -> Error {
+        Error::Ipc(format!("{call} response missing content text ({self})"))
+    }
+}
+
+impl std::fmt::Display for NoTextBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "stop_reason={} blocks=[{}]",
+            self.stop_reason,
+            self.block_types.join(",")
+        )
+    }
+}
+
+/// Renders a provider-supplied identifier for diagnostics only when it is short and made of
+/// `[A-Za-z0-9_]`; anything else (missing, odd, or long) becomes `?` so arbitrary text can never
+/// leak through a `type` or `stop_reason` field.
+fn diagnostic_token(raw: Option<&str>, absent: &str) -> String {
+    match raw {
+        None => absent.to_string(),
+        Some(s)
+            if !s.is_empty()
+                && s.len() <= 32
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            s.to_string()
+        }
+        Some(_) => "?".to_string(),
+    }
+}
+
+/// The answer text of an Anthropic Messages reply: the first block with `type == "text"` and a
+/// string `text`, regardless of position. `thinking`, `redacted_thinking` and `tool_use` blocks
+/// are skipped (issue #975: Haiku 5.5 runs adaptive thinking when `thinking` is unset, so a reply
+/// can start with thinking blocks).
+fn anthropic_answer_text(resp: &Value) -> Result<&str, NoTextBlock> {
+    if let Some(text) = resp["content"].as_array().and_then(|blocks| {
+        blocks
+            .iter()
+            .filter(|b| b["type"].as_str() == Some("text"))
+            .find_map(|b| b["text"].as_str())
+    }) {
+        return Ok(text);
+    }
+    Err(NoTextBlock {
+        stop_reason: diagnostic_token(resp["stop_reason"].as_str(), "none"),
+        block_types: resp["content"]
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .map(|b| diagnostic_token(b["type"].as_str(), "?"))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+/// One-shot cap retry for a non-tool call whose reply had no text block because thinking spent the
+/// `max_tokens` budget (issue #975). When `miss` is a `max_tokens` stop, the retry is unspent and a
+/// larger cap fits under `ceiling`, rewrites `body["max_tokens"]` (the only change to the request)
+/// and returns `true`; the caller then re-sends. Otherwise returns `false` and the caller reports
+/// the miss.
+fn bump_max_tokens_after_thinking(
+    body: &mut Value,
+    miss: &NoTextBlock,
+    retried: &mut bool,
+    ceiling: u32,
+) -> bool {
+    if *retried || !miss.is_max_tokens() {
+        return false;
+    }
+    let Some(current) = body["max_tokens"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+    else {
+        return false;
+    };
+    let Some(next) = thinking_retry_max_tokens(current, ceiling) else {
+        return false;
+    };
+    *retried = true;
+    body["max_tokens"] = json!(next);
+    true
 }
 
 fn oai_finish_reason(resp: &Value) -> Option<&str> {
@@ -2409,13 +2988,22 @@ fn parse_oai_entity_response(resp: &Value) -> OaiChatOutcome<Vec<ExtractedEntity
     struct EntityPayload {
         entities: Vec<Value>,
     }
-    match serde_json::from_str::<EntityPayload>(json_str) {
+    // Parse to a `Value` first so the shared string-array repair can run (#1056). A syntax error
+    // here is still `Category::Syntax` (`malformed`); a shape error from `from_value` below is
+    // still `Category::Data` (`schema_invalid`).
+    let mut raw: Value = match serde_json::from_str(json_str) {
+        Ok(v) => v,
+        Err(e) => return OaiChatOutcome::ParseError(Error::Json(e)),
+    };
+    let decoded_string_array = decode_string_array(&mut raw, "entities");
+    match serde_json::from_value::<EntityPayload>(raw) {
         Ok(payload) => {
             let (entities, dropped) = salvage_items(payload.entities);
             OaiChatOutcome::Success {
                 value: entities,
                 defensive_parse,
                 dropped,
+                decoded_string_array,
             }
         }
         Err(e) => OaiChatOutcome::ParseError(Error::Json(e)),
@@ -2438,13 +3026,22 @@ fn parse_oai_edge_response(resp: &Value) -> OaiChatOutcome<Vec<ExtractedEdge>> {
     struct EdgePayload {
         edges: Vec<Value>,
     }
-    match serde_json::from_str::<EdgePayload>(json_str) {
+    // Parse to a `Value` first so the shared string-array repair can run (#1056). A syntax error
+    // here is still `Category::Syntax` (`malformed`); a shape error from `from_value` below is
+    // still `Category::Data` (`schema_invalid`).
+    let mut raw: Value = match serde_json::from_str(json_str) {
+        Ok(v) => v,
+        Err(e) => return OaiChatOutcome::ParseError(Error::Json(e)),
+    };
+    let decoded_string_array = decode_string_array(&mut raw, "edges");
+    match serde_json::from_value::<EdgePayload>(raw) {
         Ok(payload) => {
             let (edges, dropped) = salvage_items(payload.edges);
             OaiChatOutcome::Success {
                 value: edges,
                 defensive_parse,
                 dropped,
+                decoded_string_array,
             }
         }
         Err(e) => OaiChatOutcome::ParseError(Error::Json(e)),
@@ -2649,28 +3246,24 @@ mod tests {
     use super::*;
     use crate::telemetry::{CaptureSink, NoopSink};
 
-    // T015: Sonnet model uses prompt-caching path; non-Sonnet does not.
+    // #961: caching is model-independent and controlled only by the endpoint flag.
     #[test]
-    fn sonnet_model_detected_for_prompt_cache() {
+    fn system_block_cache_control_follows_flag_for_every_model() {
         let sink: Arc<dyn TelemetrySink> = Arc::new(NoopSink);
-        let sonnet = AnthropicExtractor::with_model(
-            "claude-sonnet-4-5-20251115".to_string(),
-            "key".to_string(),
-            Arc::clone(&sink),
-        );
-        let haiku = AnthropicExtractor::with_model(
-            "claude-haiku-4-5-20251001".to_string(),
-            "key".to_string(),
-            Arc::clone(&sink),
-        );
-        assert!(
-            sonnet.is_sonnet(),
-            "sonnet model name should trigger prompt-cache path"
-        );
-        assert!(
-            !haiku.is_sonnet(),
-            "haiku model name should not trigger prompt-cache path"
-        );
+        for model in ["claude-haiku-5-5", "claude-sonnet-4-6", "some-other-model"] {
+            let on =
+                AnthropicExtractor::with_model(model.to_string(), "k".to_string(), sink.clone());
+            let v = on.system_block("sys");
+            assert_eq!(v[0]["text"], "sys");
+            assert_eq!(v[0]["cache_control"]["type"], "ephemeral");
+
+            let mut cfg = AnthropicEndpointConfig::default_with_key("k".to_string());
+            cfg.prompt_caching = false;
+            let off =
+                AnthropicExtractor::with_model(model.to_string(), "k".to_string(), sink.clone())
+                    .with_endpoint_config(cfg);
+            assert_eq!(off.system_block("sys"), json!("sys"));
+        }
     }
 
     #[test]
@@ -2761,7 +3354,9 @@ mod tests {
         });
 
         match parse_entity_response(resp) {
-            EntityOutcome::Success { entities, dropped } => {
+            EntityOutcome::Success {
+                entities, dropped, ..
+            } => {
                 assert_eq!(entities.len(), 101);
                 assert_eq!(dropped, 0);
             }
@@ -2794,7 +3389,9 @@ mod tests {
         });
 
         match parse_entity_response(resp) {
-            EntityOutcome::Success { entities, dropped } => {
+            EntityOutcome::Success {
+                entities, dropped, ..
+            } => {
                 assert_eq!(entities.len(), 2, "the 2 well-formed entities must be kept");
                 assert_eq!(
                     dropped, 1,
@@ -2831,7 +3428,9 @@ mod tests {
         });
 
         match parse_entity_response(resp) {
-            EntityOutcome::Success { entities, dropped } => {
+            EntityOutcome::Success {
+                entities, dropped, ..
+            } => {
                 assert_eq!(entities.len(), 1, "only the well-formed entity is kept");
                 assert_eq!(
                     dropped, 2,
@@ -2906,7 +3505,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1);
                 assert_eq!(dropped, 0);
                 assert_eq!(edges[0].source_name, "Alice");
@@ -2975,7 +3574,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1, "the 1 well-formed edge must be kept");
                 assert_eq!(
                     dropped, 1,
@@ -3011,7 +3610,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1, "only the well-formed edge is kept");
                 assert_eq!(
                     dropped, 2,
@@ -3048,7 +3647,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1, "only the well-formed edge is kept");
                 assert_eq!(
                     dropped, 2,
@@ -3082,7 +3681,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 0);
                 assert_eq!(
                     dropped, 1,
@@ -3163,6 +3762,7 @@ mod tests {
                 value: entities,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(entities.len(), 1);
                 assert_eq!(dropped, 0);
@@ -3189,6 +3789,7 @@ mod tests {
                 value: entities,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(entities.len(), 1);
                 assert_eq!(dropped, 0);
@@ -3314,6 +3915,7 @@ mod tests {
                 value: edges,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(edges.len(), 1);
                 assert_eq!(dropped, 0);
@@ -3568,6 +4170,482 @@ mod tests {
         assert_eq!(captured_authorization(&headers), None);
     }
 
+    // ── #1056: string-encoded entities/edges array ──────────────────────────────────────────
+
+    fn string_array_entities() -> Value {
+        json!([
+            {"name": "Alice", "entity_type": "Person", "summary": "A person"},
+            {"name": "Acme", "entity_type": "Organization", "summary": "A company"}
+        ])
+    }
+
+    fn string_array_edges() -> Value {
+        json!([
+            {"source_name": "Alice", "target_name": "Acme", "fact": "Alice works at Acme", "relation_type": "works_at"}
+        ])
+    }
+
+    /// Values for `entities`/`edges` that are strings but must NOT be repaired.
+    fn non_repairable_strings() -> Vec<(&'static str, String)> {
+        vec![
+            ("object", r#"{"name": "Alice"}"#.to_string()),
+            ("invalid json", "[{not json".to_string()),
+            ("number", "42".to_string()),
+            ("null", "null".to_string()),
+            ("bool", "true".to_string()),
+            ("empty string", String::new()),
+            ("prose", "here you go: []".to_string()),
+            (
+                "double encoded",
+                serde_json::to_string(&serde_json::to_string(&string_array_entities()).unwrap())
+                    .unwrap(),
+            ),
+        ]
+    }
+
+    fn anthropic_resp(tool: &str, key: &str, value: Value) -> Value {
+        json!({
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "toolu_x", "name": tool, "input": {key: value}}]
+        })
+    }
+
+    fn oai_resp(key: &str, value: Value) -> Value {
+        json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": json!({key: value}).to_string()}
+            }]
+        })
+    }
+
+    #[test]
+    fn decode_string_array_decodes_a_string_encoded_array_once() {
+        let arr = string_array_entities();
+        let mut payload = json!({"entities": arr.to_string()});
+        assert!(decode_string_array(&mut payload, "entities"));
+        assert_eq!(payload["entities"], arr);
+
+        let mut padded = json!({"entities": format!("  \n{}\t ", arr)});
+        assert!(decode_string_array(&mut padded, "entities"));
+        assert_eq!(padded["entities"], arr);
+
+        let mut empty = json!({"edges": "[]"});
+        assert!(decode_string_array(&mut empty, "edges"));
+        assert_eq!(empty["edges"], json!([]));
+    }
+
+    #[test]
+    fn decode_string_array_leaves_non_repairable_values_untouched() {
+        for (label, text) in non_repairable_strings() {
+            let mut payload = json!({"entities": text.clone()});
+            assert!(!decode_string_array(&mut payload, "entities"), "{label}");
+            assert_eq!(payload["entities"], Value::String(text), "{label}");
+        }
+    }
+
+    #[test]
+    fn decode_string_array_is_a_noop_for_arrays_missing_keys_and_non_objects() {
+        let mut real = json!({"entities": [1, 2]});
+        assert!(!decode_string_array(&mut real, "entities"));
+        assert_eq!(real, json!({"entities": [1, 2]}));
+
+        let mut missing = json!({"other": "[]"});
+        assert!(!decode_string_array(&mut missing, "entities"));
+        assert_eq!(missing, json!({"other": "[]"}));
+
+        let mut null = json!({"entities": null});
+        assert!(!decode_string_array(&mut null, "entities"));
+
+        // Must not panic on a non-object payload (indexing would).
+        for mut v in [json!("[]"), json!([1]), json!(null), json!(7)] {
+            let before = v.clone();
+            assert!(!decode_string_array(&mut v, "entities"));
+            assert_eq!(v, before);
+        }
+
+        // Only the named key is repaired.
+        let mut other = json!({"entities": "[]", "edges": "[]"});
+        assert!(decode_string_array(&mut other, "edges"));
+        assert_eq!(other["entities"], json!("[]"));
+    }
+
+    #[test]
+    fn parse_entity_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_entities();
+        let plain =
+            parse_entity_response(anthropic_resp("extract_entities", "entities", arr.clone()));
+        let encoded = parse_entity_response(anthropic_resp(
+            "extract_entities",
+            "entities",
+            Value::String(arr.to_string()),
+        ));
+        match (plain, encoded) {
+            (
+                EntityOutcome::Success {
+                    entities: pe,
+                    dropped: pd,
+                    decoded_string_array: pf,
+                },
+                EntityOutcome::Success {
+                    entities: ee,
+                    dropped: ed,
+                    decoded_string_array: ef,
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 2);
+                assert_eq!((pd, ed), (0, 0));
+                assert!(!pf, "plain array must not be flagged");
+                assert!(ef, "string-encoded array must be flagged");
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn parse_edge_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_edges();
+        let plain = parse_edge_response(anthropic_resp("extract_edges", "edges", arr.clone()));
+        let encoded = parse_edge_response(anthropic_resp(
+            "extract_edges",
+            "edges",
+            Value::String(arr.to_string()),
+        ));
+        match (plain, encoded) {
+            (
+                EdgeOutcome::Success {
+                    edges: pe,
+                    decoded_string_array: pf,
+                    ..
+                },
+                EdgeOutcome::Success {
+                    edges: ee,
+                    decoded_string_array: ef,
+                    ..
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 1);
+                assert!(!pf);
+                assert!(ef);
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn parse_oai_entity_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_entities();
+        let plain = parse_oai_entity_response(&oai_resp("entities", arr.clone()));
+        let encoded =
+            parse_oai_entity_response(&oai_resp("entities", Value::String(arr.to_string())));
+        match (plain, encoded) {
+            (
+                OaiChatOutcome::Success {
+                    value: pe,
+                    decoded_string_array: pf,
+                    ..
+                },
+                OaiChatOutcome::Success {
+                    value: ee,
+                    decoded_string_array: ef,
+                    ..
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 2);
+                assert!(!pf);
+                assert!(ef);
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn parse_oai_edge_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_edges();
+        let plain = parse_oai_edge_response(&oai_resp("edges", arr.clone()));
+        let encoded = parse_oai_edge_response(&oai_resp("edges", Value::String(arr.to_string())));
+        match (plain, encoded) {
+            (
+                OaiChatOutcome::Success {
+                    value: pe,
+                    decoded_string_array: pf,
+                    ..
+                },
+                OaiChatOutcome::Success {
+                    value: ee,
+                    decoded_string_array: ef,
+                    ..
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 1);
+                assert!(!pf);
+                assert!(ef);
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn non_repairable_string_arrays_stay_schema_invalid_at_all_four_sites() {
+        for (label, text) in non_repairable_strings() {
+            let v = Value::String(text);
+            let errs = [
+                match parse_entity_response(anthropic_resp(
+                    "extract_entities",
+                    "entities",
+                    v.clone(),
+                )) {
+                    EntityOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: anthropic entities must fail"),
+                },
+                match parse_edge_response(anthropic_resp("extract_edges", "edges", v.clone())) {
+                    EdgeOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: anthropic edges must fail"),
+                },
+                match parse_oai_entity_response(&oai_resp("entities", v.clone())) {
+                    OaiChatOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: oai entities must fail"),
+                },
+                match parse_oai_edge_response(&oai_resp("edges", v.clone())) {
+                    OaiChatOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: oai edges must fail"),
+                },
+            ];
+            for e in errs {
+                assert_eq!(classify_parse_failure(&e), "schema_invalid", "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn fenced_array_inside_the_string_is_not_decoded() {
+        // Only the Anthropic sites are exercised: at the OAI sites a fence *inside* the payload
+        // string confuses the pre-existing outer `extract_json_block` (unchanged by #1056).
+        let v = Value::String("```json\n[]\n```".to_string());
+        match parse_entity_response(anthropic_resp("extract_entities", "entities", v.clone())) {
+            EntityOutcome::ParseError(e) => {
+                assert_eq!(classify_parse_failure(&e), "schema_invalid")
+            }
+            _ => panic!("expected ParseError"),
+        }
+        match parse_edge_response(anthropic_resp("extract_edges", "edges", v)) {
+            EdgeOutcome::ParseError(e) => assert_eq!(classify_parse_failure(&e), "schema_invalid"),
+            _ => panic!("expected ParseError"),
+        }
+    }
+
+    #[test]
+    fn oai_non_json_content_is_still_malformed() {
+        let resp =
+            json!({"choices": [{"finish_reason": "stop", "message": {"content": "not json"}}]});
+        match parse_oai_entity_response(&resp) {
+            OaiChatOutcome::ParseError(e) => assert_eq!(classify_parse_failure(&e), "malformed"),
+            _ => panic!("expected ParseError"),
+        }
+        match parse_oai_edge_response(&resp) {
+            OaiChatOutcome::ParseError(e) => assert_eq!(classify_parse_failure(&e), "malformed"),
+            _ => panic!("expected ParseError"),
+        }
+    }
+
+    #[test]
+    fn string_encoded_array_with_one_malformed_item_is_salvaged() {
+        let entities = json!([
+            {"name": "Alice", "entity_type": "Person", "summary": "A person"},
+            {"entity_type": "Mission", "summary": "no name"},
+            {"name": "Acme", "entity_type": "Organization", "summary": "A company"}
+        ]);
+        let edges = json!([
+            {"source_name": "Alice", "target_name": "Acme", "fact": "f", "relation_type": "works_at"},
+            {"target_name": "Acme", "fact": "no source"}
+        ]);
+        let enc = |v: &Value| Value::String(v.to_string());
+
+        match parse_entity_response(anthropic_resp(
+            "extract_entities",
+            "entities",
+            enc(&entities),
+        )) {
+            EntityOutcome::Success {
+                entities,
+                dropped,
+                decoded_string_array,
+            } => {
+                assert_eq!((entities.len(), dropped), (2, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+        match parse_edge_response(anthropic_resp("extract_edges", "edges", enc(&edges))) {
+            EdgeOutcome::Success {
+                edges,
+                dropped,
+                decoded_string_array,
+            } => {
+                assert_eq!((edges.len(), dropped), (1, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+        match parse_oai_entity_response(&oai_resp("entities", enc(&entities))) {
+            OaiChatOutcome::Success {
+                value,
+                dropped,
+                decoded_string_array,
+                ..
+            } => {
+                assert_eq!((value.len(), dropped), (2, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+        match parse_oai_edge_response(&oai_resp("edges", enc(&edges))) {
+            OaiChatOutcome::Success {
+                value,
+                dropped,
+                decoded_string_array,
+                ..
+            } => {
+                assert_eq!((value.len(), dropped), (1, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+    }
+
+    #[test]
+    fn parse_oai_fenced_response_with_string_encoded_array_sets_both_flags() {
+        let inner = json!({"entities": string_array_entities().to_string()}).to_string();
+        let resp = json!({"choices": [{
+            "finish_reason": "stop",
+            "message": {"content": format!("```json\n{inner}\n```")}
+        }]});
+        match parse_oai_entity_response(&resp) {
+            OaiChatOutcome::Success {
+                value,
+                defensive_parse,
+                decoded_string_array,
+                ..
+            } => {
+                assert_eq!(value.len(), 2);
+                assert!(defensive_parse);
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+    }
+
+    fn repair_events(sink: &CaptureSink) -> Vec<(String, String)> {
+        sink.events()
+            .iter()
+            .filter_map(|e| match e {
+                TelemetryEvent::StructuredOutputRepair {
+                    call_type, repair, ..
+                } => Some((call_type.clone(), repair.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn do_extract_entities_emits_repair_event_for_string_encoded_array() {
+        let content = json!({"entities": string_array_entities().to_string()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let (entities, dropped) = extractor
+            .do_extract_entities(&test_extract_options())
+            .await
+            .unwrap();
+        assert_eq!((entities.len(), dropped), (2, 0));
+
+        assert_eq!(
+            repair_events(&sink),
+            vec![("entities".to_string(), "decoded_string_array".to_string())]
+        );
+        assert!(sink.events().iter().any(|e| matches!(
+            e,
+            TelemetryEvent::StructuredOutputParse { call_type, outcome, .. }
+                if call_type == "entities" && outcome == "clean"
+        )));
+    }
+
+    #[tokio::test]
+    async fn do_extract_entities_repair_and_salvage_are_both_reported() {
+        let arr = json!([
+            {"name": "Alice", "entity_type": "Person", "summary": "A person"},
+            {"entity_type": "Mission", "summary": "no name"}
+        ]);
+        let content = json!({"entities": arr.to_string()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let (entities, dropped) = extractor
+            .do_extract_entities(&test_extract_options())
+            .await
+            .unwrap();
+        assert_eq!((entities.len(), dropped), (1, 1));
+
+        assert_eq!(repair_events(&sink).len(), 1);
+        assert!(sink.events().iter().any(|e| matches!(
+            e,
+            TelemetryEvent::StructuredOutputParse { outcome, .. } if outcome == "salvaged"
+        )));
+    }
+
+    #[tokio::test]
+    async fn do_extract_entities_emits_no_repair_event_for_plain_array() {
+        let content = json!({"entities": string_array_entities()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        extractor
+            .do_extract_entities(&test_extract_options())
+            .await
+            .unwrap();
+        assert!(repair_events(&sink).is_empty());
+    }
+
+    #[tokio::test]
+    async fn do_extract_edges_emits_repair_event_for_string_encoded_array() {
+        let content = json!({"edges": string_array_edges().to_string()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let (edges, dropped) = extractor
+            .do_extract_edges(&test_extract_options(), &["Alice".to_string()])
+            .await
+            .unwrap();
+        assert_eq!((edges.len(), dropped), (1, 0));
+
+        assert_eq!(
+            repair_events(&sink),
+            vec![("edges".to_string(), "decoded_string_array".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn do_extract_edges_emits_no_repair_event_for_plain_array() {
+        let content = json!({"edges": string_array_edges()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        extractor
+            .do_extract_edges(&test_extract_options(), &["Alice".to_string()])
+            .await
+            .unwrap();
+        assert!(repair_events(&sink).is_empty());
+    }
+
     fn test_extract_options() -> ExtractOptions<'static> {
         ExtractOptions {
             episode_body: "Alice works at Acme Corp.",
@@ -3732,6 +4810,7 @@ mod tests {
                 value: entities,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(entities.len(), 2, "no entities should be dropped");
                 assert_eq!(dropped, 0);
@@ -3857,12 +4936,12 @@ mod tests {
         )));
     }
 
-    // FR-001: the extract_edges tool schema constrains source_name/target_name to an enum
-    // built from the batch's sanitized entity names.
+    // FR-001: by default the extract_edges tool schema constrains source_name/target_name to an
+    // enum built from the batch's sanitized entity names.
     #[test]
     fn build_edge_tool_schema_enum_contains_exactly_sanitized_names() {
         let names = vec!["Alice".to_string(), "Acme Corp".to_string()];
-        let schema = build_edge_tool_schema(&names);
+        let schema = build_edge_tool_schema(Some(&names));
 
         let source_enum = schema["input_schema"]["properties"]["edges"]["items"]["properties"]
             ["source_name"]["enum"]
@@ -3877,6 +4956,17 @@ mod tests {
         let target_names: Vec<&str> = target_enum.iter().filter_map(|v| v.as_str()).collect();
         assert_eq!(source_names, vec!["Alice", "Acme Corp"]);
         assert_eq!(target_names, vec!["Alice", "Acme Corp"]);
+    }
+
+    // #961: the opt-in stable tool has plain-string endpoints and is constant.
+    #[test]
+    fn build_edge_tool_schema_stable_has_plain_string_endpoints_and_is_constant() {
+        let a = build_edge_tool_schema(None);
+        let b = build_edge_tool_schema(None);
+        assert_eq!(a.to_string(), b.to_string());
+        let props = &a["input_schema"]["properties"]["edges"]["items"]["properties"];
+        assert_eq!(props["source_name"], json!({"type": "string"}));
+        assert_eq!(props["target_name"], json!({"type": "string"}));
     }
 
     #[tokio::test]
@@ -4008,5 +5098,902 @@ mod tests {
     fn unconfigured_extractor_reports_not_configured() {
         assert!(!UnconfiguredExtractor.is_configured());
         assert!(MockExtractor.is_configured());
+    }
+
+    // ── Classification truncation recovery (issue #936) ───────────────────────
+
+    /// Stub HTTP server that answers each incoming connection with the next queued body (each
+    /// response closes the connection, so one request == one connection) and records every
+    /// request body as parsed JSON. Returns `(url, captured_request_bodies, handle)`.
+    async fn spawn_sequenced_stub_http_server(
+        bodies: Vec<String>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_in = std::sync::Arc::clone(&captured);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            for body in bodies {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = BufReader::new(read_half);
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).await.unwrap_or(0);
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut buf = vec![0u8; content_length];
+                reader.read_exact(&mut buf).await.ok();
+                if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+                    captured_in.lock().unwrap().push(v);
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                write_half.write_all(response.as_bytes()).await.ok();
+            }
+        });
+        (
+            format!("http://{addr}/v1/chat/completions"),
+            captured,
+            handle,
+        )
+    }
+
+    fn oai_body_with_finish(content: &str, finish: &str) -> String {
+        json!({
+            "choices": [{"finish_reason": finish, "message": {"content": content}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+        .to_string()
+    }
+
+    fn anthropic_body_with_stop(text: &str, stop: &str) -> String {
+        json!({
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": stop,
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        })
+        .to_string()
+    }
+
+    fn classify_roles(sink: &CaptureSink) -> Vec<String> {
+        sink.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                TelemetryEvent::TokenUsage { role, .. } => Some(role),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn request_max_tokens(req: &Value) -> u64 {
+        req["max_tokens"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn classify_retry_limit_doubles_once_within_ceiling() {
+        assert_eq!(classify_retry_limit(864, 32_768, false), Some(1728));
+        // Clamped to the ceiling.
+        assert_eq!(classify_retry_limit(3_000, 4_096, false), Some(4_096));
+        // Already at the ceiling: no larger request is possible.
+        assert_eq!(classify_retry_limit(4_096, 4_096, false), None);
+        // The single retry is spent.
+        assert_eq!(classify_retry_limit(864, 32_768, true), None);
+    }
+
+    fn fifty_entities() -> Vec<(String, String)> {
+        (0..50)
+            .map(|i| (format!("Entity{i}"), format!("summary {i}")))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn oai_classify_entities_retries_truncated_response_with_larger_limit() {
+        let ok = r#"{"types": ["Person", "Place"]}"#;
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish(r#"{"types": ["Per"#, "length"),
+            oai_body_with_finish(ok, "stop"),
+        ])
+        .await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let got = extractor
+            .do_classify_entities(&[("A", "a"), ("B", "b")], None)
+            .await
+            .unwrap();
+        assert_eq!(got, vec!["Person", "Place"]);
+
+        let reqs = reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let first = request_max_tokens(&reqs[0]);
+        let second = request_max_tokens(&reqs[1]);
+        assert!(second > first);
+        assert!(second <= u64::from(resolve_max_tokens_ceiling()));
+        assert_eq!(classify_roles(&sink), vec!["classify", "classify"]);
+    }
+
+    #[tokio::test]
+    async fn oai_classify_entities_truncated_twice_is_classify_truncated() {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish(r#"{"types": ["Per"#, "length"),
+            oai_body_with_finish(r#"{"types": ["Person", "Pl"#, "length"),
+        ])
+        .await;
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::new(NoopSink) as _);
+
+        let err = extractor
+            .do_classify_entities(&[("A", "a"), ("B", "b")], None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ClassifyTruncated { .. }), "{err:?}");
+        // Exactly one retry, never a third request.
+        assert_eq!(reqs.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn oai_classify_entities_full_batch_requests_more_than_512_tokens() {
+        let owned = fifty_entities();
+        let entities: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .collect();
+        let types = vec!["Person"; 50];
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![oai_body_with_finish(
+            &json!({"types": types}).to_string(),
+            "stop",
+        )])
+        .await;
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::new(NoopSink) as _);
+
+        let got = extractor
+            .do_classify_entities(&entities, None)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 50);
+        let first = request_max_tokens(&reqs.lock().unwrap()[0]);
+        assert!(
+            first > 512,
+            "full batch must exceed the old fixed 512, got {first}"
+        );
+        assert!(first <= u64::from(resolve_max_tokens_ceiling()));
+    }
+
+    #[tokio::test]
+    async fn oai_classify_relations_retries_then_fails_when_still_truncated() {
+        let allowed = vec![("WORKS_AT".to_string(), None)];
+        // Retry succeeds.
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish(r#"{"types": ["WOR"#, "length"),
+            oai_body_with_finish(r#"{"types": ["WORKS_AT"]}"#, "stop"),
+        ])
+        .await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+        let got = extractor
+            .do_classify_relations(&[("Alice works at Acme", "")], &allowed)
+            .await
+            .unwrap();
+        assert_eq!(got, vec!["WORKS_AT"]);
+        {
+            let reqs = reqs.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(request_max_tokens(&reqs[1]) > request_max_tokens(&reqs[0]));
+        }
+        assert_eq!(classify_roles(&sink), vec!["classify", "classify"]);
+
+        // Truncated on both attempts.
+        let (url, _reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            oai_body_with_finish("{", "length"),
+            oai_body_with_finish("{", "length"),
+        ])
+        .await;
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::new(NoopSink) as _);
+        let err = extractor
+            .do_classify_relations(&[("Alice works at Acme", "")], &allowed)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ClassifyTruncated { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn anthropic_classify_entities_retries_on_stop_reason_max_tokens() {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            anthropic_body_with_stop(r#"["Per"#, "max_tokens"),
+            anthropic_body_with_stop(r#"["Person", "Place"]"#, "end_turn"),
+        ])
+        .await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = AnthropicExtractor::with_url(
+            "test-model".to_string(),
+            "key".to_string(),
+            url,
+            Arc::clone(&sink) as _,
+        );
+
+        let got = extractor
+            .do_classify_entities(&[("A", "a"), ("B", "b")], None)
+            .await
+            .unwrap();
+        assert_eq!(got, vec!["Person", "Place"]);
+
+        let reqs = reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let (first, second) = (request_max_tokens(&reqs[0]), request_max_tokens(&reqs[1]));
+        assert!(second > first && second <= u64::from(resolve_max_tokens_ceiling()));
+        assert_eq!(classify_roles(&sink), vec!["classify", "classify"]);
+    }
+
+    #[tokio::test]
+    async fn anthropic_classify_relations_truncated_twice_is_classify_truncated() {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(vec![
+            anthropic_body_with_stop(r#"["WOR"#, "max_tokens"),
+            anthropic_body_with_stop(r#"["WORKS_AT", "WO"#, "max_tokens"),
+        ])
+        .await;
+        let extractor = AnthropicExtractor::with_url(
+            "test-model".to_string(),
+            "key".to_string(),
+            url,
+            Arc::new(NoopSink) as _,
+        );
+        let allowed = vec![("WORKS_AT".to_string(), None)];
+        let err = extractor
+            .do_classify_relations(&[("a", ""), ("b", "")], &allowed)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ClassifyTruncated { .. }), "{err:?}");
+        assert_eq!(reqs.lock().unwrap().len(), 2);
+    }
+    // ── Haiku 5.5: read the answer by block type (issue #975) ─────────────────
+
+    const THINKING_SENTINEL: &str = "SENTINEL-THINKING-CONTENT-DO-NOT-LEAK";
+
+    fn thinking_block() -> Value {
+        json!({"type": "thinking", "thinking": THINKING_SENTINEL, "signature": "sig"})
+    }
+
+    fn text_block(text: &str) -> Value {
+        json!({"type": "text", "text": text})
+    }
+
+    fn anthropic_body_blocks(blocks: Vec<Value>, stop: &str) -> String {
+        json!({
+            "content": blocks,
+            "stop_reason": stop,
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        })
+        .to_string()
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Site {
+        Consolidate,
+        Judge,
+        ClassifyEntities,
+        ClassifyRelations,
+    }
+
+    const ALL_SITES: [Site; 4] = [
+        Site::Consolidate,
+        Site::Judge,
+        Site::ClassifyEntities,
+        Site::ClassifyRelations,
+    ];
+
+    impl Site {
+        /// The answer text each site parses into `expected_ok`.
+        fn answer(self) -> &'static str {
+            match self {
+                Site::Consolidate => r#"{"summary": "Merged."}"#,
+                Site::Judge => r#"{"verdicts":[{"id":0,"duplicate":true}]}"#,
+                Site::ClassifyEntities => r#"["Person"]"#,
+                Site::ClassifyRelations => r#"["WORKS_AT"]"#,
+            }
+        }
+
+        fn expected_ok(self) -> &'static str {
+            match self {
+                Site::Consolidate => "Merged.",
+                Site::Judge => "Duplicate",
+                Site::ClassifyEntities => "Person",
+                Site::ClassifyRelations => "WORKS_AT",
+            }
+        }
+
+        fn initial_max_tokens(self) -> u64 {
+            match self {
+                Site::Consolidate => 512,
+                Site::Judge => u64::from(dedup_judge::JUDGE_MAX_TOKENS),
+                Site::ClassifyEntities => u64::from(classify_max_tokens(1, 512)),
+                Site::ClassifyRelations => u64::from(classify_max_tokens(1, 1024)),
+            }
+        }
+
+        /// The cap the (single) retry should ask for, from `first`.
+        fn expected_retry_max_tokens(self, first: u64) -> u64 {
+            let ceiling = u64::from(resolve_max_tokens_ceiling());
+            match self {
+                Site::Consolidate | Site::Judge => (first * 4).min(ceiling),
+                Site::ClassifyEntities | Site::ClassifyRelations => (first * 2).min(ceiling),
+            }
+        }
+
+        fn label(self) -> &'static str {
+            match self {
+                Site::Consolidate => "consolidate_summary",
+                Site::Judge => "judge_duplicates",
+                Site::ClassifyEntities => "classify_entities",
+                Site::ClassifyRelations => "classify_relations",
+            }
+        }
+    }
+
+    /// Runs one non-tool call against queued canned replies; returns the outcome rendered to a
+    /// comparable string and every captured request body.
+    async fn run_site(site: Site, bodies: Vec<String>) -> (Result<String, Error>, Vec<Value>) {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(bodies).await;
+        let extractor = AnthropicExtractor::with_url(
+            "test-model".to_string(),
+            "key".to_string(),
+            url,
+            Arc::new(NoopSink) as _,
+        );
+        let out = match site {
+            Site::Consolidate => {
+                extractor
+                    .do_consolidate_summary("Alice", "old summary", "new fact")
+                    .await
+            }
+            Site::Judge => extractor
+                .do_judge_duplicates(&judge_pairs(1))
+                .await
+                .map(|v| format!("{:?}", v[0])),
+            Site::ClassifyEntities => extractor
+                .do_classify_entities(&[("A", "a")], None)
+                .await
+                .map(|v| v.join(",")),
+            Site::ClassifyRelations => extractor
+                .do_classify_relations(
+                    &[("Alice works at Acme", "")],
+                    &[("WORKS_AT".to_string(), None)],
+                )
+                .await
+                .map(|v| v.join(",")),
+        };
+        let captured = reqs.lock().unwrap().clone();
+        (out, captured)
+    }
+
+    #[test]
+    fn answer_text_selects_first_text_block_by_type() {
+        let resp = json!({"content": [
+            thinking_block(),
+            {"type": "redacted_thinking", "data": "xx"},
+            text_block("first"),
+            text_block("second"),
+        ]});
+        assert_eq!(anthropic_answer_text(&resp).unwrap(), "first");
+        let resp = json!({"content": [text_block("only")]});
+        assert_eq!(anthropic_answer_text(&resp).unwrap(), "only");
+    }
+
+    #[test]
+    fn answer_text_miss_names_stop_reason_and_block_types_without_contents() {
+        let resp = json!({
+            "stop_reason": "max_tokens",
+            "content": [thinking_block(), {"type": "redacted_thinking", "data": "SECRET"}]
+        });
+        let miss = anthropic_answer_text(&resp).unwrap_err();
+        assert_eq!(
+            miss.to_string(),
+            "stop_reason=max_tokens blocks=[thinking,redacted_thinking]"
+        );
+        let msg = miss.to_error("x").to_string();
+        assert!(
+            !msg.contains(THINKING_SENTINEL) && !msg.contains("SECRET"),
+            "{msg}"
+        );
+        assert!(msg.contains("missing content text"), "{msg}");
+    }
+
+    #[test]
+    fn answer_text_miss_handles_absent_empty_and_odd_shapes() {
+        for resp in [json!({}), json!({"content": []}), json!({"content": "str"})] {
+            assert_eq!(
+                anthropic_answer_text(&resp).unwrap_err().to_string(),
+                "stop_reason=none blocks=[]"
+            );
+        }
+        // A text-typed block without a string `text` is not an answer; odd types are masked.
+        let resp = json!({
+            "stop_reason": "has spaces & secrets",
+            "content": [{"type": "text"}, {"type": "weird type!"}, {"x": 1}]
+        });
+        assert_eq!(
+            anthropic_answer_text(&resp).unwrap_err().to_string(),
+            "stop_reason=? blocks=[text,?,?]"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_read_text_after_thinking_blocks() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![anthropic_body_blocks(
+                    vec![thinking_block(), text_block(site.answer())],
+                    "end_turn",
+                )],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_text_only_reply_is_unchanged_and_first_request_shape_is_kept() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![anthropic_body_blocks(
+                    vec![text_block(site.answer())],
+                    "end_turn",
+                )],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 1, "{site:?}");
+            let first = reqs[0].as_object().unwrap();
+            let mut keys: Vec<&str> = first.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["max_tokens", "messages", "model", "system"],
+                "{site:?}"
+            );
+            assert_eq!(
+                request_max_tokens(&reqs[0]),
+                site.initial_max_tokens(),
+                "{site:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_retry_once_with_larger_cap_when_thinking_ate_the_budget() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                    anthropic_body_blocks(
+                        vec![thinking_block(), text_block(site.answer())],
+                        "end_turn",
+                    ),
+                ],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 2, "{site:?}");
+            let (first, second) = (request_max_tokens(&reqs[0]), request_max_tokens(&reqs[1]));
+            assert_eq!(first, site.initial_max_tokens(), "{site:?}");
+            assert!(second > first, "{site:?}");
+            assert!(
+                second <= u64::from(resolve_max_tokens_ceiling()),
+                "{site:?}"
+            );
+            assert_eq!(second, site.expected_retry_max_tokens(first), "{site:?}");
+            // Only `max_tokens` differs between the two bodies.
+            let (mut a, mut b) = (reqs[0].clone(), reqs[1].clone());
+            a["max_tokens"] = json!(0);
+            b["max_tokens"] = json!(0);
+            assert_eq!(a, b, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_error_names_stop_reason_and_blocks_after_one_retry() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                    anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                    // A third reply must never be requested.
+                    anthropic_body_blocks(vec![text_block(site.answer())], "end_turn"),
+                ],
+            )
+            .await;
+            let err = out.unwrap_err();
+            assert!(matches!(err, Error::Ipc(_)), "{site:?}: {err:?}");
+            let msg = err.to_string();
+            assert!(msg.contains(site.label()), "{site:?}: {msg}");
+            assert!(
+                msg.contains("stop_reason=max_tokens blocks=[thinking]"),
+                "{site:?}: {msg}"
+            );
+            assert!(!msg.contains(THINKING_SENTINEL), "{site:?}: {msg}");
+            assert_eq!(reqs.len(), 2, "{site:?}: exactly one retry");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_tool_calls_do_not_retry_when_missing_text_is_not_a_max_tokens_stop() {
+        for site in ALL_SITES {
+            let (out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![thinking_block()], "end_turn"),
+                    anthropic_body_blocks(vec![text_block(site.answer())], "end_turn"),
+                ],
+            )
+            .await;
+            let msg = out.unwrap_err().to_string();
+            assert!(
+                msg.contains("stop_reason=end_turn blocks=[thinking]"),
+                "{site:?}: {msg}"
+            );
+            assert_eq!(reqs.len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn consolidate_and_judge_truncated_answer_with_text_is_not_retried() {
+        // A `max_tokens` reply that *has* a text block keeps today's behaviour: no new retry.
+        for site in [Site::Consolidate, Site::Judge] {
+            let (_out, reqs) = run_site(
+                site,
+                vec![
+                    anthropic_body_blocks(vec![text_block("{\"summary\": \"cut")], "max_tokens"),
+                    anthropic_body_blocks(vec![text_block(site.answer())], "end_turn"),
+                ],
+            )
+            .await;
+            assert_eq!(reqs.len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn classify_truncated_answer_with_text_stays_classify_truncated() {
+        let (out, reqs) = run_site(
+            Site::ClassifyEntities,
+            vec![
+                anthropic_body_blocks(vec![text_block(r#"["Per"#)], "max_tokens"),
+                anthropic_body_blocks(vec![text_block(r#"["Person", "Pl"#)], "max_tokens"),
+            ],
+        )
+        .await;
+        assert!(matches!(out.unwrap_err(), Error::ClassifyTruncated { .. }));
+        assert_eq!(reqs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn consolidation_failure_error_is_what_the_caller_falls_back_on() {
+        // `consolidation::finish_consolidation` degrades any non-`Config` consolidation error to
+        // `fallback_merge` and logs `{e}`; assert the error is that kind and carries the diagnostic suffix.
+        let (out, _reqs) = run_site(
+            Site::Consolidate,
+            vec![
+                anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+                anthropic_body_blocks(vec![thinking_block()], "max_tokens"),
+            ],
+        )
+        .await;
+        let err = out.unwrap_err();
+        assert!(!matches!(err, Error::Config(_)));
+        assert!(err
+            .to_string()
+            .contains("stop_reason=max_tokens blocks=[thinking]"));
+        let merged = crate::summary_merge::fallback_merge("old summary", "new fact");
+        assert!(!merged.is_empty());
+    }
+
+    // ── Short-answer calls on thinking-by-default models (issue #991) ────────────────────────
+
+    const BEDROCK_HAIKU_5_5: &str = "us.anthropic.claude-haiku-5-5-20260101-v1:0";
+
+    /// Like [`run_site`], with an explicit model, effort setting and telemetry sink.
+    async fn run_site_for(
+        site: Site,
+        model: &str,
+        effort: ShortCallEffort,
+        bodies: Vec<String>,
+    ) -> (Result<String, Error>, Vec<Value>, Arc<CaptureSink>) {
+        let (url, reqs, _server) = spawn_sequenced_stub_http_server(bodies).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = AnthropicExtractor::with_url(
+            model.to_string(),
+            "key".to_string(),
+            url,
+            Arc::clone(&sink) as _,
+        )
+        .with_short_call_effort(effort);
+        let out = match site {
+            Site::Consolidate => {
+                extractor
+                    .do_consolidate_summary("Alice", "old summary", "new fact")
+                    .await
+            }
+            Site::Judge => extractor
+                .do_judge_duplicates(&judge_pairs(1))
+                .await
+                .map(|v| format!("{:?}", v[0])),
+            Site::ClassifyEntities => extractor
+                .do_classify_entities(&[("A", "a")], None)
+                .await
+                .map(|v| v.join(",")),
+            Site::ClassifyRelations => extractor
+                .do_classify_relations(
+                    &[("Alice works at Acme", "")],
+                    &[("WORKS_AT".to_string(), None)],
+                )
+                .await
+                .map(|v| v.join(",")),
+        };
+        let captured = reqs.lock().unwrap().clone();
+        (out, captured, sink)
+    }
+
+    fn ok_reply(site: Site) -> String {
+        anthropic_body_blocks(vec![text_block(site.answer())], "end_turn")
+    }
+
+    fn thinking_only_reply() -> String {
+        anthropic_body_blocks(vec![thinking_block()], "max_tokens")
+    }
+
+    fn cap_hit_calls(sink: &CaptureSink) -> Vec<String> {
+        sink.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                TelemetryEvent::ShortCallCapHit { call, .. } => Some(call),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn thinking_models_first_request_carries_low_effort_and_larger_cap() {
+        for model in ["claude-haiku-5-5", BEDROCK_HAIKU_5_5] {
+            for site in ALL_SITES {
+                let (out, reqs, _) =
+                    run_site_for(site, model, ShortCallEffort::Low, vec![ok_reply(site)]).await;
+                assert_eq!(out.unwrap(), site.expected_ok(), "{model} {site:?}");
+                assert_eq!(reqs.len(), 1, "{model} {site:?}");
+                assert_eq!(
+                    reqs[0]["output_config"],
+                    json!({"effort": "low"}),
+                    "{model} {site:?}"
+                );
+                assert!(reqs[0].get("thinking").is_none(), "{model} {site:?}");
+                let cap = request_max_tokens(&reqs[0]);
+                assert!(cap >= 2048, "{model} {site:?}: {cap}");
+                assert_eq!(cap, site.initial_max_tokens().max(2048), "{model} {site:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn non_thinking_models_first_request_is_unchanged() {
+        for model in ["claude-haiku-4-5", "claude-sonnet-4-6"] {
+            for site in ALL_SITES {
+                for effort in [ShortCallEffort::Low, ShortCallEffort::High] {
+                    let (out, reqs, _) =
+                        run_site_for(site, model, effort, vec![ok_reply(site)]).await;
+                    assert_eq!(out.unwrap(), site.expected_ok(), "{model} {site:?}");
+                    let first = reqs[0].as_object().unwrap();
+                    let mut keys: Vec<&str> = first.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    assert_eq!(keys, ["max_tokens", "messages", "model", "system"]);
+                    assert_eq!(
+                        request_max_tokens(&reqs[0]),
+                        site.initial_max_tokens(),
+                        "{model} {site:?}"
+                    );
+                    // Byte-identical to the request an unrecognised model sends.
+                    let (_, control, _) =
+                        run_site_for(site, "test-model", effort, vec![ok_reply(site)]).await;
+                    let (mut a, mut b) = (reqs[0].clone(), control[0].clone());
+                    a["model"] = json!("");
+                    b["model"] = json!("");
+                    assert_eq!(a, b, "{model} {site:?}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn effort_setting_selects_output_config_but_keeps_larger_cap() {
+        for site in ALL_SITES {
+            for (effort, wire) in [
+                (ShortCallEffort::Medium, Some("medium")),
+                (ShortCallEffort::High, Some("high")),
+                (ShortCallEffort::Default, None),
+            ] {
+                let (_, reqs, _) =
+                    run_site_for(site, "claude-haiku-5-5", effort, vec![ok_reply(site)]).await;
+                match wire {
+                    Some(w) => assert_eq!(reqs[0]["output_config"], json!({"effort": w})),
+                    None => assert!(reqs[0].get("output_config").is_none(), "{site:?}"),
+                }
+                assert!(request_max_tokens(&reqs[0]) >= 2048, "{site:?}");
+                assert!(reqs[0].get("thinking").is_none(), "{site:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_only_reply_to_new_first_request_retries_once_at_4x_new_cap() {
+        for site in [Site::Consolidate, Site::Judge] {
+            let (out, reqs, sink) = run_site_for(
+                site,
+                "claude-haiku-5-5",
+                ShortCallEffort::Low,
+                vec![thinking_only_reply(), ok_reply(site)],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 2, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[0]), 2048, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[1]), 8192, "{site:?}");
+            // The retry keeps the effort; only the cap changes.
+            assert_eq!(reqs[1]["output_config"], json!({"effort": "low"}));
+            assert_eq!(
+                cap_hit_calls(&sink).len(),
+                1,
+                "{site:?}: one first-attempt hit"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn consolidation_falls_back_after_second_thinking_only_reply_on_new_cap() {
+        let (out, reqs, sink) = run_site_for(
+            Site::Consolidate,
+            "claude-haiku-5-5",
+            ShortCallEffort::Low,
+            vec![
+                thinking_only_reply(),
+                thinking_only_reply(),
+                ok_reply(Site::Consolidate),
+            ],
+        )
+        .await;
+        assert!(out.unwrap_err().to_string().contains("consolidate_summary"));
+        assert_eq!(reqs.len(), 2);
+        // A second-attempt hit is not a first-attempt cap hit.
+        assert_eq!(cap_hit_calls(&sink), vec!["consolidate_summary"]);
+    }
+
+    #[tokio::test]
+    async fn classify_keeps_doubling_retry_from_new_cap() {
+        for site in [Site::ClassifyEntities, Site::ClassifyRelations] {
+            let (out, reqs, sink) = run_site_for(
+                site,
+                "claude-haiku-5-5",
+                ShortCallEffort::Low,
+                vec![thinking_only_reply(), ok_reply(site)],
+            )
+            .await;
+            assert_eq!(out.unwrap(), site.expected_ok(), "{site:?}");
+            assert_eq!(reqs.len(), 2, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[0]), 2048, "{site:?}");
+            assert_eq!(request_max_tokens(&reqs[1]), 4096, "{site:?}");
+            assert_eq!(cap_hit_calls(&sink).len(), 1, "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cap_hit_is_counted_per_call_on_first_attempt_only() {
+        // Non-thinking models report too (a before/after baseline), under the call's own name.
+        for site in ALL_SITES {
+            let (_, _, sink) = run_site_for(
+                site,
+                "test-model",
+                ShortCallEffort::Low,
+                vec![thinking_only_reply(), ok_reply(site)],
+            )
+            .await;
+            assert_eq!(cap_hit_calls(&sink), vec![site.label()], "{site:?}");
+            let (_, _, sink) = run_site_for(
+                site,
+                "test-model",
+                ShortCallEffort::Low,
+                vec![ok_reply(site)],
+            )
+            .await;
+            assert!(cap_hit_calls(&sink).is_empty(), "{site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn consolidation_and_judge_usage_carry_their_own_roles() {
+        for (site, role) in [
+            (Site::Consolidate, "consolidate"),
+            (Site::Judge, "dedup"),
+            (Site::ClassifyEntities, "classify"),
+        ] {
+            let (_, _, sink) = run_site_for(
+                site,
+                "test-model",
+                ShortCallEffort::Low,
+                vec![ok_reply(site)],
+            )
+            .await;
+            let roles: Vec<String> = sink
+                .events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    TelemetryEvent::TokenUsage { role, .. } => Some(role),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(roles, vec![role], "{site:?}");
+        }
+    }
+
+    #[test]
+    fn short_call_plan_respects_ceiling_and_large_classify_cap() {
+        let ex = AnthropicExtractor::with_url(
+            "claude-haiku-5-5".to_string(),
+            "key".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            Arc::new(NoopSink),
+        )
+        .with_short_call_effort(ShortCallEffort::Low);
+        assert_eq!(ex.short_call_plan(512, 32_768).max_tokens, 2048);
+        assert_eq!(ex.short_call_plan(5_000, 32_768).max_tokens, 5_000);
+        assert_eq!(ex.short_call_plan(512, 1_000).max_tokens, 1_000);
+        let other = AnthropicExtractor::with_url(
+            "claude-haiku-4-5".to_string(),
+            "key".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            Arc::new(NoopSink),
+        );
+        let plan = other.short_call_plan(512, 32_768);
+        assert_eq!((plan.max_tokens, plan.effort), (512, None));
+    }
+
+    #[tokio::test]
+    async fn gateway_shaped_endpoint_gets_cap_and_effort_without_model() {
+        let (url, reqs, _server) =
+            spawn_sequenced_stub_http_server(vec![ok_reply(Site::Consolidate)]).await;
+        let mut cfg = AnthropicEndpointConfig::with_url_and_key(url, "key".to_string());
+        cfg.omit_model = true;
+        cfg.version_in = VersionPlacement::Body;
+        let ex = AnthropicExtractor::from_env(Arc::new(NoopSink)).with_endpoint_config(cfg);
+        let ex = AnthropicExtractor {
+            model: BEDROCK_HAIKU_5_5.to_string(),
+            ..ex
+        }
+        .with_short_call_effort(ShortCallEffort::Low);
+        ex.do_consolidate_summary("Alice", "old", "new")
+            .await
+            .unwrap();
+        let reqs = reqs.lock().unwrap();
+        assert!(reqs[0].get("model").is_none());
+        assert!(reqs[0].get("anthropic_version").is_some());
+        assert_eq!(reqs[0]["output_config"], json!({"effort": "low"}));
+        assert_eq!(request_max_tokens(&reqs[0]), 2048);
     }
 }

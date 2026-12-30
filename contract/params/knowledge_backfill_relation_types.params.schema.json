@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_backfill_relation_types. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_progress_token": {
+      "description": "Opt in to streamed progress: any non-null value makes the service write `{\"type\":\"progress\",...}` lines before the final result (see `<method>.progress.schema.json`). Reserved transport key; never reported as an unknown param.",
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "dry_run": {
+      "default": false,
+      "description": "Preview without writing.",
+      "type": "boolean"
+    },
+    "group_id": {
+      "description": "Restricts candidate selection and WAL attribution to this group only (required; no default — #447).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "group_id"
+  ],
+  "title": "knowledge_backfill_relation_types params",
+  "type": "object"
+}

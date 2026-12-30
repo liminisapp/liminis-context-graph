@@ -1,0 +1,19 @@
+{
+  "skeleton_version": 1,
+  "corpus_version": "meetings-v1",
+  "description": "Ground truth for the meetings-v1 fixture: the entities the note names. It carries no value facts; the fixture exists for the clique_edges metric (#957).",
+  "entities": [
+    { "name": "Tomas Kowalski", "kind": "person" },
+    { "name": "Lena Moreau", "kind": "person" },
+    { "name": "Aiko Osei", "kind": "person" },
+    { "name": "Bram Ellery", "kind": "person" },
+    { "name": "Priya Nandakumar", "kind": "person" },
+    { "name": "Soren Falk", "kind": "person" },
+    { "name": "Marlin Core", "kind": "project" },
+    { "name": "Sable Core", "kind": "project" },
+    { "name": "Orbit Supply", "kind": "vendor" }
+  ],
+  "notes": [
+    { "id": "meeting-marlin-core-sync-1", "facts": [] }
+  ]
+}

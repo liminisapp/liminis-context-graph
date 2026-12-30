@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/CanonicalizeLexicalFrame"
+    },
+    {
+      "$ref": "#/definitions/CanonicalizeEmbeddingFallbackFrame"
+    },
+    {
+      "$ref": "#/definitions/CanonicalizeWritingFrame"
+    }
+  ],
+  "definitions": {
+    "CanonicalizeEmbeddingFallbackFrame": {
+      "description": "The embedding fallback for edges the lexical pass left unresolved: sent every 5000 of them\n(never for fewer). `total` counts those residual edges, not all edges.",
+      "properties": {
+        "phase": {
+          "const": "embedding_fallback",
+          "description": "Always `embedding_fallback`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "CanonicalizeLexicalFrame": {
+      "description": "The lexical classification of edges: sent every 5000 edges (never for fewer).",
+      "properties": {
+        "phase": {
+          "const": "lexical",
+          "description": "Always `lexical`.",
+          "type": "string"
+        },
+        "processed": {
+          "description": "Items done so far in this phase.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Items this phase will process in all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "processed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "CanonicalizeWritingFrame": {
+      "description": "The write pass is starting (not sent for a dry run). Unlike the other write passes it\nsends no per-batch counters afterwards.",
+      "properties": {
+        "phase": {
+          "const": "writing",
+          "description": "Always `writing`.",
+          "type": "string"
+        },
+        "total_mutations": {
+          "description": "How many mutations the phase will apply.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "description": "Always `progress`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "total_mutations"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Progress frames streamed by knowledge_canonicalize_relations: `lexical`, `embedding_fallback`, `writing`.",
+  "title": "knowledge_canonicalize_relations progress frame"
+}
