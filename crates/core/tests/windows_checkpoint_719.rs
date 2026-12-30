@@ -4,16 +4,23 @@
 // outliers were lost, with no error (LadybugDB/ladybug#1447; fixed by #1593, first released in lbug 0.23.0; lcg
 // ships it in 0.24.1).
 //
-// This is the regression check. It writes columns that are constant except for a few outliers
-// (the shape that trips CONSTANT detection) across several column chunks, runs CHECKPOINT, reopens
-// the database and requires every value to read back exactly. It runs on every platform: only
-// Windows was ever affected, so a pass on macOS/Linux proves nothing about the fix -- the
-// meaningful run is `windows.yml` and the maintainer's real-machine run. The database lives under a
-// path with a space and non-ASCII characters to cover the Windows path changes (#1496, #1534).
+// This is the regression check: write, CHECKPOINT, reopen and require every value to read back
+// exactly. `issue_byte_pattern_survives_checkpoint_and_reopen` uses the byte sequence reported in
+// LadybugDB/ladybug#1447 (and pinned by upstream's own test), which is what trips the MSVC
+// minmax; the nearly-constant tests are extra coverage and are not known to trigger it. It runs
+// on every platform, but only Windows was ever affected, so a pass on macOS/Linux proves nothing
+// about the fix -- the meaningful run is `windows.yml` and the maintainer's real-machine run.
+// Databases are opened with lcg's production lbug configuration.
 //
 // Run alone: `cargo test -p lcg-core --test windows_checkpoint_719`.
 
-use lbug::{Connection, Database, SystemConfig, Value};
+use lbug::{Connection, Database, Value};
+use lcg_core::lbug_config::LbugTuning;
+
+/// Opens the database as the service does (ADR-0930 pins).
+fn open(db_path: &std::path::Path) -> Database {
+    Database::new(db_path, LbugTuning::default().system_config()).unwrap()
+}
 
 /// Rows written; > 2 chunks of 2048 so outliers land at chunk starts, ends and middles.
 const N: i64 = 6000;
@@ -60,7 +67,7 @@ fn s_at(i: i64) -> String {
 const CONST_S: &str = "constant-ünï";
 
 fn write(db_path: &std::path::Path) {
-    let db = Database::new(db_path, SystemConfig::default()).unwrap();
+    let db = open(db_path);
     let c = Connection::new(&db).unwrap();
     c.query(
         "CREATE NODE TABLE T(id INT64, i8 INT8, u8 UINT8, u8hi UINT8, s STRING, k STRING, \
@@ -84,7 +91,7 @@ fn write(db_path: &std::path::Path) {
 }
 
 fn read_back_and_compare(db_path: &std::path::Path) {
-    let db = Database::new(db_path, SystemConfig::default()).unwrap();
+    let db = open(db_path);
     let c = Connection::new(&db).unwrap();
     let rows: Vec<Vec<Value>> = c
         .query("MATCH (t:T) RETURN t.id, t.i8, t.u8, t.u8hi, t.s, t.k ORDER BY t.id")
@@ -150,7 +157,7 @@ fn nearly_constant_columns_survive_close_checkpoint_and_two_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("t.db");
     {
-        let db = Database::new(&db_path, SystemConfig::default()).unwrap();
+        let db = open(&db_path);
         let c = Connection::new(&db).unwrap();
         c.query(
             "CREATE NODE TABLE T(id INT64, i8 INT8, u8 UINT8, u8hi UINT8, s STRING, k STRING, \
@@ -173,4 +180,81 @@ fn nearly_constant_columns_survive_close_checkpoint_and_two_reopens() {
     }
     read_back_and_compare(&db_path);
     read_back_and_compare(&db_path);
+}
+
+/// The reported trigger: `"ab" * 8192` followed by `"second"`, once as the bytes of a STRING
+/// column and once value by value in UINT8 and INT8 columns. An affected build takes the chunk's
+/// min and max to both be 97, stores it as CONSTANT and reads back all `a`.
+#[test]
+fn issue_byte_pattern_survives_checkpoint_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    // A space and non-ASCII characters in the workspace path (#1496 / #1534).
+    let root = dir.path().join("lcg 719 データ");
+    std::fs::create_dir_all(&root).unwrap();
+    let db_path = root.join("t.db");
+
+    let long = "ab".repeat(8192);
+    let bytes: Vec<u8> = long.bytes().chain("second".bytes()).collect();
+    {
+        let db = open(&db_path);
+        let c = Connection::new(&db).unwrap();
+        c.query("CREATE NODE TABLE S(id INT64, s STRING, PRIMARY KEY(id))")
+            .unwrap();
+        c.query("CREATE NODE TABLE B(id INT64, u8 UINT8, i8 INT8, PRIMARY KEY(id))")
+            .unwrap();
+        c.query("BEGIN TRANSACTION").unwrap();
+        c.query(&format!("CREATE (:S {{id: 1, s: '{long}'}})"))
+            .unwrap();
+        c.query("CREATE (:S {id: 2, s: 'second'})").unwrap();
+        for (i, b) in bytes.iter().enumerate() {
+            c.query(&format!(
+                "CREATE (:B {{id: {i}, u8: CAST({b} AS UINT8), i8: CAST({b} AS INT8)}})"
+            ))
+            .unwrap();
+        }
+        c.query("COMMIT").unwrap();
+        c.query("CHECKPOINT").unwrap();
+    }
+
+    let db = open(&db_path);
+    let c = Connection::new(&db).unwrap();
+    let strings: Vec<Vec<Value>> = c
+        .query("MATCH (t:S) RETURN t.s ORDER BY t.id")
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(strings.len(), 2);
+    // Not `assert_eq!`: a failure must not print 16 KiB twice.
+    assert!(
+        matches!(&strings[0][0], Value::String(v) if *v == long),
+        "long STRING changed across CHECKPOINT"
+    );
+    assert!(
+        matches!(&strings[1][0], Value::String(v) if v == "second"),
+        "s: {:?}",
+        strings[1][0]
+    );
+
+    let rows: Vec<Vec<Value>> = c
+        .query("MATCH (t:B) RETURN t.u8, t.i8 ORDER BY t.id")
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        rows.len(),
+        bytes.len(),
+        "row count changed across CHECKPOINT"
+    );
+    for (i, (row, b)) in rows.iter().zip(&bytes).enumerate() {
+        assert!(
+            matches!(&row[0], Value::UInt8(v) if v == b),
+            "u8 at {i}: {:?}",
+            row[0]
+        );
+        assert!(
+            matches!(&row[1], Value::Int8(v) if *v == *b as i8),
+            "i8 at {i}: {:?}",
+            row[1]
+        );
+    }
 }

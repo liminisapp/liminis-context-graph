@@ -476,6 +476,17 @@ mod tests {
     /// editor auto-newline) must not change what directory name resolution looks for — otherwise
     /// `check_candidate` would search for a directory literally named `"0.18.1\n"`, never find
     /// it, and silently fall through to the network-downloading default.
+    /// The crate pin and `LBUG_VERSION` (the native bundle `build.rs` downloads) move together:
+    /// a skew builds one version's FFI against another's engine (issue #930, and v0.9.0).
+    #[test]
+    fn native_bundle_pin_matches_lbug_crate_pin() {
+        assert_eq!(
+            option_env!("LBUG_VERSION"),
+            Some(lbug::VERSION),
+            "LBUG_VERSION (.cargo/config.toml) must equal the `lbug` pin in Cargo.toml"
+        );
+    }
+
     #[test]
     fn extension_version_is_trimmed_even_with_a_trailing_newline() {
         assert_eq!(extension_version(), LBUG_EXTENSION_VERSION.trim());

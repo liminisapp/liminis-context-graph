@@ -120,8 +120,11 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
   independently, with identical hashes. Only the macOS arm64 pair was loaded locally; CI loads the
   others.
 - **Windows:** `crates/core/tests/windows_checkpoint_719.rs` is the #719 repro, run by
-  `windows.yml`. The maintainer's real-machine run and the vector/FTS pairing runs (as in #619)
-  remain a manual step.
+  `windows.yml` under lcg's production lbug configuration. Its trigger is the byte sequence from
+  LadybugDB/ladybug#1447 (`"ab" * 8192 + "second"`, as STRING and as UINT8/INT8 values). It has not
+  been run against an affected (MSVC, pre-0.23) build, so that it fails there is taken from the
+  upstream report rather than observed. The maintainer's real-machine run and the vector/FTS
+  pairing runs (as in #619) remain a manual step.
 
 ## Consequences
 
