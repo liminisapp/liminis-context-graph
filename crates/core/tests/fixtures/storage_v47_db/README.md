@@ -43,3 +43,19 @@ cp .lcg/db/liminis.db t.db && cp -R .lcg/wal wal && tar -czf t.db.tar.gz t.db wa
 ```
 
 `build.py` and `fake_embedder.py` are kept here for reproducibility.
+
+## `crashed.tar.gz`: a killed 0.21.2 service
+
+`t.db` plus its `t.db.wal`, from the same rows as above, then a clean shutdown (checkpoint), a
+restart, more writes (`Carol`, `München`, `Carol → München`, episode `ep-wal`) and `SIGKILL`. The
+later rows exist only in the lbug WAL, which also records `LOAD EXTENSION` of the two 0.21.0
+extension files by absolute path.
+
+Built in an `aarch64` `rust:trixie` container, so the recorded paths are neutral (`/w2/old-ext/...`)
+rather than somebody's home directory. To rebuild it, with a 0.21.2 binary and the 0.21.0
+extensions staged by that tree's `scripts/stage-lbug-extensions.sh`:
+
+```sh
+python3 crash.py /path/to/0.21.2/liminis-context-graph /w2/old-ext /w2/crashed
+tar -czf crashed.tar.gz -C /w2/crashed t.db t.db.wal
+```

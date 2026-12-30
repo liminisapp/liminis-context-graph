@@ -116,6 +116,16 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
   indexes, then 250 inserts, 50 deletes and one update left in the lbug WAL; the database and WAL
   were copied while open. The copy opened with exactly 1000 entities, and FTS and vector search
   found rows that existed only in the WAL, before and after a further close and reopen.
+- **Upgrading after a crash** (a 0.21.2 WAL that was never checkpointed): a 0.21.2 service was
+  killed, then this service opened copies of its database, both after an earlier clean shutdown and
+  without one, with the old 0.21.0 extension files still on disk and with them removed. On macOS
+  arm64 and Linux arm64, all cases opened with every row, and FTS and entity search found rows that
+  existed only in the WAL. A 0.21.2 WAL can record `LOAD EXTENSION` of the old files by absolute
+  path. 0.24.1 then fails to load them (undefined symbol, or file not found), logs `Warning:
+  skipping WAL replay of LOAD EXTENSION …` followed by an `Error:` line, and carries on, even with
+  `throw_on_wal_replay_failure(true)`. Those log lines are expected on such a first start.
+  `crashed_storage_v47_database_replays_its_0_21_2_wal` keeps the files-removed case under test.
+  Not tried on Windows.
 - **Extensions:** the eight `v0.24.0/` files (CDN Last-Modified 2026-12-19) were downloaded twice,
   independently, with identical hashes. The macOS arm64 pair was loaded by the lcg suite;
   `ci.yml` loads `linux_amd64` and `windows.yml` loads `win_amd64`. Nothing automated loads
