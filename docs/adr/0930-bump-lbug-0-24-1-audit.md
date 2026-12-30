@@ -62,7 +62,7 @@ damaged 18 ways.
 
 With the pins every case fails the open, with `Checksum verification failed, the WAL file is
 corrupted` or `Corrupted wal file`, both of which the startup recoverability check
-(`crates/service/src/main.rs`) already classifies as recoverable, so ADR-0009 recovery runs. 0.24
+(`lcg_core::error::is_recoverable_open_error`) already classifies as recoverable, so ADR-0009 recovery runs. 0.24
 made the default far stricter than 0.23.0's (#1719), but it still drops data silently in the cases
 above, so the pin stays.
 

@@ -1,6 +1,6 @@
 // User Story 4 / FR-006 (issue #561): a pre-existing database at storage version 42 (created
 // under lbug 0.18.1, storage version 42 -- what v0.14.0 and v0.14.1 both shipped) must open
-// under the current lbug-pinned binary, migrate in place (42 -> 53 as of #930), and serve correct
+// under the current lbug-pinned binary, migrate in place (42 -> 55 as of #930), and serve correct
 // reads, with no manual operator step.
 //
 // The fixture (crates/core/tests/fixtures/storage_v42_db/t.db.tar.gz) was generated once by

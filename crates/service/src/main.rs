@@ -957,21 +957,9 @@ async fn bootstrap_app_state(
             Ok(db) => (Some(Arc::new(db)), None, true),
             Err(e) => {
                 let msg = e.to_string();
-                // lbug raises two distinct messages for a corrupted WAL depending on which
-                // check trips: an invalid record type ("Corrupted wal file. Read out invalid
-                // WAL record type.", wal_record.cpp) or a checksum mismatch ("Checksum
-                // verification failed, the WAL file is corrupted.", wal_replayer.cpp — the
-                // shape produced by a torn/garbage WAL tail, e.g. a crash mid-write). Both are
-                // the same recoverable condition ADR-0009's self-recovery sequence handles.
-                // lbug 0.23 and later (lcg pins 0.24.1, issue #930) add a third wording for a
-                // damaged record body ("Corrupted WAL record: …"), raised when the checksum does
-                // not catch it first. 0.24's "Cannot replay WAL …" wording belongs to
-                // throw_on_wal_replay_failure = false, which lcg never sets (ADR-0930).
-                let is_recoverable = msg.contains("Corrupted wal file")
-                    || msg.contains("the WAL file is corrupted")
-                    || msg.contains("Corrupted WAL record")
-                    || msg.contains("Permission denied")
-                    || msg.contains("No such file or directory");
+                // Damaged-WAL and file-access failures are recoverable by ADR-0009's
+                // self-recovery sequence; anything else is fatal.
+                let is_recoverable = lcg_core::error::is_recoverable_open_error(&msg);
 
                 if is_recoverable {
                     // Attempt autonomous self-recovery before entering degraded mode (FR-001).

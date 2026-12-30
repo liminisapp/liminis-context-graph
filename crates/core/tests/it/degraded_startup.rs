@@ -117,7 +117,7 @@ fn test_zeroed_wal_header_fails_the_open() {
 
 // ── FR-009: Degraded mode detection ──────────────────────────────────────────
 
-/// FR-009: With a corrupt WAL, Db::open returns an error containing "Corrupted wal file".
+/// FR-009: With a corrupt WAL, Db::open returns a WAL-corruption error.
 /// The binary classifies this as recoverable and enters degraded mode.
 /// health_check returns {ok: false, healthy: false, state: "degraded"}.
 #[tokio::test]
@@ -127,8 +127,9 @@ async fn test_degraded_mode_from_corrupt_wal() {
     let wal_path = format!("{}.wal", db_path);
 
     // Build a *real* lbug WAL (uncheckpointed rows) in a scratch database and flip one byte in the
-    // middle of it. It fails the open because lcg pins `throw_on_wal_replay_failure(true)` +
-    // `enable_checksums(true)` (ADR-0930).
+    // middle of it. This does not guard lcg's replay pins: a flipped byte mid-WAL fails the open
+    // with lbug's defaults too (ADR-0930). `test_zeroed_wal_header_fails_the_open` guards the
+    // `throw_on_wal_replay_failure(true)` pin.
     write_damaged_wal(&db_path, &wal_path, |wal| {
         let mid = wal.len() / 2;
         wal[mid] ^= 0xFF;
@@ -145,8 +146,8 @@ async fn test_degraded_mode_from_corrupt_wal() {
         Ok(_) => panic!("Expected error but got Ok"),
     };
     // The error must carry one of the wordings `crates/service/src/main.rs` classifies as
-    // recoverable (`is_recoverable`); a looser match would also accept unrelated errors that
-    // merely mention a `.wal` path. Keep this list in step with that classifier.
+    // recoverable (`lcg_core::error::is_recoverable_open_error`). Only the WAL wordings are
+    // listed: the classifier also accepts file-access errors, which would be wrong here.
     assert!(
         err_msg.contains("Corrupted wal file")
             || err_msg.contains("the WAL file is corrupted")

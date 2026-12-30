@@ -303,6 +303,22 @@ pub fn is_named_catalog_entry_already_exists_error(err: &Error, name: &str) -> b
     s.contains("Binder exception:") && s.contains(&format!("{name} already exists in catalog"))
 }
 
+/// True if a `Db::open` failure with this message is one the service can recover from, so it
+/// runs self-recovery or enters degraded mode instead of exiting (ADR-0009, Decision 2).
+///
+/// Damaged lbug WALs surface as one of three wordings: an invalid record type ("Corrupted wal
+/// file. …"), a checksum mismatch ("Checksum verification failed, the WAL file is corrupted."),
+/// or, since lbug 0.23 (issue #930), a record body the replayer rejects ("Corrupted WAL record:
+/// …"). lbug 0.24's "Cannot replay WAL …" wording belongs to
+/// `throw_on_wal_replay_failure = false`, which lcg never sets (ADR-0930).
+pub fn is_recoverable_open_error(msg: &str) -> bool {
+    msg.contains("Corrupted wal file")
+        || msg.contains("the WAL file is corrupted")
+        || msg.contains("Corrupted WAL record")
+        || msg.contains("Permission denied")
+        || msg.contains("No such file or directory")
+}
+
 /// True if `err` is lbug's FTS-index-maintenance failure
 /// `FTS index '<idx>' is inconsistent: term '<t>' is missing during delete. Drop and recreate the
 /// FTS index.` (issue #649). Raised when a write deletes or updates a row whose indexed term is
@@ -340,6 +356,37 @@ pub fn is_missing_table_error(err: &Error) -> bool {
     let re = RE.get_or_init(|| regex::Regex::new(r"Table \S+ does not exist").unwrap());
     let s = err.to_string();
     s.contains("Binder exception:") && re.is_match(&s)
+}
+
+#[cfg(test)]
+mod is_recoverable_open_error_tests {
+    use super::*;
+
+    /// WAL-damage messages as lbug 0.24.1 words them (issue #930). The `Corrupted WAL record`
+    /// ones are copied from the throw sites (`table_insertion_record_replay.cpp`,
+    /// `value_vector.cpp`); ADR-0930's damage cases on 0.24.1 did not produce them.
+    #[test]
+    fn matches_lbug_wal_damage_texts() {
+        for msg in [
+            "Runtime exception: Corrupted wal file. Read out invalid WAL record type.",
+            "Storage exception: Checksum verification failed, the WAL file is corrupted.",
+            "Corrupted WAL record: table insertion has no vectors; discarding torn tail.",
+            "Corrupted WAL record: rel insertion has no vectors; discarding torn tail.",
+            "Corrupted WAL record: vector num_values 4096 exceeds capacity 2048.",
+        ] {
+            assert!(is_recoverable_open_error(msg), "{msg}");
+        }
+    }
+
+    #[test]
+    fn does_not_match_unrelated_open_failures() {
+        for msg in [
+            "Buffer manager exception: Unable to allocate memory!",
+            "IO exception: Could not set lock on file",
+        ] {
+            assert!(!is_recoverable_open_error(msg), "{msg}");
+        }
+    }
 }
 
 #[cfg(test)]

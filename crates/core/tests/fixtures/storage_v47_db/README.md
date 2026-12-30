@@ -2,7 +2,7 @@
 
 A notebook written by this repo's own binary pinned at **lbug 0.21.2** (storage version **47**), i.e.
 the pre-#930 `main` (`5b439421`) before the bump to lbug 0.24.1 (storage version 55). Used by
-`crates/core/tests/storage_v47_migration.rs` (issue #930) to prove that a database created by the
+`crates/core/tests/it/storage_v47_migration.rs` (issue #930) to prove that a database created by the
 previous release line opens under lbug 0.24.1, migrates, and serves correct reads, FTS (non-ASCII)
 and vector searches.
 
