@@ -239,10 +239,15 @@ jobs:
         run: |
           set -euo pipefail
           : "${LBUG_PREBUILT_CACHE_DIR:?LBUG_PREBUILT_CACHE_DIR was not exported by the fetch step}"
+          # Mirrors lbug's build.rs prebuilt_cache_key() (version, target OS, arch, variant).
           case "${{ join(matrix.targets, '') }}" in
-            *-linux-*) key="version-${{ steps.lbug-ver.outputs.version }}-compat" ;;
-            *) key="version-${{ steps.lbug-ver.outputs.version }}" ;;
+            aarch64-apple-darwin) platform="macos-aarch64" ;;
+            x86_64-unknown-linux-gnu) platform="linux-x86_64-compat" ;;
+            aarch64-unknown-linux-gnu) platform="linux-aarch64-compat" ;;
+            x86_64-pc-windows-msvc) platform="windows-x86_64" ;;
+            *) echo "no prebuilt cache key mapping for ${{ join(matrix.targets, '') }}" >&2; exit 1 ;;
           esac
+          key="version-${{ steps.lbug-ver.outputs.version }}-$platform"
           case "${{ join(matrix.targets, '') }}" in
             *-windows-*) lib=lbug.lib ;;
             *) lib=liblbug.a ;;

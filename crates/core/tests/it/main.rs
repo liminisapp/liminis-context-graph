@@ -112,6 +112,7 @@ mod source_identity;
 mod status_episode_breakdown;
 mod storage_v41_migration;
 mod storage_v42_migration;
+mod storage_v47_migration;
 mod summary_semantic_search;
 mod telemetry_ipc;
 mod test_providers_contract;

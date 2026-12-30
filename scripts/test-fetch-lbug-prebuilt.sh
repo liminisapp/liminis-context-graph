@@ -50,19 +50,19 @@ missing="file://$tmp/does-not-exist.tar.gz"
 echo "fetch + key shape:"
 rm -rf "$tmp/c1"
 LBUG_FETCH_URL_OVERRIDE="$good" run aarch64-apple-darwin "$tmp/c1"
-if [ $rc -eq 0 ] && [ -s "$tmp/c1/version-1.2.3/lib/liblbug.a" ]; then
-  ok 'macOS: key is version-<v> with no suffix, version parsed past the comment'
+if [ $rc -eq 0 ] && [ -s "$tmp/c1/version-1.2.3-macos-aarch64/lib/liblbug.a" ]; then
+  ok 'macOS: key is version-<v>-<os>-<arch>, version parsed past the comment'
 else bad "macOS fetch (rc=$rc): $(cat "$tmp/out")"; fi
 
 rm -rf "$tmp/c2"
 LBUG_FETCH_URL_OVERRIDE="$good" run x86_64-unknown-linux-gnu "$tmp/c2"
-if [ $rc -eq 0 ] && [ -s "$tmp/c2/version-1.2.3-compat/lib/liblbug.a" ] && [ ! -e "$tmp/c2/version-1.2.3" ]; then
+if [ $rc -eq 0 ] && [ -s "$tmp/c2/version-1.2.3-linux-x86_64-compat/lib/liblbug.a" ] && [ ! -e "$tmp/c2/version-1.2.3-linux-x86_64" ]; then
   ok 'linux x86_64: key carries the -compat suffix'
 else bad "linux x86_64 fetch (rc=$rc): $(cat "$tmp/out")"; fi
 
 rm -rf "$tmp/c2b"
 LBUG_FETCH_URL_OVERRIDE="$good" run aarch64-unknown-linux-gnu "$tmp/c2b"
-if [ $rc -eq 0 ] && [ -s "$tmp/c2b/version-1.2.3-compat/lib/liblbug.a" ]; then
+if [ $rc -eq 0 ] && [ -s "$tmp/c2b/version-1.2.3-linux-aarch64-compat/lib/liblbug.a" ]; then
   ok 'linux aarch64: key carries the -compat suffix'
 else bad "linux aarch64 fetch (rc=$rc): $(cat "$tmp/out")"; fi
 
@@ -70,8 +70,8 @@ if command -v zip >/dev/null 2>&1; then
   (cd "$tmp/src" && zip -q "$tmp/good.zip" lbug.lib lbug.h lbug.hpp)
   rm -rf "$tmp/c2c"
   LBUG_FETCH_URL_OVERRIDE="file://$tmp/good.zip" run x86_64-pc-windows-msvc "$tmp/c2c"
-  if [ $rc -eq 0 ] && [ -s "$tmp/c2c/version-1.2.3/lib/lbug.lib" ]; then
-    ok 'windows: zip extracted, lbug.lib expected, no suffix'
+  if [ $rc -eq 0 ] && [ -s "$tmp/c2c/version-1.2.3-windows-x86_64/lib/lbug.lib" ]; then
+    ok 'windows: zip extracted, lbug.lib expected, no variant suffix'
   else bad "windows fetch (rc=$rc): $(cat "$tmp/out")"; fi
 else
   echo "  skip  windows zip case (no zip binary)"
@@ -80,7 +80,7 @@ fi
 echo "retry (SC-001):"
 rm -rf "$tmp/c3"
 LBUG_FETCH_URL_OVERRIDE="$missing $good" run aarch64-apple-darwin "$tmp/c3"
-if [ $rc -eq 0 ] && [ -s "$tmp/c3/version-1.2.3/lib/lbug.h" ] && grep -q 'attempt 2/5' "$tmp/out"; then
+if [ $rc -eq 0 ] && [ -s "$tmp/c3/version-1.2.3-macos-aarch64/lib/lbug.h" ] && grep -q 'attempt 2/5' "$tmp/out"; then
   ok 'bad URL on attempt 1, attempt 2 succeeds'
 else bad "retry (rc=$rc): $(cat "$tmp/out")"; fi
 
@@ -92,7 +92,7 @@ else bad "corrupt archive (rc=$rc): $(cat "$tmp/out")"; fi
 
 rm -rf "$tmp/c3c"
 LBUG_FETCH_URL_OVERRIDE="file://$tmp/empty-lib.tar.gz $good" run aarch64-apple-darwin "$tmp/c3c"
-if [ $rc -eq 0 ] && [ -s "$tmp/c3c/version-1.2.3/lib/liblbug.a" ]; then
+if [ $rc -eq 0 ] && [ -s "$tmp/c3c/version-1.2.3-macos-aarch64/lib/liblbug.a" ]; then
   ok 'zero-byte library on attempt 1 is a failed attempt'
 else bad "empty library (rc=$rc): $(cat "$tmp/out")"; fi
 
@@ -100,7 +100,7 @@ echo "fail fast (SC-004):"
 rm -rf "$tmp/c4"
 LBUG_FETCH_URL_OVERRIDE="$missing" LBUG_FETCH_ATTEMPTS=3 run aarch64-apple-darwin "$tmp/c4"
 if [ $rc -ne 0 ] && grep -q "could not fetch $missing after 3 attempts" "$tmp/out" \
-   && [ ! -e "$tmp/c4/version-1.2.3/lib" ]; then
+   && [ ! -e "$tmp/c4/version-1.2.3-macos-aarch64/lib" ]; then
   ok 'all attempts fail: non-zero, names the URL, leaves no partial lib dir'
 else bad "all-fail (rc=$rc): $(cat "$tmp/out")"; fi
 
@@ -111,10 +111,10 @@ if [ $rc -eq 0 ] && grep -q 'cache hit, no download' "$tmp/out" && ! grep -q 'at
 else bad "cache hit (rc=$rc): $(cat "$tmp/out")"; fi
 
 rm -rf "$tmp/c5"
-mkdir -p "$tmp/c5/version-1.2.3/lib"
-: >"$tmp/c5/version-1.2.3/lib/liblbug.a"
+mkdir -p "$tmp/c5/version-1.2.3-macos-aarch64/lib"
+: >"$tmp/c5/version-1.2.3-macos-aarch64/lib/liblbug.a"
 LBUG_FETCH_URL_OVERRIDE="$good" run aarch64-apple-darwin "$tmp/c5"
-if [ $rc -eq 0 ] && [ -s "$tmp/c5/version-1.2.3/lib/liblbug.a" ] && grep -q 'incomplete' "$tmp/out"; then
+if [ $rc -eq 0 ] && [ -s "$tmp/c5/version-1.2.3-macos-aarch64/lib/liblbug.a" ] && grep -q 'incomplete' "$tmp/out"; then
   ok 'truncated cache entry is discarded and re-fetched'
 else bad "truncated cache (rc=$rc): $(cat "$tmp/out")"; fi
 
