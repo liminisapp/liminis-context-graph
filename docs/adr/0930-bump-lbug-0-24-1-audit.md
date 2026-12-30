@@ -117,8 +117,10 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
   were copied while open. The copy opened with exactly 1000 entities, and FTS and vector search
   found rows that existed only in the WAL, before and after a further close and reopen.
 - **Extensions:** the eight `v0.24.0/` files (CDN Last-Modified 2026-12-19) were downloaded twice,
-  independently, with identical hashes. Only the macOS arm64 pair was loaded locally; CI loads the
-  others.
+  independently, with identical hashes. The macOS arm64 pair was loaded by the lcg suite;
+  `ci.yml` loads `linux_amd64` and `windows.yml` loads `win_amd64`. Nothing automated loads
+  `linux_arm64`, so it was loaded by hand in an offline `aarch64` Linux container: the vector/FTS
+  end-to-end and the v42/v47 migration tests passed (method in the ADR-0593 addendum).
 - **Windows:** `crates/core/tests/windows_checkpoint_719.rs` is the #719 repro, run by
   `windows.yml` under lcg's production lbug configuration. Its trigger is the byte sequence from
   LadybugDB/ladybug#1447 (`"ab" * 8192 + "second"`, as STRING and as UINT8/INT8 values). It has not

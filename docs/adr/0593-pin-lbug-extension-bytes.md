@@ -165,7 +165,18 @@ Issue #930 moves the core to lbug 0.24.1 (storage version 55, with the Windows C
 #719). The 0.24.1 core still defines `LBUG_EXTENSION_VERSION="0.24.0"` (`v0.24.1/` returns 404), so
 `LBUG_EXTENSION_VERSION` is `0.24.0` and all eight pins were regenerated from the `v0.24.0/` files
 (CDN Last-Modified 2026-12-19 23:12 GMT on every platform). Two independent downloads on 2026-12-30
-agree. The macOS arm64 pair was loaded by the lcg suite; CI loads the others.
+agree.
+
+Each platform's pair has been loaded under the 0.24.1 core:
+
+- `osx_arm64`: the lcg suite, run locally.
+- `linux_amd64`: the test jobs in `ci.yml`.
+- `win_amd64`: `socket_service_e2e` in `windows.yml`.
+- `linux_arm64`: **by hand only.** No CI job or release step loads it (`release.yml` stages the
+  files but never opens a database). On 2026-12-30, in an `aarch64` `rust:trixie` container with the
+  network disconnected, `socket_service_e2e` (vector and FTS index create and query over populated
+  data) and the v42 and v47 migration tests passed against the pinned files; with no staged
+  extensions the v47 tests failed, so the passes used those files. Repeat this on every re-pin.
 
 **Lesson from the unreleased 0.23.0 attempt.** The first `v0.23.0/` files fetched (CDN
 Last-Modified 2026-11-23) predated that release and were not the release build: the vector extension

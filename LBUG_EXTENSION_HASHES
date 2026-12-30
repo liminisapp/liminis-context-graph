@@ -38,10 +38,13 @@
 # still defines LBUG_EXTENSION_VERSION="0.24.0", so LBUG_EXTENSION_VERSION is 0.24.0 and the files
 # below come from CDN path v0.24.0/ (v0.24.1/ returns 404). The old v0.21.0 pins are superseded.
 # Hashes below are the sha256 of the files downloaded 2026-12-30 (two independent downloads that
-# agree); all have CDN Last-Modified 2026-12-19 23:12 GMT. Verified by the lcg suite under the
-# 0.24.1 core on macOS arm64; the other platforms' files are loaded by CI. Windows row-asserting
-# vector/FTS pairing runs are a maintainer step (see ADR-0593 addendum). Upstream has overwritten
-# version directories before (#709): re-fetch and compare before releasing.
+# agree); all have CDN Last-Modified 2026-12-19 23:12 GMT. Loaded under the 0.24.1 core: osx_arm64
+# by the lcg suite; linux_amd64 by ci.yml's test jobs; win_amd64 by windows.yml
+# (socket_service_e2e). No CI job or release step loads linux_arm64, so it was loaded by hand on
+# 2026-12-30 in an aarch64 rust:trixie container, offline: socket_service_e2e (vector and FTS
+# create + query) and the v42/v47 migration tests. Repeat that for linux_arm64 on every re-pin.
+# Windows row-asserting vector/FTS pairing runs are a maintainer step (see ADR-0593 addendum).
+# Upstream has overwritten version directories before (#709): re-fetch and compare before releasing.
 
 osx_arm64 vector 1e87d8663bf1a2b1ee80f0e7dd0cf60ff270bb855fa70cbd51b4fd34cba5af89
 osx_arm64 fts f303f6785ee2644e05ffddd6fc61d6c6a070047edae3a57cda769413fe5dab42
