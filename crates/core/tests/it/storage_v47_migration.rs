@@ -1,5 +1,5 @@
 // Issue #930 (FR-006 / FR-007 / FR-008): a database created by lcg on lbug 0.21.2 (storage
-// version 47) must open under the current lbug-0.23.0-pinned binary (storage version 53),
+// version 47) must open under the current lbug-0.24.1-pinned binary (storage version 55),
 // lose nothing, and serve correct reads, non-ASCII FTS and HNSW vector searches. Because the
 // lbug version differs from the one that built the FTS indexes, the ADR-0649 rebuild-on-version-
 // change path must fire too.
@@ -124,6 +124,38 @@ fn assert_reads_correct(conn: &Conn<'_>) {
         "Alice — moved to Zürich, then visited 東京"
     );
 
+    // The secondary ART indexes survived too (0.24 reworked their storage), and equality
+    // lookups on the indexed columns still find their rows, non-ASCII keys included.
+    let indexes = rows(conn, "CALL SHOW_INDEXES() RETURN index_name");
+    for name in [
+        "entity_lookup_key_idx",
+        "episodic_name_idx",
+        "episodic_doc_id_idx",
+    ] {
+        assert!(
+            indexes.iter().any(|r| r[0] == name),
+            "ART index {name} missing: {indexes:?}"
+        );
+    }
+    for entity in ["Alice", "Zürich", "東京"] {
+        let key = one_uuid(
+            conn,
+            &format!("MATCH (e:Entity) WHERE e.name = '{entity}' RETURN e.lookup_key"),
+        );
+        let found = rows(
+            conn,
+            &format!("MATCH (e:Entity {{lookup_key: '{key}'}}) RETURN e.name"),
+        );
+        assert_eq!(found, vec![vec![entity.to_string()]]);
+    }
+    assert_eq!(
+        one_uuid(
+            conn,
+            "MATCH (e:Episodic {name: 'non-ascii episode'}) RETURN e.uuid"
+        ),
+        "ep-nonascii"
+    );
+
     // FTS with non-ASCII terms (the ADR-0649 failure class).
     assert_eq!(
         fts(conn, "Entity", "node_name_and_summary", "Zürich").len(),
@@ -139,7 +171,7 @@ fn assert_reads_correct(conn: &Conn<'_>) {
     );
     assert_eq!(fts(conn, "Episodic", "episode_content", "—").len(), 1);
 
-    // HNSW vector search (index survived the 47 -> 53 jump): querying with a stored embedding
+    // HNSW vector search (index survived the 47 -> 55 jump): querying with a stored embedding
     // must return that very row first, at ~zero distance.
     let zurich_uuid = one_uuid(
         conn,
@@ -170,7 +202,7 @@ fn assert_reads_correct(conn: &Conn<'_>) {
 }
 
 /// FR-006 / FR-007 / SC-004: open is automatic, nothing is lost, FTS + vector search work, and
-/// everything still holds after a clean close (which checkpoints into storage 53) and reopen.
+/// everything still holds after a clean close (which checkpoints into storage 55) and reopen.
 #[test]
 fn storage_v47_database_opens_migrates_and_serves_reads_and_searches() {
     let (_dir, db_path) = extract_fixture();
@@ -183,14 +215,14 @@ fn storage_v47_database_opens_migrates_and_serves_reads_and_searches() {
         conn.init_schema(DIM).unwrap(); // the real open path
         assert_reads_correct(&conn);
     }
-    // Dropping the Db closes it cleanly (checkpoint); the reopened file is now storage 53.
+    // Dropping the Db closes it cleanly (checkpoint); the reopened file is now storage 55.
     let db = Db::open(db_path.to_str().unwrap()).expect("reopen after checkpoint failed");
     let conn = db.connect().unwrap();
     conn.init_schema(DIM).unwrap();
     assert_reads_correct(&conn);
 }
 
-/// FR-008 / ADR-0649: the 0.21.2 -> 0.23.0 version change triggers the FTS rebuild. The marker
+/// FR-008 / ADR-0649: the 0.21.2 -> 0.24.1 version change triggers the FTS rebuild. The marker
 /// reads the fixture's builder version before the real open path and `lbug::VERSION` after; the
 /// rebuild is not recorded to the WAL (ADR-0015); non-ASCII rows are writable afterwards and the
 /// statement-level backstop never has to fire.

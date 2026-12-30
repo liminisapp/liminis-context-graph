@@ -89,3 +89,14 @@ than a failed fetch step. The presence check already guarantees `build.rs` takes
 - **Known follow-up, out of scope:** `ci.yml` and `windows.yml` have the same single-attempt
   download exposure and no `LBUG_PREBUILT_CACHE_DIR`. They can adopt the same script.
 - Supersedes in part ADR-0021, whose `LBUG_BUILD_FROM_SOURCE` and shared-cache content is stale.
+
+## Addendum (2026-12-30): lbug 0.24 changed the cache key
+
+lbug 0.24's `prebuilt_cache_key()` includes the target platform, so the path this ADR describes is
+now `$LBUG_PREBUILT_CACHE_DIR/version-<LBUG_VERSION>-<target_os>-<target_arch>[-compat]/lib/`, for
+example `version-0.24.1-macos-aarch64` or `version-0.24.1-linux-x86_64-compat`.
+`scripts/fetch-lbug-prebuilt.sh`, its self-test and `release.yml`'s staging assertion were updated
+with the 0.24.1 bump (#930). Checked on macOS arm64: with a prefetched directory, the 0.24.1
+`build.rs` links from it and downloads nothing. The self-test and the workflow assertion both
+encode lcg's idea of the key, not `build.rs`'s, so **re-read `prebuilt_cache_key()` on every lbug
+bump**.

@@ -1,7 +1,8 @@
 // Issue #719 / #930: on Windows, lbug <= 0.21.2 could silently corrupt STRING and INT8/UINT8
 // column data at CHECKPOINT. MSVC's AVX2 `std::minmax_element` returned a wrong min/max for some
 // byte arrays, so a column chunk that was *nearly* constant was stored as CONSTANT and its
-// outliers were lost, with no error (LadybugDB/ladybug#1447; fixed by #1593, first in lbug 0.23.0).
+// outliers were lost, with no error (LadybugDB/ladybug#1447; fixed by #1593, first released in lbug 0.23.0; lcg
+// ships it in 0.24.1).
 //
 // This is the regression check. It writes columns that are constant except for a few outliers
 // (the shape that trips CONSTANT detection) across several column chunks, runs CHECKPOINT, reopens

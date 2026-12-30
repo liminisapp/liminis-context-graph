@@ -118,7 +118,7 @@ semver** — it's whatever version string is baked into that specific native bui
 but not always matches the crate's patch version. Empirically: the `0.18.1` pin resolves to
 directory `0.18.1` (exact match), but a `0.19.1` pin resolved to directory `0.19.0`, and both
 `0.20.1` through `0.20.4` resolve to directory `0.20.0`; `0.21.0` resolves to directory `0.21.0` (issue #619), and `0.21.1` and `0.21.2` resolve to
-directory `0.21.0` too (their CMake builds define `LBUG_EXTENSION_VERSION="0.21.0"`; `v0.21.1/` and `v0.21.2/` 404 on the CDN); **`0.23.0` resolves to its own directory `0.23.0`** (issue #930: its CMake build defines `LBUG_EXTENSION_VERSION="0.23.0"`, confirmed at runtime — `SHOW_LOADED_EXTENSIONS()` reports `…/extension/0.23.0/<platform>/vector/libvector.lbug_extension`), so the directory is no longer shared across a minor. This must be re-verified by hand
+directory `0.21.0` too (their CMake builds define `LBUG_EXTENSION_VERSION="0.21.0"`; `v0.21.1/` and `v0.21.2/` 404 on the CDN); **`0.24.1` resolves to directory `0.24.0`** (issue #930: its CMake build still defines `LBUG_EXTENSION_VERSION="0.24.0"` and `v0.24.1/` 404s on the CDN). This must be re-verified by hand
 (`INSTALL vector` against the pinned version with an empty `HOME`, or checking
 `https://extension.ladybugdb.com/v<N>/...`) every time the `lbug` workspace pin moves.
 

@@ -7502,7 +7502,7 @@ impl<'db> Conn<'db> {
 // ── bound-parameter mapping ─────────────────────────────────────────────────────
 
 /// Materializes a raw lbug `QueryResult` into rows, surfacing per-row conversion failures as
-/// errors (issue #930). lbug 0.23.0 changed `QueryResult`'s item from `Vec<Value>` to
+/// errors (issue #930). lbug 0.23 changed `QueryResult`'s item from `Vec<Value>` to
 /// `Result<Vec<Value>, ConversionError>`; a row that cannot be converted (decimal / interval /
 /// type mismatch) used to panic inside the crate and is now an ordinary `Error::Lbug`.
 pub(crate) fn collect_rows(result: lbug::QueryResult<'_>) -> Result<Vec<Vec<Value>>, Error> {

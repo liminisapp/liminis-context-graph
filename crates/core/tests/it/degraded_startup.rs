@@ -74,6 +74,47 @@ async fn dispatch_val(id: i64, method: &str, params: Value, state: Arc<AppState>
     serde_json::to_value(resp).unwrap()
 }
 
+/// Copies a database with 200 uncheckpointed rows to `db_path`, and its lbug WAL to `wal_path`
+/// after passing it through `damage`.
+fn write_damaged_wal(db_path: &str, wal_path: &str, damage: impl FnOnce(&mut Vec<u8>)) {
+    let src = TempDir::new().unwrap();
+    let src_db = src.path().join("src.db").to_str().unwrap().to_string();
+    let db = Db::open(&src_db).unwrap();
+    let conn = db.connect().unwrap();
+    conn.init_schema(4).unwrap();
+    for i in 0..200 {
+        conn.run_cypher(&format!(
+            "CREATE (:Entity {{uuid: 'u{i}', name: 'n{i}', group_id: 'g'}})"
+        ))
+        .unwrap();
+    }
+    // Copy while the source is still open, so the WAL has not been checkpointed away.
+    std::fs::copy(&src_db, db_path).unwrap();
+    let mut wal = std::fs::read(format!("{src_db}.wal")).unwrap();
+    damage(&mut wal);
+    std::fs::write(wal_path, &wal).unwrap();
+}
+
+/// ADR-0930: a damaged WAL *header* fails the open too. Without
+/// `throw_on_wal_replay_failure(true)`, lbug 0.24.1 opens this database with every row that was
+/// only in the WAL silently gone.
+#[test]
+fn test_zeroed_wal_header_fails_the_open() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("test.db").to_str().unwrap().to_string();
+    let wal_path = format!("{db_path}.wal");
+    write_damaged_wal(&db_path, &wal_path, |wal| wal[..32].fill(0));
+
+    let err_msg = match Db::open(&db_path) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("Expected Db::open to fail with a zeroed WAL header"),
+    };
+    assert!(
+        err_msg.contains("the WAL file is corrupted"),
+        "Expected a recoverable WAL-corruption error, got: {err_msg}"
+    );
+}
+
 // ── FR-009: Degraded mode detection ──────────────────────────────────────────
 
 /// FR-009: With a corrupt WAL, Db::open returns an error containing "Corrupted wal file".
@@ -86,30 +127,12 @@ async fn test_degraded_mode_from_corrupt_wal() {
     let wal_path = format!("{}.wal", db_path);
 
     // Build a *real* lbug WAL (uncheckpointed rows) in a scratch database and flip one byte in the
-    // middle of it. Issue #930: lbug 0.23.0 silently discards a WAL whose header is garbage (a
-    // 27-byte junk file no longer fails the open, as it did under 0.21.2), so the old "write
-    // garbage bytes" simulation no longer exercises the corrupt-WAL path. A damaged record body is
-    // the case that matters, and it fails the open only because lcg pins
-    // `throw_on_wal_replay_failure(true)` + `enable_checksums(true)` (ADR-0930).
-    {
-        let src = TempDir::new().unwrap();
-        let src_db = src.path().join("src.db").to_str().unwrap().to_string();
-        let db = Db::open(&src_db).unwrap();
-        let conn = db.connect().unwrap();
-        conn.init_schema(4).unwrap();
-        for i in 0..200 {
-            conn.run_cypher(&format!(
-                "CREATE (:Entity {{uuid: 'u{i}', name: 'n{i}', group_id: 'g'}})"
-            ))
-            .unwrap();
-        }
-        // Copy while the source is still open, so the WAL has not been checkpointed away.
-        std::fs::copy(&src_db, &db_path).unwrap();
-        let mut wal = std::fs::read(format!("{src_db}.wal")).unwrap();
+    // middle of it. It fails the open because lcg pins `throw_on_wal_replay_failure(true)` +
+    // `enable_checksums(true)` (ADR-0930).
+    write_damaged_wal(&db_path, &wal_path, |wal| {
         let mid = wal.len() / 2;
         wal[mid] ^= 0xFF;
-        std::fs::write(&wal_path, &wal).unwrap();
-    }
+    });
 
     // Attempt to open the DB — lbug should reject the corrupt WAL
     let open_result = Db::open(&db_path);

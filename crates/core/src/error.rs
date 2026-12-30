@@ -310,7 +310,8 @@ pub fn is_named_catalog_entry_already_exists_error(err: &Error, name: &str) -> b
 /// non-ASCII terms are stored without bumping the storage version. Used by `Conn`'s statement-
 /// level backstop (ADR-0649) to rebuild all 3 FTS indexes and retry the statement once.
 ///
-/// lbug 0.23.0 (issue #930) detects the same stale-index condition earlier and reports it as
+/// lbug 0.23 and later (lcg pins 0.24.1, issue #930) detect the same stale-index condition
+/// earlier and report it as
 /// `Detected a stale string primary-key hash index entry (issue #1092): this index was built by
 /// v0.20.x or earlier ... for an FTS index run CALL DROP_FTS_INDEX followed by CALL
 /// CREATE_FTS_INDEX`, so that wording is matched too. For a *non-FTS* table with a non-ASCII
@@ -358,10 +359,10 @@ mod is_fts_inconsistent_error_tests {
         assert!(is_fts_inconsistent_error(&err));
     }
 
-    /// Text as reported by lbug 0.23.0 against a database whose FTS index was built by lbug 0.20
-    /// (issue #930; `tests/fts_lbug020_migration.rs` asserts it against the real engine).
+    /// Text as reported by lbug 0.24.1 against a database whose FTS index was built by lbug 0.20
+    /// (issue #930; `tests/it/fts_lbug020_migration.rs` asserts it against the real engine).
     #[test]
-    fn matches_lbug_0_23_stale_hash_index_text() {
+    fn matches_stale_hash_index_text() {
         let err = Error::QueryFailed(
             "Query execution failed: Runtime exception: Detected a stale string primary-key hash \
              index entry (issue #1092): this index was built by v0.20.x or earlier and misplaces \

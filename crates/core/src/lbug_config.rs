@@ -158,20 +158,23 @@ impl LbugTuning {
     /// Build the lbug `SystemConfig`; unset knobs keep lbug's defaults, with the exceptions below
     /// (issue #930, ADR-0930).
     ///
-    /// lbug 0.23.0 changed `SystemConfig` so that every field is optional and an unset field defers
-    /// to the **engine** default rather than the crate's old baked-in value. Four of those old
-    /// values are load-bearing for lcg, so they are pinned explicitly to what lcg ran under through
-    /// 0.21.2:
+    /// Since lbug 0.23 every `SystemConfig` field is optional, and an unset field defers to the
+    /// **engine** default rather than the crate's old baked-in value. Four of those old values
+    /// are load-bearing for lcg, so they are pinned explicitly to what lcg ran under through
+    /// 0.21.2 (re-checked against the 0.24.1 engine):
     ///
-    /// - `enable_multi_writes(false)` — 0.23.0's engine default is multi-writer (#1435). lcg
-    ///   serialises writes itself (the `RwLock` + WAL-drain model, ADR-0015), so multi-writer adds
-    ///   risk and no benefit.
-    /// - `throw_on_wal_replay_failure(true)` — without it a WAL with a corrupted record is replayed
-    ///   only up to the damage and the open *succeeds*, silently dropping the rest (measured: 99
-    ///   of 200 rows survived a flipped byte). lcg's degraded mode and WAL recovery (ADR-0009,
-    ///   ADR-0025, ADR-0026) depend on the open *failing* so the operator is told.
+    /// - `enable_multi_writes(false)` — the engine default is multi-writer (#1435). lcg
+    ///   serialises writes itself (the `RwLock` + WAL-drain model, ADR-0015), so multi-writer
+    ///   adds risk and no benefit.
+    /// - `throw_on_wal_replay_failure(true)` — the engine default is `false`. Since 0.24 that
+    ///   default drops only what it takes for a torn tail, but measured on 0.24.1 it still opens
+    ///   a WAL whose first 32 bytes are zeroed, or that is replaced by junk, with 0 of 200 rows
+    ///   and no error. lcg's degraded mode and WAL recovery (ADR-0009, ADR-0025, ADR-0026)
+    ///   depend on the open *failing* so the operator is told.
     /// - `enable_checksums(true)` — the WAL checksums are what make a flipped byte detectable.
-    /// - `auto_checkpoint(true)` — the WAL must keep being folded into the database file.
+    ///   Same as the engine default; explicit so a default change cannot move it.
+    /// - `auto_checkpoint(true)` — the WAL must keep being folded into the database file. Also
+    ///   the engine default, explicit for the same reason.
     pub fn system_config(&self) -> lbug::SystemConfig {
         let mut cfg = lbug::SystemConfig::default()
             .enable_multi_writes(false)
