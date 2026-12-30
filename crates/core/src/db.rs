@@ -70,8 +70,10 @@ pub struct Db {
 }
 
 /// Observability for the statement-level FTS backstop (issue #649, ADR-0649): how many times a
-/// write hit `FTS index '<idx>' is inconsistent` and `Conn` rebuilt all 3 FTS indexes and
-/// retried, and when the last such repair finished. The open-time marker-driven rebuild is a
+/// write hit a stale-index error and `Conn` rebuilt all 3 FTS indexes and retried, and when the
+/// last such repair finished. The error reads `Detected a stale string primary-key hash index
+/// entry (issue #1092) …` on lbug 0.23 and later and `FTS index '<idx>' is inconsistent` on older
+/// versions (see `error::is_fts_inconsistent_error`). The open-time marker-driven rebuild is a
 /// one-time, logged event and is deliberately not counted here.
 #[derive(Default)]
 pub struct FtsRepairStatus {
