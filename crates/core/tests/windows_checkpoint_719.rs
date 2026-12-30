@@ -12,6 +12,9 @@
 // about the fix -- the meaningful run is `windows.yml` and the maintainer's real-machine run.
 // Databases are opened with lcg's production lbug configuration.
 //
+// The #719 checks use ASCII database paths. On Windows a non-ASCII path breaks CHECKPOINT itself
+// (LadybugDB/ladybug#1553), a different bug, so that case has its own test, ignored there.
+//
 // Run alone: `cargo test -p lcg-core --test windows_checkpoint_719`.
 
 use lbug::{Connection, Database, Value};
@@ -141,8 +144,8 @@ fn read_back_and_compare(db_path: &std::path::Path) {
 #[test]
 fn nearly_constant_columns_survive_checkpoint_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    // A space and non-ASCII characters in the workspace path (#1496 / #1534).
-    let root = dir.path().join("lcg 719 データ");
+    // A space in the workspace path (#1496 / #1534).
+    let root = dir.path().join("lcg 719");
     std::fs::create_dir_all(&root).unwrap();
     let db_path = root.join("t.db");
 
@@ -188,8 +191,8 @@ fn nearly_constant_columns_survive_close_checkpoint_and_two_reopens() {
 #[test]
 fn issue_byte_pattern_survives_checkpoint_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
-    // A space and non-ASCII characters in the workspace path (#1496 / #1534).
-    let root = dir.path().join("lcg 719 データ");
+    // A space in the workspace path (#1496 / #1534).
+    let root = dir.path().join("lcg 719");
     std::fs::create_dir_all(&root).unwrap();
     let db_path = root.join("t.db");
 
@@ -257,4 +260,43 @@ fn issue_byte_pattern_survives_checkpoint_and_reopen() {
             row[1]
         );
     }
+}
+
+/// A non-ASCII database path: create, write, CHECKPOINT, close, reopen, read back. On Windows,
+/// lbug 0.24.1 passes the frozen WAL's path through the ANSI code page during checkpoint cleanup,
+/// so CHECKPOINT fails with "No mapping for the Unicode character exists in the target multi-byte
+/// code page". Remove the `ignore` once lbug ships the upstream fix.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "LadybugDB/ladybug#1553: a non-ASCII database path breaks CHECKPOINT on Windows"
+)]
+fn non_ascii_database_path_survives_checkpoint_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("lcg 719 データ");
+    std::fs::create_dir_all(&root).unwrap();
+    let db_path = root.join("t.db");
+
+    {
+        let db = open(&db_path);
+        let c = Connection::new(&db).unwrap();
+        c.query("CREATE NODE TABLE P(id INT64, s STRING, PRIMARY KEY(id))")
+            .unwrap();
+        c.query("CREATE (:P {id: 1, s: 'データ'})").unwrap();
+        c.query("CHECKPOINT").unwrap();
+    }
+
+    let db = open(&db_path);
+    let c = Connection::new(&db).unwrap();
+    let rows: Vec<Vec<Value>> = c
+        .query("MATCH (p:P) RETURN p.s")
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        matches!(&rows[0][0], Value::String(v) if v == "データ"),
+        "s: {:?}",
+        rows[0][0]
+    );
 }

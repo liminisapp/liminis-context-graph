@@ -29,3 +29,12 @@
   some damage opens successfully with data silently missing. Startup also recognises lbug's new
   `Corrupted WAL record` wording as recoverable. Raw-row conversion failures that used to panic
   inside the lbug crate now surface as ordinary database errors.
+
+### Known issues
+
+- **Windows: a non-ASCII database path can break CHECKPOINT (#930,
+  [LadybugDB/ladybug#1553](https://github.com/LadybugDB/ladybug/issues/1553)).** If the database
+  path contains non-ASCII characters (a user or workspace folder name, for example), checkpoint
+  cleanup can fail with `No mapping for the Unicode character exists in the target multi-byte code
+  page`, and the database then refuses further writes until restart. The upstream report says
+  reopening can fail too. The bug is open upstream. macOS and Linux are not affected.

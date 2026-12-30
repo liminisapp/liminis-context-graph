@@ -21,6 +21,8 @@ name: Windows
 #   ("ab" * 8192 + "second", as STRING and as UINT8/INT8 values) survives CHECKPOINT and reopen
 #   exactly (lbug <= 0.21.2 is reported to store it as CONSTANT on MSVC). The same test target also
 #   covers nearly-constant columns, which are not known to trigger the bug: do not rely on them.
+#   These use ASCII database paths. Non-ASCII paths are NOT covered on Windows: CHECKPOINT fails
+#   on them (LadybugDB/ladybug#1553), so that test is ignored here.
 #   Only this one filtered lcg-core test target runs, not the whole suite.
 #
 # lcg-core's suite also passes on Windows (verified on a real machine for #581) but is not run
@@ -140,8 +142,8 @@ jobs:
 
       # Issue #719 / #930: the Windows-only CHECKPOINT corruption. A plain lbug round trip, no
       # extensions: write the upstream report's byte sequence (plus nearly-constant columns) as
-      # STRING and INT8/UINT8 under a path with a space and non-ASCII characters, CHECKPOINT,
-      # reopen, and require exact read-back.
+      # STRING and INT8/UINT8 under an ASCII path with a space, CHECKPOINT, reopen, and require
+      # exact read-back.
       - name: "#719 regression: CHECKPOINT keeps STRING and INT8/UINT8 data (lcg-core)"
         run: cargo test -p lcg-core --test windows_checkpoint_719
 

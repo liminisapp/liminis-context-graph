@@ -81,7 +81,7 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
 | #1375 a connection stays usable after a refused BEGIN | **Noted, no change.** | Neutral to positive. |
 | #1507, #1516, #1520 COPY commit gating, BEGIN lock order, torn WAL tail reads | **Adapted.** | A damaged record body can surface as `Corrupted WAL record: …`, which the recoverability check did not match; it does now. `test_degraded_mode_from_corrupt_wal` builds a real WAL and damages it rather than writing junk. |
 | A stale pre-0.21 FTS index entry is reported as `Detected a stale string primary-key hash index entry (issue #1092) …` instead of `FTS index '<idx>' is inconsistent` | **Adapted.** | `is_fts_inconsistent_error` matches both, so the ADR-0649 backstop still rebuilds the FTS indexes and retries. The wording is unchanged in 0.24.1, and `fts_lbug020_migration` passes against the real engine. |
-| #1496, #1534 Windows path-separator normalisation; relative paths resolved via UTF-8 | **Covered by Windows CI and the maintainer's real-machine run.** | The #719 regression test opens its database under a path containing a space and non-ASCII characters. |
+| #1496, #1534 Windows path-separator normalisation; relative paths resolved via UTF-8 | **Partly covered. Non-ASCII database paths are a known Windows limitation** (see Consequences). | Windows CI opens databases under ASCII paths, one with a space. It does not cover non-ASCII paths: checkpoint cleanup fails on them (LadybugDB/ladybug#1553, open, still in 0.24.1), and that test is ignored on Windows. |
 | #1378, #1379, #1380, #1513 checkpoint-crash recovery and primary-key fixes | **Noted only.** | Not used by lcg directly. |
 | C API / `lbug_cli` changes | **Not applicable.** | lcg uses the Rust crate only. |
 
@@ -135,7 +135,9 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
   `windows.yml` under lcg's production lbug configuration. Its trigger is the byte sequence from
   LadybugDB/ladybug#1447 (`"ab" * 8192 + "second"`, as STRING and as UINT8/INT8 values). It has not
   been run against an affected (MSVC, pre-0.23) build, so that it fails there is taken from the
-  upstream report rather than observed. The maintainer's real-machine run and the vector/FTS
+  upstream report rather than observed. Its first Windows run (`80b00239`) stopped at
+  `CHECKPOINT` on a non-ASCII path, before reading anything back (see Consequences); the #719
+  checks now use an ASCII path with a space. The maintainer's real-machine run and the vector/FTS
   pairing runs (as in #619) remain a manual step.
 
 ## Consequences
@@ -145,6 +147,16 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
   goes through lcg's recovery, as it did under 0.21.2 (ADR-0009). lcg does not adopt 0.24's
   torn-tail tolerance.
 - Databases already damaged on Windows under 0.21.2 are not repaired.
+- **Known limitation: non-ASCII database paths on Windows** (LadybugDB/ladybug#1553). In 0.24.1,
+  `isAllowedDeletionPath` (`local_file_system.cpp`) passes the frozen WAL's full path through
+  `.string()`, which uses the ANSI code page. In Windows CI (run 52846364917) an explicit
+  `CHECKPOINT` failed with `Checkpoint cleanup failed; the database refuses further writes until
+  restart … No mapping for the Unicode character exists in the target multi-byte code page`. The
+  upstream report says the next open can fail too. lcg adds no workaround or startup check; that is
+  a separate decision. For context, 0.21.2 does not include LadybugDB/ladybug#1144, whose author
+  reports that creating a database under a non-ASCII Windows path always failed before it; lcg has
+  not tested that. `non_ascii_database_path_survives_checkpoint_and_reopen` runs on macOS and Linux
+  and is ignored on Windows until upstream fixes it.
 - A database already migrated by a 0.22.x or 0.23.x build is not a supported lcg state.
 - The extension directory is no longer shared with the previous core: 0.24.1 resolves to `v0.24.0/`.
 - `build.rs` changed substantially between 0.23.1 and 0.24.1. Re-read its cache key on every bump:
