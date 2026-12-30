@@ -31,12 +31,26 @@
 # Verified by loading both extensions and running an FTS and a vector-index query under lbug
 # 0.21.1 and 0.21.2 (Python wheels, empty home): osx_arm64 natively, linux_amd64 and linux_arm64
 # in python:3.12-slim. win_amd64 was not run locally.
+#
+# Re-pinned 2026-12-30 (issue #930) for lbug 0.24.1 (storage version 55). It carries the upstream
+# fix for the Windows CHECKPOINT corruption (#719, LadybugDB/ladybug#1447/#1593) and the MSVC
+# NOMINMAX build fix (LadybugDB/ladybug-rust#63) that 0.23.0 and 0.23.1 lack. The 0.24.1 core
+# still defines LBUG_EXTENSION_VERSION="0.24.0", so LBUG_EXTENSION_VERSION is 0.24.0 and the files
+# below come from CDN path v0.24.0/ (v0.24.1/ returns 404). The old v0.21.0 pins are superseded.
+# Hashes below are the sha256 of the files downloaded 2026-12-30 (two independent downloads that
+# agree); all have CDN Last-Modified 2026-12-19 23:12 GMT. Loaded under the 0.24.1 core: osx_arm64
+# by the lcg suite; linux_amd64 by ci.yml's test jobs; win_amd64 by windows.yml
+# (socket_service_e2e). No CI job or release step loads linux_arm64, so it was loaded by hand on
+# 2026-12-30 in an aarch64 rust:trixie container, offline: socket_service_e2e (vector and FTS
+# create + query) and the v42/v47 migration tests. Repeat that for linux_arm64 on every re-pin.
+# Windows row-asserting vector/FTS pairing runs are a maintainer step (see ADR-0593 addendum).
+# Upstream has overwritten version directories before (#709): re-fetch and compare before releasing.
 
-osx_arm64 vector 6f878f3c0a2320a34967ff568fcf6bbe9065666e95035f0eddfe28bbc73b53f4
-osx_arm64 fts 777d9b606514d3c45c6196e7a44300b583af6513a34178bf1a7d030f4c888f03
-linux_amd64 vector 571726cc2ea0d202df1909ae5a3b0528c9dea3ea8d40be6c16b310ec14aa8821
-linux_amd64 fts 399c8d883fbe836c4b60bbe9440180cbc0c7fe27ef350a4e1570dccdb93695a7
-linux_arm64 vector 583101f5bf2d0e5d40de2ee8966018a3bdf0fb8ad8951ef51ef46cd59169445f
-linux_arm64 fts 59669d011d485667b7b884f40aa408da0b8f117819eb83ccfa4d935556f16ba5
-win_amd64 vector 73edbde85174b20baa8539be9a50923453eef713553b68d466cf082bd3de9a1c
-win_amd64 fts caa3e2a0ee17a7103702aa6a916cb5f1ab881efb5386b217fb153df4ac12850b
+osx_arm64 vector 1e87d8663bf1a2b1ee80f0e7dd0cf60ff270bb855fa70cbd51b4fd34cba5af89
+osx_arm64 fts f303f6785ee2644e05ffddd6fc61d6c6a070047edae3a57cda769413fe5dab42
+linux_amd64 vector b030b931feeab5091e785625add18f43a4bd155fb97a7110b44570f187c30d1a
+linux_amd64 fts c336ccb9abe9897425f858a5b577e8b4cd25d27e8d52acc04bf265cff62af6d1
+linux_arm64 vector 3162a9acde4a97c68456705156d22d2fd0aed9054409157cd3c44fd2c1922218
+linux_arm64 fts 7671e1a4e7b914848bca48173e709c2daee8fccd3f2e1d610beacc5e6f3e84a9
+win_amd64 vector 7ded4c271be273cacbab878b08043a25e4df6717ed6c7f83f81cff041b32ab4e
+win_amd64 fts c134fad0abf235efbaeba565765b65a8482a3ec69e1ffac1a522464a318c6ed0

@@ -303,15 +303,40 @@ pub fn is_named_catalog_entry_already_exists_error(err: &Error, name: &str) -> b
     s.contains("Binder exception:") && s.contains(&format!("{name} already exists in catalog"))
 }
 
+/// True if a `Db::open` failure with this message is one the service can recover from, so it
+/// runs self-recovery or enters degraded mode instead of exiting (ADR-0009, Decision 2).
+///
+/// Damaged lbug WALs surface as one of three wordings: an invalid record type ("Corrupted wal
+/// file. …"), a checksum mismatch ("Checksum verification failed, the WAL file is corrupted."),
+/// or, since lbug 0.23 (issue #930), a record body the replayer rejects ("Corrupted WAL record:
+/// …"). lbug 0.24's "Cannot replay WAL …" wording belongs to
+/// `throw_on_wal_replay_failure = false`, which lcg never sets (ADR-0930).
+pub fn is_recoverable_open_error(msg: &str) -> bool {
+    msg.contains("Corrupted wal file")
+        || msg.contains("the WAL file is corrupted")
+        || msg.contains("Corrupted WAL record")
+        || msg.contains("Permission denied")
+        || msg.contains("No such file or directory")
+}
+
 /// True if `err` is lbug's FTS-index-maintenance failure
 /// `FTS index '<idx>' is inconsistent: term '<t>' is missing during delete. Drop and recreate the
 /// FTS index.` (issue #649). Raised when a write deletes or updates a row whose indexed term is
 /// absent from an index that was *built by an older lbug* — lbug 0.20 → 0.21 changed how
 /// non-ASCII terms are stored without bumping the storage version. Used by `Conn`'s statement-
 /// level backstop (ADR-0649) to rebuild all 3 FTS indexes and retry the statement once.
+///
+/// lbug 0.23 and later (lcg pins 0.24.1, issue #930) detect the same stale-index condition
+/// earlier and report it as
+/// `Detected a stale string primary-key hash index entry (issue #1092): this index was built by
+/// v0.20.x or earlier ... for an FTS index run CALL DROP_FTS_INDEX followed by CALL
+/// CREATE_FTS_INDEX`, so that wording is matched too. For a *non-FTS* table with a non-ASCII
+/// STRING primary key the engine's remedy is to recreate the table; the backstop's rebuild does
+/// not help there, but it retries once and then returns the engine's error unchanged.
 pub fn is_fts_inconsistent_error(err: &Error) -> bool {
     let s = err.to_string();
-    s.contains("FTS index '") && s.contains("is inconsistent")
+    (s.contains("FTS index '") && s.contains("is inconsistent"))
+        || s.contains("stale string primary-key hash index entry")
 }
 
 /// True if `err` is lbug's "table does not exist" binder exception, raised when a query
@@ -334,6 +359,37 @@ pub fn is_missing_table_error(err: &Error) -> bool {
 }
 
 #[cfg(test)]
+mod is_recoverable_open_error_tests {
+    use super::*;
+
+    /// WAL-damage messages as lbug 0.24.1 words them (issue #930). The `Corrupted WAL record`
+    /// ones are copied from the throw sites (`table_insertion_record_replay.cpp`,
+    /// `value_vector.cpp`); ADR-0930's damage cases on 0.24.1 did not produce them.
+    #[test]
+    fn matches_lbug_wal_damage_texts() {
+        for msg in [
+            "Runtime exception: Corrupted wal file. Read out invalid WAL record type.",
+            "Storage exception: Checksum verification failed, the WAL file is corrupted.",
+            "Corrupted WAL record: table insertion has no vectors; discarding torn tail.",
+            "Corrupted WAL record: rel insertion has no vectors; discarding torn tail.",
+            "Corrupted WAL record: vector num_values 4096 exceeds capacity 2048.",
+        ] {
+            assert!(is_recoverable_open_error(msg), "{msg}");
+        }
+    }
+
+    #[test]
+    fn does_not_match_unrelated_open_failures() {
+        for msg in [
+            "Buffer manager exception: Unable to allocate memory!",
+            "IO exception: Could not set lock on file",
+        ] {
+            assert!(!is_recoverable_open_error(msg), "{msg}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod is_fts_inconsistent_error_tests {
     use super::*;
 
@@ -345,6 +401,21 @@ mod is_fts_inconsistent_error_tests {
             "Query execution failed: Runtime exception: FTS index 'episode_content' is \
              inconsistent: term '\u{2014}' is missing during delete. Drop and recreate the FTS \
              index."
+                .to_string(),
+        );
+        assert!(is_fts_inconsistent_error(&err));
+    }
+
+    /// Text as reported by lbug 0.24.1 against a database whose FTS index was built by lbug 0.20
+    /// (issue #930; `tests/it/fts_lbug020_migration.rs` asserts it against the real engine).
+    #[test]
+    fn matches_stale_hash_index_text() {
+        let err = Error::QueryFailed(
+            "Query execution failed: Runtime exception: Detected a stale string primary-key hash \
+             index entry (issue #1092): this index was built by v0.20.x or earlier and misplaces \
+             non-ASCII keys under the current string hash. Rebuild the index: for an FTS index \
+             run CALL DROP_FTS_INDEX followed by CALL CREATE_FTS_INDEX; for a table with a \
+             non-ASCII STRING primary key, recreate the table."
                 .to_string(),
         );
         assert!(is_fts_inconsistent_error(&err));

@@ -19,9 +19,11 @@
 # <LBUG_PREBUILT_CACHE_DIR>/<key>/lib/<lib> already exists, so populating that path first — with
 # retries, and a clear failure naming the URL — closes the hole.
 #
-# <key> MUST match build.rs's prebuilt_cache_key(): `version-<LBUG_VERSION>`, plus `-compat` on
-# Linux only (LBUG_LINUX_VARIANT defaults to `compat`). If the two drift, build.rs ignores the
-# prefetch and downloads again, silently — scripts/test-fetch-lbug-prebuilt.sh pins the shape.
+# <key> MUST match build.rs's prebuilt_cache_key(): `version-<LBUG_VERSION>-<target_os>-<arch>`,
+# plus `-compat` on Linux only (LBUG_LINUX_VARIANT defaults to `compat`). The OS/arch segment
+# arrived with lbug 0.24 (#930); re-read build.rs on every lbug bump. If the two drift, build.rs
+# ignores the prefetch and downloads again, silently — scripts/test-fetch-lbug-prebuilt.sh pins
+# the shape.
 #
 # The version is read from .cargo/config.toml (the single source of truth). This script never
 # invokes the crate's download_lbug.sh / download-liblbug.sh, so it has no dependency on a
@@ -56,15 +58,16 @@ esac
 
 # Target triple -> upstream asset. A new release target needs a row here.
 linux_suffix=""
+# `platform` is build.rs's CARGO_CFG_TARGET_OS-CARGO_CFG_TARGET_ARCH for that triple.
 case "$triple" in
-  aarch64-apple-darwin) asset="liblbug-static-osx-arm64.tar.gz"; libname="liblbug.a" ;;
-  x86_64-unknown-linux-gnu) asset="liblbug-static-linux-x86_64-compat.tar.gz"; libname="liblbug.a"; linux_suffix="-compat" ;;
-  aarch64-unknown-linux-gnu) asset="liblbug-static-linux-aarch64-compat.tar.gz"; libname="liblbug.a"; linux_suffix="-compat" ;;
-  x86_64-pc-windows-msvc) asset="liblbug-static-windows-x86_64.zip"; libname="lbug.lib" ;;
+  aarch64-apple-darwin) asset="liblbug-static-osx-arm64.tar.gz"; libname="liblbug.a"; platform="macos-aarch64" ;;
+  x86_64-unknown-linux-gnu) asset="liblbug-static-linux-x86_64-compat.tar.gz"; libname="liblbug.a"; platform="linux-x86_64"; linux_suffix="-compat" ;;
+  aarch64-unknown-linux-gnu) asset="liblbug-static-linux-aarch64-compat.tar.gz"; libname="liblbug.a"; platform="linux-aarch64"; linux_suffix="-compat" ;;
+  x86_64-pc-windows-msvc) asset="liblbug-static-windows-x86_64.zip"; libname="lbug.lib"; platform="windows-x86_64" ;;
   *) die "no liblbug prebuilt mapping for target '$triple' — add it to scripts/fetch-lbug-prebuilt.sh" ;;
 esac
 
-key="version-${version}${linux_suffix}"
+key="version-${version}-${platform}${linux_suffix}"
 lib_dir="$cache_dir/$key/lib"
 default_url="https://github.com/LadybugDB/ladybug/releases/download/v${version}/${asset}"
 

@@ -43,10 +43,12 @@ for the `health_check`-round-trip signal to use instead.
 lbug errors do not expose a structured error hierarchy through its Rust bindings — all lbug failures surface as `lbug::Error` with a string message. Classification is therefore performed by substring match on the `Display` output:
 
 ```rust
-let is_recoverable = msg.contains("Corrupted wal file")
+// lcg_core::error::is_recoverable_open_error
+msg.contains("Corrupted wal file")
     || msg.contains("the WAL file is corrupted")
+    || msg.contains("Corrupted WAL record")
     || msg.contains("Permission denied")
-    || msg.contains("No such file or directory");
+    || msg.contains("No such file or directory")
 ```
 
 **Recoverable** errors (enter degraded mode):
@@ -55,6 +57,8 @@ let is_recoverable = msg.contains("Corrupted wal file")
   (`wal_replayer.cpp`), the shape produced by a torn/garbage WAL tail (e.g. a crash mid-write) —
   added in ADR-0036 after this classifier was found to miss it, silently disabling self-recovery
   for this corruption class
+- `"Corrupted WAL record"` — a record body the replayer rejects (lbug 0.23 and later; added with
+  the 0.24.1 bump, issue #930, [ADR-0930](0930-bump-lbug-0-24-1-audit.md))
 - `"Permission denied"` — DB file unreadable; user can fix permissions and recover
 - `"No such file or directory"` — DB file missing; workspace WAL replay can rebuild
 

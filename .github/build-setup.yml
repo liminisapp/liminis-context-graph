@@ -47,7 +47,7 @@
   run: bash scripts/fetch-lbug-prebuilt.sh "${{ join(matrix.targets, '') }}" "${{ runner.temp }}/lbug-prebuilt"
 
 # Followed in release.yml by an "Assert prebuilt liblbug is staged where lbug's build.rs will
-# look" step that checks $LBUG_PREBUILT_CACHE_DIR/version-<v>[-compat]/lib/<lib> is non-empty.
+# look" step that checks $LBUG_PREBUILT_CACHE_DIR/version-<v>-<os>-<arch>[-compat]/lib/<lib> is non-empty.
 
 # Issue #559 / ADR-0559: bundle the lbug vector/fts extension binaries into the release
 # archive so a fresh install never has to download them from extension.ladybugdb.com at

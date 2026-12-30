@@ -645,9 +645,11 @@ staleness worth investigating — see
 [ADR-0221](adr/0221-secondary-art-index-for-entity-name-lookup.md) for the mechanism.
 
 **`fts_repair_count`** (integer) and **`fts_last_repair_unix_ms`** (integer or `null`) — how many
-times, since this process opened the database, a write hit `FTS index '<idx>' is inconsistent` and
-the service rebuilt all three FTS indexes and retried that statement once, and when the last such
-repair finished (Unix ms; `null` if none). Both are `null` while the service is degraded. A
+times, since this process opened the database, a write hit a stale-index error and the service
+rebuilt all three FTS indexes and retried that statement once, and when the last such repair
+finished (Unix ms; `null` if none). The error reads `Detected a stale string primary-key hash index
+entry (issue #1092) …` on lbug 0.23 and later, and `FTS index '<idx>' is inconsistent` on older
+versions. Both are `null` while the service is degraded. A
 non-zero count means a residual FTS inconsistency that the startup marker did not catch was
 detected and repaired (the classifier matches the error text, not its cause, so it does not by
 itself identify a version mismatch); it normally does not recur. The one-time startup rebuild (marker `fts_built_by_lbug` in
@@ -656,8 +658,12 @@ itself identify a version mismatch); it normally does not recur. The one-time st
 proportional to corpus size. See
 [ADR-0649](adr/0649-fts-index-rebuild-on-lbug-version-change.md).
 
-**Troubleshooting `FTS index '<idx>' is inconsistent`.** Raised by a delete/update on a row whose
-non-ASCII term is missing from an FTS index built by lbug 0.20 (0.15.x and earlier). Releases after
+**Troubleshooting `Detected a stale string primary-key hash index entry (issue #1092) …` and
+`FTS index '<idx>' is inconsistent`.** Both are raised by a delete/update on a row whose non-ASCII
+term is missing from an FTS index built by lbug 0.20 (0.15.x and earlier): the first wording comes
+from lbug 0.23 and later, the second from older versions. The first can also name a table that is
+not an FTS index; rebuilding the FTS indexes does not help there, so the service returns the
+engine's error after its one retry, and the message says what to recreate. Releases after
 0.16.2 rebuild the indexes automatically on first start. On 0.16.0–0.16.2, drop **all three** (not just
 the named one) with `CALL DROP_FTS_INDEX('Entity','node_name_and_summary')`,
 `CALL DROP_FTS_INDEX('RelatesToNode_','edge_name_and_fact')` and

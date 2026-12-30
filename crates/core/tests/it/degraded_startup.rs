@@ -74,9 +74,50 @@ async fn dispatch_val(id: i64, method: &str, params: Value, state: Arc<AppState>
     serde_json::to_value(resp).unwrap()
 }
 
+/// Copies a database with 200 uncheckpointed rows to `db_path`, and its lbug WAL to `wal_path`
+/// after passing it through `damage`.
+fn write_damaged_wal(db_path: &str, wal_path: &str, damage: impl FnOnce(&mut Vec<u8>)) {
+    let src = TempDir::new().unwrap();
+    let src_db = src.path().join("src.db").to_str().unwrap().to_string();
+    let db = Db::open(&src_db).unwrap();
+    let conn = db.connect().unwrap();
+    conn.init_schema(4).unwrap();
+    for i in 0..200 {
+        conn.run_cypher(&format!(
+            "CREATE (:Entity {{uuid: 'u{i}', name: 'n{i}', group_id: 'g'}})"
+        ))
+        .unwrap();
+    }
+    // Copy while the source is still open, so the WAL has not been checkpointed away.
+    std::fs::copy(&src_db, db_path).unwrap();
+    let mut wal = std::fs::read(format!("{src_db}.wal")).unwrap();
+    damage(&mut wal);
+    std::fs::write(wal_path, &wal).unwrap();
+}
+
+/// ADR-0930: a damaged WAL *header* fails the open too. Without
+/// `throw_on_wal_replay_failure(true)`, lbug 0.24.1 opens this database with every row that was
+/// only in the WAL silently gone.
+#[test]
+fn test_zeroed_wal_header_fails_the_open() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("test.db").to_str().unwrap().to_string();
+    let wal_path = format!("{db_path}.wal");
+    write_damaged_wal(&db_path, &wal_path, |wal| wal[..32].fill(0));
+
+    let err_msg = match Db::open(&db_path) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("Expected Db::open to fail with a zeroed WAL header"),
+    };
+    assert!(
+        err_msg.contains("the WAL file is corrupted"),
+        "Expected a recoverable WAL-corruption error, got: {err_msg}"
+    );
+}
+
 // ── FR-009: Degraded mode detection ──────────────────────────────────────────
 
-/// FR-009: With a corrupt WAL, Db::open returns an error containing "Corrupted wal file".
+/// FR-009: With a corrupt WAL, Db::open returns a WAL-corruption error.
 /// The binary classifies this as recoverable and enters degraded mode.
 /// health_check returns {ok: false, healthy: false, state: "degraded"}.
 #[tokio::test]
@@ -85,8 +126,14 @@ async fn test_degraded_mode_from_corrupt_wal() {
     let db_path = dir.path().join("test.db").to_str().unwrap().to_string();
     let wal_path = format!("{}.wal", db_path);
 
-    // Write garbage bytes to the WAL file to simulate corruption
-    std::fs::write(&wal_path, b"CORRUPT_DATA_NOT_A_WAL_FILE").unwrap();
+    // Build a *real* lbug WAL (uncheckpointed rows) in a scratch database and flip one byte in the
+    // middle of it. This does not guard lcg's replay pins: a flipped byte mid-WAL fails the open
+    // with lbug's defaults too (ADR-0930). `test_zeroed_wal_header_fails_the_open` guards the
+    // `throw_on_wal_replay_failure(true)` pin.
+    write_damaged_wal(&db_path, &wal_path, |wal| {
+        let mid = wal.len() / 2;
+        wal[mid] ^= 0xFF;
+    });
 
     // Attempt to open the DB — lbug should reject the corrupt WAL
     let open_result = Db::open(&db_path);
@@ -98,13 +145,14 @@ async fn test_degraded_mode_from_corrupt_wal() {
         Err(e) => e.to_string(),
         Ok(_) => panic!("Expected error but got Ok"),
     };
-    // The error should indicate WAL corruption
+    // The error must carry one of the wordings `crates/service/src/main.rs` classifies as
+    // recoverable (`lcg_core::error::is_recoverable_open_error`). Only the WAL wordings are
+    // listed: the classifier also accepts file-access errors, which would be wrong here.
     assert!(
         err_msg.contains("Corrupted wal file")
-            || err_msg.contains("corrupt")
-            || err_msg.contains("WAL")
-            || err_msg.contains("wal"),
-        "Expected WAL corruption error, got: {err_msg}"
+            || err_msg.contains("the WAL file is corrupted")
+            || err_msg.contains("Corrupted WAL record"),
+        "Expected a recoverable WAL-corruption error, got: {err_msg}"
     );
 
     // Simulate what main.rs does: classify as recoverable, create degraded AppState
