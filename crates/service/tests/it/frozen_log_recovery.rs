@@ -134,6 +134,17 @@ impl Workspace {
         names.sort();
         names
     }
+
+    /// Rows of the `RELATES_TO` rel table, three per relationship. It has no key, so a line
+    /// replayed twice shows up here and nowhere in the node counts.
+    fn relates_to_rows(&self) -> String {
+        let db = Db::open(self.file("").to_str().unwrap()).unwrap();
+        let conn = db.connect().unwrap();
+        conn.cypher_query("MATCH ()-[r:RELATES_TO]->() RETURN count(r)")
+            .unwrap()
+            .remove(0)
+            .remove(0)
+    }
 }
 
 fn names(extra: &[&str]) -> Vec<String> {
@@ -156,12 +167,13 @@ fn assert_counts(status: &Value, entities: u64, episodes: u64, log: &str) {
 /// name, and one log line saying what moved where.
 #[test]
 fn startup_recovers_the_frozen_log_state_by_itself() {
-    for (fixture, extra, episodes) in [
-        ("frozen_checkpoint_db/frozen.tar.gz", &[][..], 3),
+    for (fixture, extra, episodes, rows) in [
+        ("frozen_checkpoint_db/frozen.tar.gz", &[][..], 3, "9"),
         (
             "frozen_checkpoint_db/frozen_with_active.tar.gz",
             &["Berlin", "Dave"][..],
             4,
+            "12",
         ),
     ] {
         let ws = Workspace::extract(fixture);
@@ -183,6 +195,7 @@ fn startup_recovers_the_frozen_log_state_by_itself() {
         assert_eq!(moved.len(), 1, "{log}");
         assert!(moved[0].contains(aside[0].to_str().unwrap()), "{moved:?}");
         assert_eq!(ws.entity_names(), names(extra));
+        assert_eq!(ws.relates_to_rows(), rows);
     }
 }
 
@@ -213,6 +226,7 @@ fn a_workspace_log_line_missing_from_the_database_is_replayed() {
 
     assert_counts(&status, names(&["Zoe"]).len() as u64, 3, &log);
     assert_eq!(ws.entity_names(), names(&["Zoe"]));
+    assert_eq!(ws.relates_to_rows(), "9", "only the missing line: {log}");
 }
 
 /// SC-003: killed after the frozen log was moved and before the database was opened.
@@ -262,6 +276,7 @@ fn a_missing_database_file_is_rebuilt_from_the_workspace_log() {
         frozen
     );
     assert_eq!(ws.entity_names(), names(&[]), "`Otto` is in `other`");
+    assert_eq!(ws.relates_to_rows(), "9");
 }
 
 /// Standalone MCP mode starts the same way.

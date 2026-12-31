@@ -17,6 +17,8 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CursorReason {
+    /// Resumed just past the position the database records for the group (issue #1088).
+    AppliedPosition,
     UuidMatch,
     NoEpisodes,
     UuidNotFound,
@@ -25,6 +27,7 @@ pub enum CursorReason {
 impl CursorReason {
     pub fn as_str(&self) -> &'static str {
         match self {
+            CursorReason::AppliedPosition => "applied_position",
             CursorReason::UuidMatch => "uuid_match",
             CursorReason::NoEpisodes => "no_episodes",
             CursorReason::UuidNotFound => "uuid_not_found",
@@ -91,6 +94,32 @@ pub fn derive_episode_cursor(
         Some(seq) => Ok((seq, CursorReason::UuidMatch)),
         None => Ok((0, CursorReason::UuidNotFound)),
     }
+}
+
+/// Where the catch-up replay of a reopened database starts: just past the position the database
+/// records for `group_id` (`WalPosition`, #353), else the ADR-0026 episode cursor.
+///
+/// Replay is not idempotent for relationship rows: a rel table has no key to reject a second
+/// `CREATE`, so a line the database already holds must not be applied again. The position is
+/// stored in the database itself, so it rolls back with the data, and it is written after the
+/// commit it describes, so it never leads it. It is not used when it is `0` (which also means
+/// "nothing applied") or when it was recorded against another WAL generation.
+fn derive_resume_cursor(
+    conn: &crate::db::Conn<'_>,
+    group_id: &str,
+    wal_dir: &Path,
+) -> Result<(u64, CursorReason), Error> {
+    let position = conn.get_wal_position(group_id)?;
+    if let Some(applied) = position.applied_seq.filter(|&seq| seq > 0) {
+        let other_generation = matches!(
+            (position.generation, crate::wal_generation::read_generation(wal_dir)),
+            (Some(recorded), Some(current)) if recorded != current
+        );
+        if !other_generation {
+            return Ok((applied.saturating_add(1), CursorReason::AppliedPosition));
+        }
+    }
+    derive_episode_cursor(conn, group_id, wal_dir)
 }
 
 fn collect_wal_files(wal_dir: &Path) -> Vec<PathBuf> {
@@ -750,8 +779,8 @@ struct CaughtUp {
     fallback_reason: Option<String>,
 }
 
-/// Steps 2 and 3 for a database that reopened: replays whatever `group_id`'s WAL holds past the
-/// last episode in the database (ADR-0026), then rebuilds the indexes.
+/// Steps 2 and 3 for a database that reopened: replays whatever `group_id`'s WAL holds that the
+/// database does not ([`derive_resume_cursor`]), then rebuilds the indexes.
 #[allow(clippy::too_many_arguments)] // one caller; the sequence's own parameters
 fn catch_up(
     db: Db,
@@ -782,7 +811,7 @@ fn catch_up(
                 "liminis-context-graph: recovery: legacy singleton WalPosition migration failed (non-fatal): {e}"
             );
         }
-        let (seq, reason) = derive_episode_cursor(&conn, group_id, wal_dir)?;
+        let (seq, reason) = derive_resume_cursor(&conn, group_id, wal_dir)?;
         (seq, reason, conn.count_nodes("Episodic").unwrap_or(0))
     };
     sink.emit(TelemetryEvent::WalAutoRecovery {
@@ -895,6 +924,36 @@ mod tests {
             .open(path)
             .unwrap();
         f.write_all(content.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn resume_cursor_prefers_the_recorded_position() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let wal_dir = dir.path().join("wal");
+        std::fs::create_dir_all(&wal_dir).unwrap();
+        let db = make_db_with_schema(&dir);
+        let conn = db.connect().unwrap();
+        let resume = || derive_resume_cursor(&conn, "g", &wal_dir).unwrap();
+
+        // Nothing recorded, and `0`: the episode cursor decides.
+        assert_eq!(resume(), (0, CursorReason::NoEpisodes));
+        conn.set_wal_position("g", 0, None, None).unwrap();
+        assert_eq!(resume(), (0, CursorReason::NoEpisodes));
+
+        conn.set_wal_position("g", 7, None, None).unwrap();
+        assert_eq!(resume(), (8, CursorReason::AppliedPosition));
+
+        // A position from another generation says nothing about the stream on disk.
+        std::fs::write(
+            wal_dir.join(".wal-generation.json"),
+            r#"{"generation":"gen-b"}"#,
+        )
+        .unwrap();
+        assert_eq!(resume(), (8, CursorReason::AppliedPosition));
+        conn.set_wal_position("g", 7, Some("gen-b"), None).unwrap();
+        assert_eq!(resume(), (8, CursorReason::AppliedPosition));
+        conn.set_wal_position("g", 7, Some("gen-a"), None).unwrap();
+        assert_eq!(resume(), (0, CursorReason::NoEpisodes));
     }
 
     // FR-012 (d): empty DB → from_seq = 0, CursorReason::NoEpisodes

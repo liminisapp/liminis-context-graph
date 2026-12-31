@@ -303,8 +303,9 @@ but the current engine refuses to open it with
 `Cannot recover committed checkpoint: shadow file … is missing`. The service recovers from this by
 itself at startup: it moves **only** that frozen log to
 `liminis.db.wal.checkpoint.set-aside-<YYYYMMDD-HHMMSS>`, keeps and replays an active
-`liminis.db.wal`, opens the database, and runs the usual catch-up replay from the workspace WAL. It
-logs one line saying what it moved and where. `knowledge_recover {"strategy": "drop_lbug_wal"}` does
+`liminis.db.wal`, opens the database, and runs the usual catch-up replay from the workspace WAL,
+starting just past the position the database records (so nothing it already holds is applied twice).
+It logs one line saying what it moved and where. `knowledge_recover {"strategy": "drop_lbug_wal"}` does
 the same for a degraded service. A frozen log in any other state still holds data the engine needs,
 and is left in place.
 

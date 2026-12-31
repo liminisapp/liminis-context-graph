@@ -3,7 +3,8 @@
 **Status**: Accepted
 **Date**: 2026-12-31
 **Issue**: #1088
-**Amends**: [ADR-0027](0027-autonomous-wal-startup-recovery.md) (the "rename `.wal`, else full rebuild" steps)
+**Amends**: [ADR-0027](0027-autonomous-wal-startup-recovery.md) (the "rename `.wal`, else full rebuild" steps),
+[ADR-0026](0026-episode-cursor-wal-resume.md) (where the catch-up replay resumes)
 
 ## Context
 
@@ -47,7 +48,7 @@ The state is recognised when all three hold: `Db::open` fails with lbug's
 after validating the frozen log and finding a committed checkpoint at its end. The frozen log is set
 aside and the database opened; an active `.wal` stays and is replayed. Any other frozen log is left
 to lbug. This applies at startup, in `knowledge_recover_full` and in `drop_lbug_wal`, followed at
-startup by the ADR-0026 catch-up replay.
+startup and in `knowledge_recover_full` by the catch-up replay (section 5).
 
 **The error text, not the log format, is what lcg matches.** Parsing the frozen log would copy
 lbug's frame layout and checksum into lcg, and drift with every engine bump. The fixture tests
@@ -66,6 +67,21 @@ checkpoints by path. Each strategy therefore takes the live `Db` out of service,
 reads in flight, and closes it before moving a file. If a strategy fails, the database is reopened,
 or the service enters degraded mode. No strategy exits the process any more:
 `restart_required` is always `false`.
+
+### 5. The catch-up replay resumes at the position the database records
+
+Replay is not idempotent for relationship rows: a rel table has no key to reject a second `CREATE`.
+ADR-0026's episode cursor starts at the last episode's first line, and at `0` when that episode is
+not in the log, so it applies lines the database already holds. That matters more here than it did:
+in the frozen-log state the database is complete, and resuming from `0` doubled every relationship
+row of the 0.25.0 fixtures.
+
+The catch-up now starts just past `WalPosition.applied_seq` (#353), which post-dates ADR-0026. It is
+stored in the database, so it rolls back with the data, and it is written after the commit it
+describes, so it never leads it. The episode cursor remains the fallback when no position is
+recorded, when it is `0` (which also means "nothing applied"), or when it belongs to another WAL
+generation. It applies to every catch-up, not only this state; `cursor_reason` reports
+`applied_position`.
 
 ## Consequences
 

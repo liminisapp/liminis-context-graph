@@ -355,7 +355,7 @@ and present only where the phase produces it.
 |-------|------|-------------|
 | `phase` | string | One of `"corruption_detected"`, `"checkpoint_drop_complete"`, `"cursor_derived"`, `"replay_complete"`, `"index_build_complete"`, `"recovery_complete"`, `"fallback_triggered"`, `"files_set_aside"` |
 | `from_seq` | u64 or absent | WAL sequence the replay resumed from |
-| `cursor_reason` | string or absent | How the resume cursor was derived |
+| `cursor_reason` | string or absent | How the resume cursor was derived: `"applied_position"` (the position the database records), else `"uuid_match"`, `"no_episodes"` or `"uuid_not_found"` (the last episode) |
 | `mutations_replayed` | u64 or absent | Mutations applied during recovery replay |
 | `elapsed_ms` | u64 or absent | Wall-clock time for the phase |
 | `fallback_reason` | string or absent | Why the database could not be reopened and is being rebuilt, on `"fallback_triggered"` |

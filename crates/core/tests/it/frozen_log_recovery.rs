@@ -163,6 +163,8 @@ struct Contents {
     entities: BTreeSet<String>,
     episodes: BTreeSet<String>,
     relationships: u64,
+    /// `RELATES_TO` rows: lbug's rel tables have no key that would refuse a second copy.
+    relates_to_rows: u64,
 }
 
 fn expected(with_active: bool) -> Contents {
@@ -181,6 +183,8 @@ fn expected(with_active: bool) -> Contents {
         entities,
         episodes,
         relationships,
+        // Per relationship: the direct edge and the two hops through its node.
+        relates_to_rows: relationships * 3,
     }
 }
 
@@ -200,6 +204,9 @@ fn contents_of(db: &Db) -> Contents {
         entities: names.iter().cloned().collect(),
         episodes: uuids.iter().cloned().collect(),
         relationships: conn.count_relates_to_edges().unwrap(),
+        relates_to_rows: column("MATCH ()-[r:RELATES_TO]->() RETURN count(r)")[0]
+            .parse()
+            .unwrap(),
     };
     assert_eq!(contents.entities.len(), names.len(), "{names:?}");
     assert_eq!(contents.episodes.len(), uuids.len(), "{uuids:?}");
