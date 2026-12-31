@@ -307,7 +307,8 @@ itself at startup: it moves **only** that frozen log to
 starting just past the position the database records (so nothing it already holds is applied twice).
 If the workspace WAL has been reset since that position was recorded (another generation), the
 catch-up replays nothing from it and says so in the log; `knowledge_rebuild_from_wal` with
-`force_clear` rebuilds from the new stream.
+`force_clear` rebuilds from the new stream. Check this before writing to the group: a write records
+the new generation, and the reset is no longer reported after it.
 It logs one line saying what it moved and where. `knowledge_recover {"strategy": "drop_lbug_wal"}` does
 the same for a degraded service. A frozen log in any other state still holds data the engine needs,
 and is left in place.

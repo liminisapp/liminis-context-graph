@@ -842,7 +842,7 @@ fn catch_up(
         let conn = db.connect()?;
         schema::drop_fts_indexes(&conn);
         // With nothing replayed, no position is written either, so the recorded one still shows
-        // the reset to `knowledge_rebuild_from_wal`.
+        // the reset to `knowledge_rebuild_from_wal` until a live write replaces it.
         let stats = if cursor_reason == CursorReason::GenerationMismatch {
             eprintln!(
                 "liminis-context-graph: recovery: the workspace log at {} is not the generation \

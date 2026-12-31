@@ -86,7 +86,8 @@ only this state; `cursor_reason` reports `applied_position`.
 A position recorded against another WAL generation means the stream on disk was reset (or its
 generation can no longer be read, ADR-0414). The catch-up then replays nothing and leaves the
 position as it is (`cursor_reason`: `generation_mismatch`), so `knowledge_rebuild_from_wal` still
-reports the reset. The episode cursor would be no safer: it can apply the new stream over existing
+reports the reset until the next write to the group records the new generation (as any live write
+does). The episode cursor would be no safer: it can apply the new stream over existing
 rows. The rule is the one for any `WalPosition` row (`position_reset_detected`): a generation that
 appeared or vanished counts as a change.
 
