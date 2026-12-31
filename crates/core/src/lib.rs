@@ -44,6 +44,7 @@ pub mod ingest_job;
 pub mod ipc;
 pub mod lbug_config;
 pub(crate) mod lbug_extension_home;
+pub mod lbug_log_guard;
 pub mod lean_reads;
 pub(crate) mod legacy_wal;
 pub mod lint;

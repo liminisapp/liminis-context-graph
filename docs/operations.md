@@ -335,6 +335,36 @@ before the socket, also before the database opens, so an authenticated TCP clien
 `health_check` and the recovery methods while the service is degraded, and its requests also queue
 until startup work has finished. Poll `health_check` over TCP the same way.
 
+## Upgrading over a service that did not close cleanly
+
+A service that was killed or crashed leaves an lbug log (`<db>.wal`, or `<db>.wal.checkpoint`) that
+records loading its own extension files. Before opening the database, the service makes lbug skip
+any such record for another extension version, so upgrading needs no manual step and the old files
+are left in place ([ADR-1087](adr/1087-neutralise-old-extension-log-records.md)). It logs one line
+per skipped file:
+
+```text
+liminis-context-graph: not loading an lbug extension built for another version, named in the database log: /opt/lcg/.lbdb/extension/0.21.0/linux_amd64/vector/libvector.lbug_extension
+```
+
+lbug then prints `Warning: skipping WAL replay of LOAD EXTENSION '….lcg_skipped___'` and an
+`Error:` line for the same file. Both are expected, and may repeat on later starts until the log is
+checkpointed.
+
+When a log is rewritten its original is kept beside it as `<db>.wal.lcg-orig` (or
+`<db>.wal.checkpoint.lcg-orig`), and removed once the database has opened.
+
+- **A file that remains means a start did not complete.** Start the service again; do not delete it
+  first.
+- **To roll back to the older version instead,** first copy the database files aside. Rename a
+  `.lcg-orig` file back over its log only if that log is still there and there is no `<db>.shadow`
+  file; the older version cannot open a rewritten log. **If the log is gone, do not rename the
+  backup back:** the new version has already checkpointed those changes into the database, so
+  replaying them would apply them twice, and the older version can no longer open the database
+  (the storage upgrade is one-way).
+- **`Could not set lock on file`** at startup means another process, often the older service, still
+  has the database open. Stop it and start again.
+
 ## Windows: non-ASCII database paths are refused
 
 On Windows, lcg refuses to open a database whose absolute path contains any non-ASCII character,

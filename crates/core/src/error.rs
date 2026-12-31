@@ -127,6 +127,13 @@ pub enum Error {
     )]
     UnsupportedDatabasePath { path: String },
 
+    /// An lbug log names another version's extension binary and could not be rewritten so that
+    /// lbug skips it (issue #1087, ADR-1087), so the database was not opened: replaying it would
+    /// load that binary. It is not a damaged database, so the text must match none of
+    /// [`is_recoverable_open_error`]'s substrings.
+    #[error("cannot make the lbug database log safe to open: {0}")]
+    LogPreparation(String),
+
     /// Replay found no cassette record matching the request's semantic-content hash (FR-003).
     /// Distinct from `Error::Ipc` so callers/tests can match on it directly rather than
     /// string-sniffing an error message. See `crate::cassette` for the record/replay design.

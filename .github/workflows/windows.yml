@@ -27,12 +27,18 @@ name: Windows
 #   deleted: Db::open and the recovery/clear methods in the same lcg-core target, and service
 #   startup (including a pending legacy migration) in socket_service_e2e.
 #   Only this one filtered lcg-core test target runs, not the whole suite.
+# - (issue #1087) a database left by a killed 0.25.0, its 0.21.0 extension DLLs still in place,
+#   opens with identical reads in 10 of 10 runs. A control in the same test shows that lbug alone
+#   crashes on it: loading those DLLs into the new engine corrupts the heap (ADR-1087).
+# - (issue #1087) lcg's `LockFileEx` lock conflicts with the one lbug holds, so the log of a
+#   database another process has open is never rewritten (one filtered lcg-core test).
 #
 # A second job, fetch-lbug-selftest (issue #1083), runs the liblbug prefetch self-test on
 # windows-2022, the release runner's image, where Git Bash may have no `unzip`. It builds nothing.
 #
 # lcg-core's suite also passes on Windows (verified on a real machine for #581) but is not run
-# here yet: it roughly doubles the job time, and it has no Windows-specific code paths.
+# here yet: it roughly doubles the job time. Only the tests of its Windows-specific code paths,
+# listed above, run here.
 
 on:
   pull_request:
@@ -47,6 +53,7 @@ on:
       - "scripts/stage-lbug-extensions.sh"
       - "scripts/fetch-lbug-prebuilt.sh"
       - "scripts/test-fetch-lbug-prebuilt.sh"
+      - "scripts/fetch-previous-release.sh"
       - ".github/workflows/windows.yml"
   push:
     branches: [main]
@@ -200,6 +207,24 @@ jobs:
           }
           cargo --version
           cargo test -p lcg-service --test socket_service_e2e
+
+      # Issue #1087: upgrade over a killed 0.25.0 with its extension DLLs still in place. Uses the
+      # inherited PATH, to which the test itself adds the old bundle so the old DLLs can load.
+      - name: Fetch the 0.25.0 release (upgrade-after-crash test)
+        run: |
+          dir="$(bash scripts/fetch-previous-release.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/lcg-0.25.0")"
+          echo "LCG_OLD_RELEASE_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Upgrade from a killed 0.25.0, 10 runs
+        env:
+          LCG_REQUIRE_UPGRADE_TEST: "1"
+          LCG_UPGRADE_ITERATIONS: "10"
+        run: cargo test -p lcg-service --test upgrade_after_crash -- --nocapture
+
+      # Issue #1087: lbug alone holds the database in a child process, and lcg must fail to take
+      # the same lock. A wrong byte offset in lbug_log_guard would pass every step above.
+      - name: "#1087 log rewrite respects lbug's database lock (lcg-core)"
+        run: cargo test -p lcg-core --test it -- old_extension_log::a_locked_database_is_not_opened_and_its_log_is_left_alone --exact
 
       - name: Assert the service binary imports no OpenSSL DLL
         run: bash scripts/assert-openssl-linkage.sh target/debug/liminis-context-graph.exe

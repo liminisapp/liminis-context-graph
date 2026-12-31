@@ -41,7 +41,17 @@ regex-automata = { version = "0.4", features = ["dfa-search", "nfa", "perf"] }
 # beside them (see lbug_extension_home::expose_extension_dependencies). Same major as tokio's own
 # windows-sys, so no second copy is compiled.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+] }
+
+# Issue #1087: lbug's own `fcntl` lock on the database file, taken while rewriting its log
+# (lbug_log_guard).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 # Opt-in, never default and never enabled by a shipped build (checked in CI `lint`). Turns on

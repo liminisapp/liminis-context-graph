@@ -42,3 +42,5 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 tempfile = { workspace = true }
 jsonschema = { workspace = true }
+# Issue #1087: the upgrade-after-crash test's control opens a database with lbug alone.
+lbug = { workspace = true }

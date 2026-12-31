@@ -54,7 +54,7 @@ pub(crate) const LBUG_EXTENSION_VERSION: &str = include_str!("../../../LBUG_EXTE
 /// doesn't exist, and silently fall through both tiers to `None`, reverting to lbug's
 /// CDN-downloading default with no error and no test catching it. Always go through this
 /// accessor rather than the raw constant when building a path.
-fn extension_version() -> &'static str {
+pub(crate) fn extension_version() -> &'static str {
     LBUG_EXTENSION_VERSION.trim()
 }
 

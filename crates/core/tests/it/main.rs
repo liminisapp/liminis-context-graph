@@ -86,6 +86,7 @@ mod lookup_key_index;
 mod merge_entities;
 mod method_table;
 mod move_document;
+mod old_extension_log;
 mod ontology_integration;
 mod ordered_equivalence;
 mod own_source_id_filter;

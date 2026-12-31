@@ -281,6 +281,9 @@ pub fn run_full_recovery_sequence(
     let (db, used_fallback, fallback_reason) =
         match attempt_checkpoint_drop(db_path, &wal_dir, embedding_dim, &sink) {
             Ok(db) => (db, false, None),
+            // Issue #1087: the database was not opened, so nothing says it is damaged.
+            // `full_rebuild` would delete it.
+            Err(e @ Error::LogPreparation(_)) => return Err(e),
             Err(e) => {
                 let reason = format!("drop_lbug_wal failed: {e}");
                 sink.emit(TelemetryEvent::WalAutoRecovery {
@@ -514,11 +517,17 @@ fn attempt_checkpoint_drop(
     let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let corrupt_path = format!("{}.wal.corrupt-{}", db_path, ts);
 
-    if std::path::Path::new(&wal_path).exists() {
+    let set_aside = std::path::Path::new(&wal_path).exists();
+    if set_aside {
         std::fs::rename(&wal_path, &corrupt_path)?;
     }
 
-    let db = Db::open(db_path)?;
+    let db = Db::open(db_path).inspect_err(|e| {
+        // Issue #1087: the frozen log could not be prepared; the set-aside log is not at fault.
+        if set_aside && matches!(e, Error::LogPreparation(_)) {
+            let _ = std::fs::rename(&corrupt_path, &wal_path);
+        }
+    })?;
     {
         let conn = db.connect()?;
         conn.init_schema(embedding_dim)?;

@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::RwLock;
 
+use crate::old_extension_log::{sidecar, Crashed};
+
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 fn req(id: i64, method: &str, params: Value) -> IpcRequest {
@@ -213,6 +215,46 @@ async fn test_degraded_mode_from_corrupt_wal() {
 }
 
 // ── FR-010: Recovery from degraded mode ──────────────────────────────────────
+
+/// Issue #1087: when the frozen log cannot be prepared, drop_lbug_wal reports it and puts back the
+/// active log it had set aside.
+#[tokio::test]
+async fn test_drop_lbug_wal_puts_the_log_back_when_preparation_fails() {
+    let crashed = Crashed::new("opt/lcg");
+    let wal = sidecar(&crashed.db, ".wal");
+    let log = std::fs::read(&wal).unwrap();
+    std::fs::copy(&wal, sidecar(&crashed.db, ".wal.checkpoint")).unwrap();
+    // The frozen log's rewrite cannot be written.
+    std::fs::create_dir(sidecar(&crashed.db, ".wal.checkpoint.lcg-tmp")).unwrap();
+
+    let state = make_degraded_state_with_capture(
+        "lbug_wal_corrupt",
+        crashed.db.to_str().unwrap().to_string(),
+        Arc::new(CaptureSink::new()),
+    );
+    let response = dispatch_val(
+        11,
+        "knowledge_recover",
+        json!({"strategy": "drop_lbug_wal"}),
+        Arc::clone(&state),
+    )
+    .await;
+
+    assert_eq!(response["result"]["success"], false, "{response}");
+    assert!(
+        response["result"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("log safe to open")),
+        "{response}"
+    );
+    assert_eq!(std::fs::read(&wal).unwrap(), log);
+    assert!(state.db.load_full().is_none());
+    let set_aside = std::fs::read_dir(crashed.db.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_name().to_string_lossy().contains(".wal.corrupt-"));
+    assert!(!set_aside, "the log was left set aside");
+}
 
 /// FR-010: Starting from degraded state with a corrupt WAL:
 /// (a) calling knowledge_recover with drop_lbug_wal renames the corrupt file

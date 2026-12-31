@@ -1287,6 +1287,7 @@ dependencies = [
  "hyper-util",
  "jsonschema",
  "lbug",
+ "libc",
  "num-traits",
  "regex",
  "regex-automata",
@@ -1327,6 +1328,7 @@ version = "0.25.0"
 dependencies = [
  "getrandom 0.3.4",
  "jsonschema",
+ "lbug",
  "lcg-core",
  "libc",
  "rmcp",

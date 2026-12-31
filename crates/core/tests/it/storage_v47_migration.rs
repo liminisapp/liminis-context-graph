@@ -23,7 +23,7 @@ const DIM: usize = 768;
 const FIXTURE_LBUG_VERSION: &str = "0.21.2";
 const MARKER_QUERY: &str = "MATCH (s:SchemaState {key: 'fts_built_by_lbug'}) RETURN s.status";
 
-fn extract_fixture(name: &str) -> (TempDir, PathBuf) {
+pub(crate) fn extract_fixture(name: &str) -> (TempDir, PathBuf) {
     let dir = TempDir::new().unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/storage_v47_db")
@@ -330,7 +330,7 @@ fn crashed_storage_v47_database_replays_its_0_21_2_wal() {
 }
 
 /// Checkpointed rows plus the ones `crashed.tar.gz` holds only in its WAL.
-fn assert_crash_tail_replayed(conn: &Conn<'_>) {
+pub(crate) fn assert_crash_tail_replayed(conn: &Conn<'_>) {
     assert_eq!(conn.count_nodes("Entity").unwrap(), 6);
     assert_eq!(conn.count_nodes("Episodic").unwrap(), 3);
     assert_eq!(conn.count_relates_to_edges().unwrap(), 3);
