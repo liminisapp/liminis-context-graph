@@ -1934,8 +1934,8 @@ async fn async_main(
     }
 
     // Structured workspace migration: .graphiti/ → .lcg/ with file-layout restructuring.
-    // Runs before the path rewrite below so deprecated GRAPHITI_* env-var paths can be rewritten
-    // below, preventing create_dir_all from crashing on the legacy file-as-dir layout.
+    // Runs before the path rewrite below, so deprecated GRAPHITI_* env-var paths can be
+    // rewritten to match, preventing create_dir_all from crashing on the legacy file-as-dir layout.
     //
     // #437: this MUST also run before `bootstrap_app_state` (called from every `CliMode` arm
     // further down in this function — do not trust specific line numbers here, they drift;
