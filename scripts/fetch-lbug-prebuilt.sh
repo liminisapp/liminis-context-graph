@@ -29,6 +29,11 @@
 # invokes the crate's download_lbug.sh / download-liblbug.sh, so it has no dependency on a
 # script fetched from LadybugDB's `main` branch.
 #
+# The Windows asset is a .zip. It is extracted with `unzip` when there is one. Git for Windows
+# 2.56.1.windows.2 dropped unzip (git-for-windows/git#6585), so otherwise Windows' built-in bsdtar,
+# $SYSTEMROOT/System32/tar.exe, is used (#1083). It must be called by full path: a bare `tar` in
+# Git Bash is GNU tar, which cannot read zip files.
+#
 # Bash 3.2-safe (macOS /bin/bash): no arrays, no mapfile.
 #
 # Test-only environment overrides:
@@ -36,6 +41,7 @@
 #   LBUG_FETCH_BACKOFF_BASE   seconds; delay before retry k is base * 2^(k-1) (default 2)
 #   LBUG_FETCH_ATTEMPTS       attempts before giving up (default 5)
 #   LBUG_FETCH_CONFIG         path to the config.toml to read LBUG_VERSION from
+#   LBUG_FETCH_UNZIP          the unzip command (default unzip); a nonexistent name hides it
 
 set -euo pipefail
 
@@ -101,9 +107,36 @@ if [[ -e "$lib_dir" ]]; then
 fi
 
 command -v curl >/dev/null 2>&1 || die "curl not found on PATH"
+
+# Pick the zip extractor once, before downloading anything.
+unzip_cmd="${LBUG_FETCH_UNZIP:-unzip}"
+wintar="${SYSTEMROOT:-}/System32/tar.exe"
+zip_extractor=""
 case "$asset" in
-  *.zip) command -v unzip >/dev/null 2>&1 || die "unzip not found on PATH (needed for $asset)" ;;
+  *.zip)
+    if command -v "$unzip_cmd" >/dev/null 2>&1; then
+      zip_extractor="unzip"
+    elif [[ -n "${SYSTEMROOT:-}" && -x "$wintar" ]] && command -v cygpath >/dev/null 2>&1; then
+      zip_extractor="bsdtar"
+    else
+      die "cannot extract $asset: neither unzip nor Windows' \$SYSTEMROOT/System32/tar.exe (with cygpath) is available"
+    fi
+    ;;
 esac
+
+# extract_zip <archive> <dir> — returns the extractor's status, so a failure is a failed attempt.
+extract_zip() {
+  case "$zip_extractor" in
+    unzip)
+      note "extracting $asset with unzip"
+      "$unzip_cmd" -q -o "$1" -d "$2"
+      ;;
+    bsdtar)
+      note "extracting $asset with $wintar"
+      "$wintar" -xf "$(cygpath -w "$1")" -C "$(cygpath -w "$2")"
+      ;;
+  esac
+}
 
 attempts="${LBUG_FETCH_ATTEMPTS:-5}"
 backoff="${LBUG_FETCH_BACKOFF_BASE:-2}"
@@ -133,7 +166,7 @@ while [[ $attempt -le $attempts ]]; do
   mkdir -p "$work/extract"
   if curl -fsSL --connect-timeout 30 --max-time 600 "$url" -o "$work/archive" \
      && { case "$asset" in
-            *.zip) unzip -q -o "$work/archive" -d "$work/extract" ;;
+            *.zip) extract_zip "$work/archive" "$work/extract" ;;
             *) tar -xzf "$work/archive" -C "$work/extract" ;;
           esac; } \
      && complete "$work/extract"; then
