@@ -326,6 +326,14 @@ fn restore_logs(rewritten: &[(PathBuf, Vec<u8>)]) {
 /// A log that is missing or unreadable is left for lbug to report. An error means a log names
 /// another version's extension and could not be made safe, so the database must not be opened.
 pub(crate) fn prepare(db_path: &str) -> Result<PreparedLogs, Error> {
+    prepare_with(db_path, sync_parent)
+}
+
+/// [`prepare`] with the directory sync passed in, so that a test can make it fail.
+fn prepare_with(
+    db_path: &str,
+    sync: impl Fn(&Path) -> Result<(), Error>,
+) -> Result<PreparedLogs, Error> {
     let mut prepared = PreparedLogs {
         db: resolve_db_path(db_path),
         rewritten: Vec::new(),
@@ -366,18 +374,25 @@ pub(crate) fn prepare(db_path: &str) -> Result<PreparedLogs, Error> {
         let Some(rewritten) = scan(&bytes, current).rewritten else {
             continue;
         };
-        if let Err(e) = replace_log(log, &rewritten) {
+        let replaced = replace_log(log, &rewritten, &sync);
+        // Recorded even on failure, which can come after the rename. Restoring leaves alone a log
+        // that was never replaced.
+        prepared.rewritten.push((log.clone(), rewritten));
+        if let Err(e) = replaced {
             restore_logs(&prepared.rewritten);
             return Err(e);
         }
-        prepared.rewritten.push((log.clone(), rewritten));
     }
     Ok(prepared)
 }
 
 /// Replaces `log` with `contents`, keeping the original at `<log>.lcg-orig`. The log is never
 /// written in place: being killed leaves either the whole original or the whole replacement.
-fn replace_log(log: &Path, contents: &[u8]) -> Result<(), Error> {
+fn replace_log(
+    log: &Path,
+    contents: &[u8],
+    sync: impl Fn(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
     let backup = with_suffix(log, BACKUP_SUFFIX);
     fs::copy(log, &backup).map_err(|e| failure("back up the database log to", &backup, &e))?;
     OpenOptions::new()
@@ -385,7 +400,7 @@ fn replace_log(log: &Path, contents: &[u8]) -> Result<(), Error> {
         .open(&backup)
         .and_then(|file| file.sync_all())
         .map_err(|e| failure("sync", &backup, &e))?;
-    sync_parent(log)?;
+    sync(log)?;
 
     let temp = with_suffix(log, TEMP_SUFFIX);
     let _ = fs::remove_file(&temp);
@@ -398,7 +413,7 @@ fn replace_log(log: &Path, contents: &[u8]) -> Result<(), Error> {
         })
         .map_err(|e| failure("write", &temp, &e))?;
     fs::rename(&temp, log).map_err(|e| failure("replace the database log", log, &e))?;
-    sync_parent(log)
+    sync(log)
 }
 
 /// Makes a creation or rename in `path`'s directory durable. A filesystem that cannot sync a
@@ -816,6 +831,24 @@ mod tests {
         for code in [libc::EIO, libc::EACCES, libc::ENOSPC] {
             assert!(!directory_sync_unsupported(code), "{code}");
         }
+    }
+
+    #[test]
+    fn a_failure_after_the_rename_still_puts_the_log_back() {
+        let (_dir, db, wal, original) = database_with_old_log();
+        let syncs = std::cell::Cell::new(0);
+        // The first sync follows the backup, the second the rename.
+        let result = prepare_with(&db, |_| {
+            syncs.set(syncs.get() + 1);
+            if syncs.get() < 2 {
+                return Ok(());
+            }
+            assert_ne!(fs::read(&wal).unwrap(), original, "not yet renamed");
+            Err(Error::LogPreparation("could not sync".to_string()))
+        });
+        assert!(matches!(result, Err(Error::LogPreparation(_))));
+        assert_eq!(syncs.get(), 2);
+        assert_eq!(fs::read(&wal).unwrap(), original);
     }
 
     #[test]
