@@ -56,7 +56,8 @@ FR-004 holds regardless.
 
 No sha256 pin is added for the liblbug archives (unlike the extensions, ADR-0593). A pin would need
 a manual update on every `LBUG_VERSION` bump for a download that already travels over TLS from
-GitHub releases. The bar is: `tar`/`unzip` must succeed and the three files must be non-empty. A
+GitHub releases. The bar is: extraction must succeed (`tar` for `.tar.gz`; `unzip`, or Windows'
+`System32/tar.exe`, for `.zip`, see the #1083 addendum) and the three files must be non-empty. A
 cache entry failing that check is discarded and re-fetched. Cache poisoning beyond truncation is
 accepted; a pin is an additive follow-up if it ever matters.
 
@@ -100,3 +101,20 @@ with the 0.24.1 bump (#930). Checked on macOS arm64: with a prefetched directory
 `build.rs` links from it and downloads nothing. The self-test and the workflow assertion both
 encode lcg's idea of the key, not `build.rs`'s, so **re-read `prebuilt_cache_key()` on every lbug
 bump**.
+
+## Addendum (2026-12-30): extracting the Windows zip without `unzip` (#1083)
+
+The Windows asset is a `.zip`, and the script required `unzip` for it. Git for Windows
+2.56.1.windows.2, on the GitHub-hosted release runner, no longer ships `unzip`
+([git-for-windows/git#6585](https://github.com/git-for-windows/git/issues/6585)). The gap stayed
+hidden while a cached lbug 0.21.2 was restored; the 0.24.1 cache key change forced the first real
+download, and the release failed.
+
+The script still uses `unzip` when there is one. Otherwise it uses Windows' built-in bsdtar,
+`$SYSTEMROOT/System32/tar.exe`, by full path (a bare `tar` in Git Bash is GNU tar, which cannot
+read zip files), with paths converted by `cygpath -w`. With neither, it fails before downloading.
+The log names the extractor used.
+
+The self-test hides `unzip` through `LBUG_FETCH_UNZIP`, so the fallback stays covered on machines
+that have it, including a later runner image that restores it. Besides `ci.yml` (Linux),
+`windows.yml` runs the self-test in a `windows-2022` job, the release runner's image.
