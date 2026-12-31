@@ -323,6 +323,23 @@ pub fn is_named_catalog_entry_already_exists_error(err: &Error, name: &str) -> b
     s.contains("Binder exception:") && s.contains(&format!("{name} already exists in catalog"))
 }
 
+/// True if a `Db::open` failure is lbug refusing a frozen log (`<db>.wal.checkpoint`) that ends in
+/// a committed checkpoint but has no shadow file (issue #1088): the state lbug 0.21.2 leaves when
+/// killed between removing `<db>.shadow` and retiring the frozen log. lbug 0.24.1 reaches this
+/// wording only after it has validated the log and found its final checkpoint record, so the data
+/// file is complete. The "graph shadow file" and "partition shadow file" wordings are different
+/// states and do not match.
+///
+/// The message alone is not enough to act on: recovery also checks which files are on disk.
+pub fn is_missing_shadow_checkpoint_error(msg: &str) -> bool {
+    msg.contains("Cannot recover committed checkpoint: shadow file ") && msg.contains(" is missing")
+}
+
+/// True if a `Db::open` failure is another process holding the database.
+pub fn is_database_lock_error(msg: &str) -> bool {
+    msg.contains("Could not set lock on file")
+}
+
 /// True if a `Db::open` failure with this message is one the service can recover from, so it
 /// runs self-recovery or enters degraded mode instead of exiting (ADR-0009, Decision 2).
 ///
@@ -335,6 +352,7 @@ pub fn is_recoverable_open_error(msg: &str) -> bool {
     msg.contains("Corrupted wal file")
         || msg.contains("the WAL file is corrupted")
         || msg.contains("Corrupted WAL record")
+        || is_missing_shadow_checkpoint_error(msg)
         || msg.contains("Permission denied")
         || msg.contains("No such file or directory")
 }
@@ -395,6 +413,32 @@ mod is_recoverable_open_error_tests {
             "Corrupted WAL record: vector num_values 4096 exceeds capacity 2048.",
         ] {
             assert!(is_recoverable_open_error(msg), "{msg}");
+        }
+    }
+
+    /// Issue #1088: the wording of lbug 0.24.1's `replayCommittedCheckpoint`. The fixture tests in
+    /// `tests/it/frozen_log_recovery.rs` check the same matcher against the real engine.
+    #[test]
+    fn matches_a_committed_checkpoint_without_its_shadow_file() {
+        let msg = "Runtime exception: Cannot recover committed checkpoint: shadow file \
+                   /w/.lcg/db/liminis.db.shadow is missing.";
+        assert!(is_missing_shadow_checkpoint_error(msg));
+        assert!(is_recoverable_open_error(msg));
+    }
+
+    #[test]
+    fn other_checkpoint_failures_are_not_the_missing_shadow_state() {
+        for msg in [
+            "Cannot recover committed checkpoint: graph shadow file /w/g.shadow is missing.",
+            "Cannot recover committed checkpoint: partition shadow file /w/p.shadow is missing.",
+            "Cannot recover committed checkpoint: database file /w/t.db is missing.",
+            "Cannot recover committed checkpoint: shadow file /w/t.db.shadow does not match the \
+             Database ID of /w/t.db.",
+            "Cannot recover checkpoint WAL /w/t.db.wal.checkpoint: shadow file /w/t.db.shadow is \
+             missing with no valid pinned-checkpoint marker.",
+        ] {
+            assert!(!is_missing_shadow_checkpoint_error(msg), "{msg}");
+            assert!(!is_recoverable_open_error(msg), "{msg}");
         }
     }
 

@@ -48,8 +48,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
 ] }
 
-# Issue #1087: lbug's own `fcntl` lock on the database file, taken while rewriting its log
-# (lbug_log_guard).
+# lbug's own `fcntl` lock on the database file: taken while rewriting its log (lbug_log_guard,
+# issue #1087), and probed before recovery moves any file (db_files, issue #1088).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

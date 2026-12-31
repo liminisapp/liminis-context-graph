@@ -18,6 +18,7 @@ pub mod correction_reads;
 pub mod corrections;
 pub mod cross_group;
 pub mod db;
+pub mod db_files;
 pub mod db_path_guard;
 pub mod deadline;
 pub mod dedup_adapter;

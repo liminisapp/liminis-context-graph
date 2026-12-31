@@ -5,8 +5,9 @@ use std::time::Instant;
 
 use crate::{
     db::Db,
+    db_files,
     embedding_cache::EmbedderContext,
-    error::Error,
+    error::{is_database_lock_error, is_missing_shadow_checkpoint_error, Error},
     replay::{ReplayOptions, WalReplayer},
     schema,
     telemetry::{now_ms, TelemetryEvent, TelemetrySink},
@@ -217,42 +218,384 @@ pub(crate) fn group_has_no_content(
         && conn.count_relates_to_by_group_ids(&gids)? == 0)
 }
 
+// ── Reopening at the last checkpoint ─────────────────────────────────────────
+
+/// Why [`reopen_at_checkpoint`] did not produce a database.
+pub enum ReopenError {
+    /// Stop here: another process holds the database, a file could not be moved, or a log could
+    /// not be made safe to replay (issue #1087). The caller must not go on to rebuild.
+    Abort(Error),
+    /// The database still does not open. A rebuild may follow.
+    Failed(Error),
+}
+
+impl ReopenError {
+    pub fn into_error(self) -> Error {
+        match self {
+            ReopenError::Abort(e) | ReopenError::Failed(e) => e,
+        }
+    }
+}
+
+/// Opens the database and initialises its schema.
+fn open_and_init(db_path: &str, embedding_dim: usize) -> Result<Db, Error> {
+    let db = Db::open(db_path)?;
+    {
+        let conn = db.connect()?;
+        conn.init_schema(embedding_dim)?;
+    }
+    Ok(db)
+}
+
+fn classify_open_failure(e: Error) -> ReopenError {
+    // Issue #1087: `LogPreparation` means lbug was never asked to open the database, so nothing
+    // says it is damaged.
+    if matches!(e, Error::LogPreparation(_)) || is_database_lock_error(&e.to_string()) {
+        ReopenError::Abort(e)
+    } else {
+        ReopenError::Failed(e)
+    }
+}
+
+/// The one line that says what recovery moved and where (issue #1088, FR-008).
+fn report_files_moved(sink: &Arc<dyn TelemetrySink>, what: &str) {
+    eprintln!("liminis-context-graph: recovery: {what}");
+    sink.emit(TelemetryEvent::WalAutoRecovery {
+        ts_ms: now_ms(),
+        phase: "files_set_aside".to_string(),
+        from_seq: None,
+        cursor_reason: None,
+        mutations_replayed: None,
+        elapsed_ms: None,
+        fallback_reason: None,
+    });
+}
+
+/// Opens an existing database whose logs stop it from opening, moving aside only as much as it
+/// takes and deleting nothing.
+///
+/// 1. With a frozen log present, open as is: lbug replays a frozen log it can use.
+/// 2. If lbug refuses it as a committed checkpoint without its shadow file (issue #1088), move
+///    only the frozen log aside and open again. The active `.wal` stays and is replayed.
+/// 3. Otherwise, or if that still does not open, move the active `.wal` aside and open at the
+///    last checkpoint.
+///
+/// If a log cannot be prepared for replay (issue #1087), whatever this call moved is put back.
+///
+/// No `Db` for `db_path` may be open in this process (see
+/// [`db_files::held_by_another_process`]).
+pub fn reopen_at_checkpoint(
+    db_path: &str,
+    embedding_dim: usize,
+    sink: &Arc<dyn TelemetrySink>,
+) -> Result<Db, ReopenError> {
+    // Issue #1080: refuse before anything is moved. Remove with `db_path_guard`.
+    crate::db_path_guard::check_database_path(db_path).map_err(ReopenError::Abort)?;
+    refuse_if_held(db_path).map_err(ReopenError::Abort)?;
+
+    let frozen = db_files::companion(db_path, db_files::FROZEN_LOG_SUFFIX);
+    // Each log this call moved, as `(original path, path now)`.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if frozen.is_file() {
+        match open_and_init(db_path, embedding_dim).map_err(classify_open_failure) {
+            Ok(db) => return Ok(db),
+            Err(ReopenError::Abort(e)) => return Err(ReopenError::Abort(e)),
+            Err(ReopenError::Failed(e)) => {
+                let shadow = db_files::companion(db_path, db_files::SHADOW_SUFFIX);
+                let no_shadow = matches!(
+                    std::fs::symlink_metadata(shadow),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                );
+                if no_shadow && is_missing_shadow_checkpoint_error(&e.to_string()) {
+                    let name_base = format!("{db_path}{}.set-aside", db_files::FROZEN_LOG_SUFFIX);
+                    let target = db_files::set_aside_file(&frozen, &name_base)
+                        .map_err(ReopenError::Abort)?;
+                    report_files_moved(
+                        sink,
+                        &format!(
+                            "moved the frozen lbug log {} to {}",
+                            frozen.display(),
+                            target.display()
+                        ),
+                    );
+                    moved.push((frozen.clone(), target));
+                    match open_and_init(db_path, embedding_dim).map_err(classify_open_failure) {
+                        Ok(db) => return Ok(db),
+                        Err(ReopenError::Abort(e)) => return Err(abort_reopen(&moved, e)),
+                        Err(ReopenError::Failed(e)) => eprintln!(
+                            "liminis-context-graph: recovery: the database still does not open: {e}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    let wal = db_files::companion(db_path, db_files::WAL_SUFFIX);
+    if wal.exists() {
+        let target = db_files::set_aside_file(&wal, &format!("{db_path}.wal.corrupt"))
+            .map_err(ReopenError::Abort)?;
+        report_files_moved(
+            sink,
+            &format!(
+                "moved the lbug log {} to {}",
+                wal.display(),
+                target.display()
+            ),
+        );
+        moved.push((wal, target));
+    }
+    open_and_init(db_path, embedding_dim).map_err(|e| match classify_open_failure(e) {
+        ReopenError::Abort(e) => abort_reopen(&moved, e),
+        failed => failed,
+    })
+}
+
+/// Ends a reopen that must not go further. After [`Error::LogPreparation`] (issue #1087) no log is
+/// at fault, so each one this call moved goes back, and the next start sees what this one saw. A
+/// path something else has since written is left alone.
+fn abort_reopen(moved: &[(PathBuf, PathBuf)], cause: Error) -> ReopenError {
+    if matches!(cause, Error::LogPreparation(_)) {
+        for (original, current) in moved.iter().rev() {
+            let free = matches!(
+                std::fs::symlink_metadata(original),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            );
+            if !free {
+                continue;
+            }
+            match std::fs::rename(current, original) {
+                Ok(()) => eprintln!(
+                    "liminis-context-graph: recovery: moved {} back to {}",
+                    current.display(),
+                    original.display()
+                ),
+                Err(e) => eprintln!(
+                    "liminis-context-graph: recovery: could not move {} back to {}: {e}",
+                    current.display(),
+                    original.display()
+                ),
+            }
+        }
+    }
+    ReopenError::Abort(cause)
+}
+
+fn refuse_if_held(db_path: &str) -> Result<(), Error> {
+    if db_files::held_by_another_process(db_path) {
+        return Err(Error::Ipc(format!(
+            "another process has the database at {db_path} open; nothing was moved"
+        )));
+    }
+    Ok(())
+}
+
+// ── Rebuilding from the workspace WAL ────────────────────────────────────────
+
+/// What [`rebuild_database`] replayed, summed over every group.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RebuildStats {
+    pub lines_replayed: u64,
+    pub unrecognised_lines: u64,
+    pub failed_lines: u64,
+    pub unparseable_lines: u64,
+    pub legacy_skipped_lines: u64,
+    pub replay_elapsed_ms: u64,
+}
+
+/// Replaces the database at `db_path` with the one `build` makes there, destroying nothing
+/// (issue #1088): the database file and all of lbug's companion files are first moved into a
+/// set-aside directory, so none of them can affect the new database. If `build` fails, whatever it
+/// created is removed and the old files are moved back; the error says where they are. After a
+/// success they stay set aside.
+///
+/// No `Db` for `db_path` may be open in this process, and `build` must not leave one open when it
+/// fails: a `Db` checkpoints by path as it drops, so it has to be gone before the old files return.
+pub fn replace_database<T>(
+    db_path: &str,
+    sink: &Arc<dyn TelemetrySink>,
+    build: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    // Issue #1080: refuse before anything is moved. Remove with `db_path_guard`.
+    crate::db_path_guard::check_database_path(db_path)?;
+    refuse_if_held(db_path)?;
+    let aside = db_files::set_aside_database(db_path)?;
+    if let Some(aside) = &aside {
+        report_files_moved(sink, &aside.describe());
+    }
+
+    build().map_err(|cause| {
+        let restored = match &aside {
+            Some(aside) => aside.restore(db_path),
+            // There was nothing here before, so everything here now is from this attempt.
+            None => db_files::remove_database_files(db_path),
+        };
+        match (restored, &aside) {
+            (Ok(()), Some(_)) => {
+                eprintln!(
+                    "liminis-context-graph: recovery: replacing the database failed; moved the \
+                     previous files back to {db_path}"
+                );
+                Error::Ipc(format!(
+                    "replacing the database failed: {cause}; the previous database was put back \
+                     at {db_path}"
+                ))
+            }
+            (Ok(()), None) => cause,
+            (Err(e), _) => Error::Ipc(format!("replacing the database failed: {cause}; {e}")),
+        }
+    })
+}
+
+/// Rebuilds the whole database from every group's WAL under `wal_root` (the WAL **root**: the
+/// database holds every group's data, so replaying one group would silently drop the others,
+/// issue #378), through [`replace_database`]: the old files are kept, and put back if the open,
+/// the replay or the index build fails.
+///
+/// Call from `tokio::task::spawn_blocking` (recompute-on-replay uses `Handle::block_on`).
+/// `on_replayed` runs between the replay and the index build.
+pub fn rebuild_database(
+    db_path: &str,
+    wal_root: &Path,
+    embedding_dim: usize,
+    sink: &Arc<dyn TelemetrySink>,
+    embedder_ctx: &EmbedderContext,
+    on_replayed: impl FnOnce(&RebuildStats),
+) -> Result<(Db, RebuildStats), Error> {
+    replace_database(db_path, sink, || {
+        replay_into_new_database(db_path, wal_root, embedding_dim, embedder_ctx, on_replayed)
+    })
+}
+
+fn replay_into_new_database(
+    db_path: &str,
+    wal_root: &Path,
+    embedding_dim: usize,
+    embedder_ctx: &EmbedderContext,
+    on_replayed: impl FnOnce(&RebuildStats),
+) -> Result<(Db, RebuildStats), Error> {
+    if let Some(parent) = Path::new(db_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let db = open_and_init(db_path, embedding_dim)?;
+    let embedding_identity = embedder_ctx.identity();
+    let mut total = RebuildStats::default();
+    {
+        let conn = db.connect()?;
+        schema::drop_fts_indexes(&conn);
+        let replay_started = Instant::now();
+        let mut positions = Vec::new();
+        for (gid, dir) in crate::wal_group::list_group_wal_dirs(wal_root)? {
+            // issue #526 FR-001/FR-002: recompute embeddings from source text, never bind a
+            // vector stored in the WAL.
+            let stats = WalReplayer::new(&dir).replay_opts(
+                &conn,
+                ReplayOptions {
+                    from_seq: 0,
+                    // #808: the database is new, so the record holds only this rebuild's failures.
+                    group_id: Some(gid.clone()),
+                    ..ReplayOptions::new(embedder_ctx.recompute_fn_via_handle(), embedding_dim)
+                },
+            )?;
+            total.lines_replayed += stats.lines_replayed;
+            total.unrecognised_lines += stats.unrecognised_lines;
+            total.failed_lines += stats.failed_lines;
+            total.unparseable_lines += stats.unparseable_lines;
+            total.legacy_skipped_lines += stats.legacy_skipped_lines;
+            if let Some(seq) = stats.last_committed_seq {
+                let generation = crate::wal_generation::read_generation(&dir);
+                positions.push((
+                    gid,
+                    seq,
+                    generation,
+                    stats.embeddings_recompute_had_no_failures(),
+                ));
+            }
+        }
+        total.replay_elapsed_ms = replay_started.elapsed().as_millis() as u64;
+        on_replayed(&total);
+        finish_replayed_database(&conn, wal_root, embedding_dim)?;
+        persist_positions(&conn, &positions, &embedding_identity);
+    }
+    Ok((db, total))
+}
+
+/// The backfills a replayed graph needs, then the FTS and HNSW indexes.
+fn finish_replayed_database(
+    conn: &crate::db::Conn<'_>,
+    wal_root: &Path,
+    embedding_dim: usize,
+) -> Result<(), Error> {
+    // A pre-#470 WAL recording's Entity CREATE never mentions summary_embedding, so replaying it
+    // verbatim leaves that column NULL: zero-fill before build_indices_and_constraints below ever
+    // builds entity_summary_embedding_idx over the column (issue #470).
+    if let Err(e) = schema::zero_fill_null_entity_summary_embeddings(conn, embedding_dim) {
+        eprintln!("liminis-context-graph: recovery: zero-fill Entity.summary_embedding failed (non-fatal): {e}");
+    }
+    // Same rationale as above, for Episodic.attributes (issue #528).
+    if let Err(e) = schema::zero_fill_null_episodic_attributes(conn) {
+        eprintln!("liminis-context-graph: recovery: zero-fill Episodic.attributes failed (non-fatal): {e}");
+    }
+    // WAL replay bypassed insert_entity/update_entity_created_at, so every replayed row's
+    // lookup_key is NULL: backfill it before entity_lookup_key_idx is built over the column
+    // (issue #221 FR-006). Persists the outcome to SchemaState too.
+    schema::backfill_entity_lookup_keys_and_record_status(conn);
+    // `ingested_at` (issue #673): replayed legacy rows have it NULL; fill from the WAL tree.
+    schema::backfill_ingested_at_and_record_status(conn, &schema::group_wal_dirs(wal_root));
+    conn.build_indices_and_constraints()
+}
+
+/// Persists each group's applied-WAL-seq position (issue #353). Call only **after** the index
+/// build succeeded: a "known" position for data whose indexes were never confirmed rebuilt would
+/// defeat the `null` = "unknown, needs full rebuild" invariant `backfill_applied_seq_if_absent`
+/// and `knowledge_status` rely on. Each write is non-fatal: a missed one does not undo the
+/// recovery. The embedder's identity is claimed only for a group with no failed recompute
+/// (issue #440 FR-006/FR-008).
+fn persist_positions(
+    conn: &crate::db::Conn<'_>,
+    positions: &[(String, u64, Option<String>, bool)],
+    embedding_identity: &crate::embedding_cache::EmbeddingIdentity,
+) {
+    for (gid, seq, generation, fully_recomputed) in positions {
+        let identity = fully_recomputed.then_some(embedding_identity);
+        if let Err(e) = conn.set_wal_position(gid, *seq, generation.as_deref(), identity) {
+            eprintln!(
+                "liminis-context-graph: recovery: failed to persist applied_seq={seq} for group {gid:?} (non-fatal): {e}"
+            );
+        }
+    }
+}
+
 // ── Full recovery sequence ────────────────────────────────────────────────────
 
-/// Executes the 4-step WAL-corruption self-recovery sequence synchronously.
+/// Executes the self-recovery sequence synchronously: for startup and `knowledge_recover_full`.
 ///
 /// Intended to be called from `tokio::task::spawn_blocking`. Returns the recovered
 /// `Db` and a `RecoveryReport` describing what was done.
 ///
 /// Steps:
-/// 1. Rename torn WAL aside, reopen `liminis.db` at its last checkpoint.
-///    On failure → fall back to full `rebuild_from_workspace_wal`.
+/// 1. Reopen at the last checkpoint with [`reopen_at_checkpoint`].
+///    On failure, or when the database file is missing → [`rebuild_database`]. A file that could
+///    not be moved, or a database held by another process, ends the sequence with an error.
 /// 2. Derive episode-cursor (`from_seq`) from the last episode in the DB.
 /// 3. Drop FTS indexes, replay WAL mutations at `seq >= from_seq`, rebuild indexes.
 /// 4. Return recovered `Db` with report.
 ///
-/// `wal_root` is the WAL **root** (not one group's own directory). The non-fallback
-/// checkpoint-drop path (step 1 succeeds) only ever needs `group_id`'s own subdirectory —
-/// today always the default group, matching the startup backfill's scope — since that path
-/// never deletes the DB, only catches up a possible tail. The fallback path (`full_rebuild`,
-/// triggered when checkpoint-drop itself fails) **deletes the entire embedded DB file**, which
-/// holds every group's data, not just `group_id`'s — so replaying only `group_id`'s directory
-/// back in would silently drop every other group's data from the live graph (issue #378: FR-009
-/// requires this recovery path stay additive to the multi-group case, not a de facto
-/// single-group-only tool the moment a second group exists). The fallback branch therefore
-/// replays **every** group directory found under `wal_root` via `wal_group::list_group_wal_dirs`
-/// and persists each group's own `applied_seq`. No group's on-disk WAL files are ever deleted by
-/// this function, so a group's data remains recoverable via an explicit
-/// `knowledge_rebuild_from_wal` even if this function's own bookkeeping missed it — but silently
-/// vanishing from the live, queryable graph on an autonomous self-heal is a correctness bug this
-/// function must not have.
+/// No step deletes a database file or a log (issue #1088).
+///
+/// `wal_root` is the WAL **root** (not one group's own directory). The reopen path only ever
+/// needs `group_id`'s own subdirectory — today always the default group, matching the startup
+/// backfill's scope — since the data file is kept and only a possible tail is caught up. The
+/// rebuild replaces the whole database, so it replays **every** group directory under `wal_root`
+/// (issue #378 FR-009).
+///
 /// `embedder_ctx` (issue #526: mandatory, not `Option`) enables recompute-on-replay (FR-001) for
-/// both the checkpoint-drop and full-rebuild paths below: every replayed row's recognized
-/// embedding vector param is recomputed from its co-located source text, and never bound from a
-/// value stored in the WAL (FR-002). The resulting model identity is persisted alongside each
-/// group's `applied_seq` (FR-007, issue #440). This function is intended to run inside
-/// `tokio::task::spawn_blocking`, so the sync bridge uses `Handle::current().block_on` rather
-/// than building its own runtime.
+/// both paths: every replayed row's recognized embedding vector param is recomputed from its
+/// co-located source text, and never bound from a value stored in the WAL (FR-002). The resulting
+/// model identity is persisted alongside each group's `applied_seq` (FR-007, issue #440). The
+/// sync bridge uses `Handle::current().block_on` rather than building its own runtime.
 pub fn run_full_recovery_sequence(
     db_path: &str,
     group_id: &str,
@@ -261,9 +604,8 @@ pub fn run_full_recovery_sequence(
     sink: Arc<dyn TelemetrySink>,
     embedder_ctx: EmbedderContext,
 ) -> Result<(Db, RecoveryReport), Error> {
-    // Issue #1080 (LadybugDB/ladybug#1553): refuse before the WAL is renamed. Without this, the
-    // refused open in the checkpoint-drop step would fall back to `full_rebuild`, which deletes
-    // the database. Remove with `db_path_guard`.
+    // Issue #1080 (LadybugDB/ladybug#1553): refuse before any file is moved.
+    // Remove with `db_path_guard`.
     crate::db_path_guard::check_database_path(db_path)?;
     let wal_dir = crate::wal_group::group_wal_dir(wal_root, group_id)?;
     sink.emit(TelemetryEvent::WalAutoRecovery {
@@ -276,196 +618,87 @@ pub fn run_full_recovery_sequence(
         fallback_reason: None,
     });
 
-    // ── Step 1: checkpoint-drop (rename WAL aside, reopen DB) ────────────────
+    // ── Step 1: reopen at the last checkpoint ────────────────────────────────
     let drop_started = Instant::now();
-    let (db, used_fallback, fallback_reason) =
-        match attempt_checkpoint_drop(db_path, &wal_dir, embedding_dim, &sink) {
-            Ok(db) => (db, false, None),
-            // Issue #1087: the database was not opened, so nothing says it is damaged.
-            // `full_rebuild` would delete it.
-            Err(e @ Error::LogPreparation(_)) => return Err(e),
-            Err(e) => {
-                let reason = format!("drop_lbug_wal failed: {e}");
-                sink.emit(TelemetryEvent::WalAutoRecovery {
-                    ts_ms: now_ms(),
-                    phase: "fallback_triggered".to_string(),
-                    from_seq: None,
-                    cursor_reason: None,
-                    mutations_replayed: None,
-                    elapsed_ms: None,
-                    fallback_reason: Some(reason.clone()),
-                });
-                eprintln!(
-                "liminis-context-graph: startup recovery: {reason}, falling back to full rebuild"
-            );
-                let fallback_db = full_rebuild(db_path, embedding_dim)?;
-                (fallback_db, true, Some(reason))
-            }
-        };
+    let database_missing = matches!(
+        std::fs::symlink_metadata(db_path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    // Opening a missing database would create an empty one and catch up only `group_id`.
+    let reopened = if database_missing {
+        Err("the database file is missing".to_string())
+    } else {
+        match reopen_at_checkpoint(db_path, embedding_dim, &sink) {
+            Ok(db) => Ok(db),
+            Err(ReopenError::Abort(e)) => return Err(e),
+            Err(ReopenError::Failed(e)) => Err(format!("drop_lbug_wal failed: {e}")),
+        }
+    };
     let drop_elapsed_ms = drop_started.elapsed().as_millis() as u64;
 
-    if !used_fallback {
-        sink.emit(TelemetryEvent::WalAutoRecovery {
-            ts_ms: now_ms(),
-            phase: "checkpoint_drop_complete".to_string(),
-            from_seq: None,
-            cursor_reason: None,
-            mutations_replayed: None,
-            elapsed_ms: Some(drop_elapsed_ms),
-            fallback_reason: None,
-        });
-    }
-
-    // ── Step 2: episode-cursor derivation ────────────────────────────────────
-    // Only meaningful for the non-fallback path: the fallback wipes the DB entirely and
-    // replays every group from scratch (step 3 below), so there is no single group's cursor
-    // to derive here.
-    let (from_seq, cursor_reason) = if used_fallback {
-        // Fresh DB — no episodes, replay everything
-        (0u64, CursorReason::NoEpisodes)
-    } else {
-        let conn = db.connect()?;
-        let (seq, reason) = derive_episode_cursor(&conn, group_id, &wal_dir)?;
-        drop(conn);
-        sink.emit(TelemetryEvent::WalAutoRecovery {
-            ts_ms: now_ms(),
-            phase: "cursor_derived".to_string(),
-            from_seq: Some(seq),
-            cursor_reason: Some(reason.as_str().to_string()),
-            mutations_replayed: None,
-            elapsed_ms: None,
-            fallback_reason: fallback_reason.clone(),
-        });
-        (seq, reason)
-    };
-
-    // Count episodes before replay (for the report)
-    let episodes_before = {
-        let conn = db.connect()?;
-        conn.count_nodes("Episodic").unwrap_or(0)
-    };
-
-    // ── Step 3: drop FTS, replay WAL mutations (position(s) persisted only after Step 4) ────
-    // Positions are collected here but deliberately NOT written yet — see Step 4's comment for
-    // why persisting before the index rebuild succeeds would defeat the `null` = "unknown, needs
-    // full rebuild" safety invariant the rest of this module relies on.
-    // Positions gain a third element, the embedding identity to persist alongside
-    // seq/generation (issue #440, FR-007).
-    let embedding_identity = embedder_ctx.identity();
-    let replay_started = Instant::now();
-    let (mutations_replayed, positions_to_persist) = if used_fallback {
-        // The DB was just wiped in its entirety — restore every group's data, not only
-        // `group_id`'s.
-        let conn = db.connect()?;
-        schema::drop_fts_indexes(&conn);
-        let mut total = 0u64;
-        let mut positions = Vec::new();
-        for (gid, dir) in crate::wal_group::list_group_wal_dirs(wal_root)? {
-            let recompute_embed_fn = embedder_ctx.recompute_fn_via_handle();
-            let group_stats = WalReplayer::new(&dir).replay_opts(
-                &conn,
-                ReplayOptions {
-                    from_seq: 0,
-                    group_id: Some(gid.clone()),
-                    ..ReplayOptions::new(recompute_embed_fn, embedding_dim)
-                },
+    let caught_up = match reopened {
+        Ok(db) => catch_up(
+            db,
+            group_id,
+            &wal_dir,
+            wal_root,
+            embedding_dim,
+            &sink,
+            &embedder_ctx,
+            drop_elapsed_ms,
+        )?,
+        Err(reason) => {
+            sink.emit(TelemetryEvent::WalAutoRecovery {
+                ts_ms: now_ms(),
+                phase: "fallback_triggered".to_string(),
+                from_seq: None,
+                cursor_reason: None,
+                mutations_replayed: None,
+                elapsed_ms: None,
+                fallback_reason: Some(reason.clone()),
+            });
+            eprintln!(
+                "liminis-context-graph: startup recovery: {reason}, falling back to full rebuild"
+            );
+            let on_replayed = |stats: &RebuildStats| {
+                sink.emit(TelemetryEvent::WalAutoRecovery {
+                    ts_ms: now_ms(),
+                    phase: "replay_complete".to_string(),
+                    from_seq: Some(0),
+                    cursor_reason: Some(CursorReason::NoEpisodes.as_str().to_string()),
+                    mutations_replayed: Some(stats.lines_replayed),
+                    elapsed_ms: Some(stats.replay_elapsed_ms),
+                    fallback_reason: Some(reason.clone()),
+                });
+            };
+            let (db, stats) = rebuild_database(
+                db_path,
+                wal_root,
+                embedding_dim,
+                &sink,
+                &embedder_ctx,
+                on_replayed,
             )?;
-            total += group_stats.lines_replayed;
-            if let Some(seq) = group_stats.last_committed_seq {
-                let generation = crate::wal_generation::read_generation(&dir);
-                positions.push((
-                    gid,
-                    seq,
-                    generation,
-                    group_stats.embeddings_recompute_had_no_failures(),
-                ));
+            CaughtUp {
+                db,
+                episodes_before: 0,
+                from_seq: 0,
+                cursor_reason: CursorReason::NoEpisodes,
+                mutations_replayed: stats.lines_replayed,
+                replay_elapsed_ms: stats.replay_elapsed_ms,
+                fallback_reason: Some(reason),
             }
         }
-        (total, positions)
-    } else {
-        let recompute_embed_fn = embedder_ctx.recompute_fn_via_handle();
-        let conn = db.connect()?;
-        schema::drop_fts_indexes(&conn);
-        let stats = WalReplayer::new(&wal_dir).replay_opts(
-            &conn,
-            ReplayOptions {
-                from_seq,
-                group_id: Some(group_id.to_string()),
-                ..ReplayOptions::new(recompute_embed_fn, embedding_dim)
-            },
-        )?;
-        let positions = stats
-            .last_committed_seq
-            .map(|seq| {
-                let generation = crate::wal_generation::read_generation(&wal_dir);
-                vec![(
-                    group_id.to_string(),
-                    seq,
-                    generation,
-                    stats.embeddings_recompute_had_no_failures(),
-                )]
-            })
-            .unwrap_or_default();
-        (stats.lines_replayed, positions)
     };
-    let replay_elapsed_ms = replay_started.elapsed().as_millis() as u64;
-
-    sink.emit(TelemetryEvent::WalAutoRecovery {
-        ts_ms: now_ms(),
-        phase: "replay_complete".to_string(),
-        from_seq: Some(from_seq),
-        cursor_reason: Some(cursor_reason.as_str().to_string()),
-        mutations_replayed: Some(mutations_replayed),
-        elapsed_ms: Some(replay_elapsed_ms),
-        fallback_reason: fallback_reason.clone(),
-    });
-
-    // ── Step 4: rebuild FTS + HNSW indexes, and backfill Entity.lookup_key ────
-    {
-        let conn = db.connect()?;
-        // A pre-#470 WAL recording's Entity CREATE never mentions summary_embedding, so
-        // replaying it verbatim in Step 3 leaves that column NULL — must zero-fill before
-        // build_indices_and_constraints below ever builds entity_summary_embedding_idx over the
-        // column (issue #470).
-        if let Err(e) = schema::zero_fill_null_entity_summary_embeddings(&conn, embedding_dim) {
-            eprintln!("liminis-context-graph: run_full_recovery_sequence: zero-fill Entity.summary_embedding failed (non-fatal): {e}");
-        }
-        // Same rationale as above, for Episodic.attributes (issue #528).
-        if let Err(e) = schema::zero_fill_null_episodic_attributes(&conn) {
-            eprintln!("liminis-context-graph: run_full_recovery_sequence: zero-fill Episodic.attributes failed (non-fatal): {e}");
-        }
-        // WAL replay above bypassed insert_entity/update_entity_created_at — every replayed
-        // row's lookup_key is NULL — so backfill it before build_indices_and_constraints below
-        // ever builds entity_lookup_key_idx over the column (issue #221 FR-006). Persists the
-        // outcome to SchemaState too, not just the in-process flag.
-        schema::backfill_entity_lookup_keys_and_record_status(&conn);
-        // `ingested_at` (issue #673): replayed legacy rows have it NULL; fill from the WAL tree.
-        schema::backfill_ingested_at_and_record_status(&conn, &schema::group_wal_dirs(wal_root));
-        conn.build_indices_and_constraints()?;
-        // Persist the applied-WAL-seq position(s) (issue #353) — a deliberate extension beyond
-        // FR-004's literal text (which names knowledge_rebuild_from_wal), since this autonomous
-        // WAL-corruption self-heal produces an equally-precise ReplayStats via the same replay
-        // path. Deliberately placed *after* the index rebuild above succeeds (both calls are
-        // fatal via `?`, so this line is unreached on failure): persisting a "known" position
-        // for data whose indexes were never confirmed rebuilt would silently defeat the `null` =
-        // "unknown, needs full rebuild" safety invariant `backfill_applied_seq_if_absent`/
-        // `knowledge_status` rely on elsewhere — a caller reading a non-null `applied_seq` after
-        // a failed rebuild would wrongly skip re-deriving it. Each write is independently
-        // non-fatal: a missed write doesn't undo the recovery that already succeeded.
-        for (gid, seq, generation, fully_recomputed) in &positions_to_persist {
-            // issue #440 FR-006/FR-008: only claim the running embedder's identity for a group
-            // whose replay had no failed recompute attempt — see
-            // `ReplayStats::embeddings_recompute_had_no_failures`'s doc comment.
-            let group_embedding_identity = fully_recomputed.then_some(&embedding_identity);
-            if let Err(e) =
-                conn.set_wal_position(gid, *seq, generation.as_deref(), group_embedding_identity)
-            {
-                eprintln!(
-                    "liminis-context-graph: startup recovery: failed to persist applied_seq={seq} for group {gid:?} (non-fatal): {e}"
-                );
-            }
-        }
-    }
+    let CaughtUp {
+        db,
+        episodes_before,
+        from_seq,
+        cursor_reason,
+        mutations_replayed,
+        replay_elapsed_ms,
+        fallback_reason,
+    } = caught_up;
 
     sink.emit(TelemetryEvent::WalAutoRecovery {
         ts_ms: now_ms(),
@@ -506,57 +739,112 @@ pub fn run_full_recovery_sequence(
     ))
 }
 
-/// Step 1 happy path: rename torn WAL aside, reopen DB at last checkpoint, init schema.
-fn attempt_checkpoint_drop(
-    db_path: &str,
-    _wal_dir: &Path,
-    embedding_dim: usize,
-    _sink: &Arc<dyn TelemetrySink>,
-) -> Result<Db, Error> {
-    let wal_path = format!("{}.wal", db_path);
-    let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let corrupt_path = format!("{}.wal.corrupt-{}", db_path, ts);
-
-    let set_aside = std::path::Path::new(&wal_path).exists();
-    if set_aside {
-        std::fs::rename(&wal_path, &corrupt_path)?;
-    }
-
-    let db = Db::open(db_path).inspect_err(|e| {
-        // Issue #1087: the frozen log could not be prepared; the set-aside log is not at fault.
-        if set_aside && matches!(e, Error::LogPreparation(_)) {
-            let _ = std::fs::rename(&corrupt_path, &wal_path);
-        }
-    })?;
-    {
-        let conn = db.connect()?;
-        conn.init_schema(embedding_dim)?;
-    }
-    Ok(db)
+/// A recovered database, replayed and indexed, and how it got there.
+struct CaughtUp {
+    db: Db,
+    episodes_before: u64,
+    from_seq: u64,
+    cursor_reason: CursorReason,
+    mutations_replayed: u64,
+    replay_elapsed_ms: u64,
+    fallback_reason: Option<String>,
 }
 
-/// Fallback: delete all DB files and replay the full WAL from scratch.
-fn full_rebuild(db_path: &str, embedding_dim: usize) -> Result<Db, Error> {
-    let path = std::path::Path::new(db_path);
-    if path.is_dir() {
-        std::fs::remove_dir_all(path)?;
-    } else if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    for ext in &[".wal", ".lock"] {
-        let _ = std::fs::remove_file(format!("{}{}", db_path, ext));
-    }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let db = Db::open(db_path)?;
-    {
+/// Steps 2 and 3 for a database that reopened: replays whatever `group_id`'s WAL holds past the
+/// last episode in the database (ADR-0026), then rebuilds the indexes.
+#[allow(clippy::too_many_arguments)] // one caller; the sequence's own parameters
+fn catch_up(
+    db: Db,
+    group_id: &str,
+    wal_dir: &Path,
+    wal_root: &Path,
+    embedding_dim: usize,
+    sink: &Arc<dyn TelemetrySink>,
+    embedder_ctx: &EmbedderContext,
+    drop_elapsed_ms: u64,
+) -> Result<CaughtUp, Error> {
+    sink.emit(TelemetryEvent::WalAutoRecovery {
+        ts_ms: now_ms(),
+        phase: "checkpoint_drop_complete".to_string(),
+        from_seq: None,
+        cursor_reason: None,
+        mutations_replayed: None,
+        elapsed_ms: Some(drop_elapsed_ms),
+        fallback_reason: None,
+    });
+
+    // ── Step 2: episode-cursor derivation ────────────────────────────────────
+    let (from_seq, cursor_reason, episodes_before) = {
         let conn = db.connect()?;
-        conn.init_schema(embedding_dim)?;
-    }
-    Ok(db)
+        // As the ordinary startup does before it reads a position (issue #378).
+        if let Err(e) = conn.migrate_legacy_singleton_wal_position(group_id) {
+            eprintln!(
+                "liminis-context-graph: recovery: legacy singleton WalPosition migration failed (non-fatal): {e}"
+            );
+        }
+        let (seq, reason) = derive_episode_cursor(&conn, group_id, wal_dir)?;
+        (seq, reason, conn.count_nodes("Episodic").unwrap_or(0))
+    };
+    sink.emit(TelemetryEvent::WalAutoRecovery {
+        ts_ms: now_ms(),
+        phase: "cursor_derived".to_string(),
+        from_seq: Some(from_seq),
+        cursor_reason: Some(cursor_reason.as_str().to_string()),
+        mutations_replayed: None,
+        elapsed_ms: None,
+        fallback_reason: None,
+    });
+
+    // ── Step 3: drop FTS, replay WAL mutations, rebuild indexes ──────────────
+    let embedding_identity = embedder_ctx.identity();
+    let replay_started = Instant::now();
+    let (mutations_replayed, replay_elapsed_ms) = {
+        let conn = db.connect()?;
+        schema::drop_fts_indexes(&conn);
+        let stats = WalReplayer::new(wal_dir).replay_opts(
+            &conn,
+            ReplayOptions {
+                from_seq,
+                group_id: Some(group_id.to_string()),
+                ..ReplayOptions::new(embedder_ctx.recompute_fn_via_handle(), embedding_dim)
+            },
+        )?;
+        let replay_elapsed_ms = replay_started.elapsed().as_millis() as u64;
+        sink.emit(TelemetryEvent::WalAutoRecovery {
+            ts_ms: now_ms(),
+            phase: "replay_complete".to_string(),
+            from_seq: Some(from_seq),
+            cursor_reason: Some(cursor_reason.as_str().to_string()),
+            mutations_replayed: Some(stats.lines_replayed),
+            elapsed_ms: Some(replay_elapsed_ms),
+            fallback_reason: None,
+        });
+        finish_replayed_database(&conn, wal_root, embedding_dim)?;
+        let positions: Vec<_> = stats
+            .last_committed_seq
+            .map(|seq| {
+                (
+                    group_id.to_string(),
+                    seq,
+                    crate::wal_generation::read_generation(wal_dir),
+                    stats.embeddings_recompute_had_no_failures(),
+                )
+            })
+            .into_iter()
+            .collect();
+        persist_positions(&conn, &positions, &embedding_identity);
+        (stats.lines_replayed, replay_elapsed_ms)
+    };
+
+    Ok(CaughtUp {
+        db,
+        episodes_before,
+        from_seq,
+        cursor_reason,
+        mutations_replayed,
+        replay_elapsed_ms,
+        fallback_reason: None,
+    })
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
