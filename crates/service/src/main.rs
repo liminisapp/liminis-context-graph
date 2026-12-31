@@ -899,11 +899,23 @@ async fn bootstrap_app_state(
             .unwrap_or_else(|_| startup_wal_root.join(lcg_core::DEFAULT_GROUP_ID));
 
     // Attempt to open database and initialize schema. Classify errors:
-    //   - Recoverable (lbug WAL corruption, permission denied, missing file) → autonomous
-    //     startup self-recovery first; degraded mode only if recovery itself fails.
+    //   - Recoverable (lbug WAL corruption, permission denied, missing file, a frozen log without
+    //     its shadow file) → autonomous startup self-recovery first; degraded mode only if
+    //     recovery itself fails.
     //   - Fatal (everything else) → propagate via ? and let the process exit
+    // Issue #1088 (FR-010): a database file that is gone while its logs remain must not be opened,
+    // because Db::open would create an empty database that looks healthy. The path refusal comes
+    // first, so a refused path still exits (issue #1080).
+    lcg_core::db_path_guard::check_database_path(&db_path)?;
+    let database_missing = lcg_core::db_files::has_leftovers_without_database(&db_path);
     let (maybe_db, degraded_reason, indices_ready): (Option<Arc<Db>>, Option<String>, bool) = {
         let open_result = (|| -> Result<Db, Box<dyn std::error::Error>> {
+            if database_missing {
+                return Err(format!(
+                    "the database file at {db_path} is missing but lbug log or shadow files remain"
+                )
+                .into());
+            }
             let db = Db::open(&db_path)?;
             {
                 let conn = db.connect()?;
@@ -959,7 +971,8 @@ async fn bootstrap_app_state(
                 let msg = e.to_string();
                 // Damaged-WAL and file-access failures are recoverable by ADR-0009's
                 // self-recovery sequence; anything else is fatal.
-                let is_recoverable = lcg_core::error::is_recoverable_open_error(&msg);
+                let is_recoverable =
+                    database_missing || lcg_core::error::is_recoverable_open_error(&msg);
 
                 if is_recoverable {
                     // Attempt autonomous self-recovery before entering degraded mode (FR-001).
@@ -2001,6 +2014,9 @@ async fn async_main(
     } else {
         db_path
     };
+    // Issue #1088: lbug expands `~` and `..` itself. Everything from here on, recovery's file
+    // moves above all, has to look where lbug looks.
+    let db_path = lcg_core::db_files::path_as_lbug_opens_it(&db_path);
 
     // Ensure DB parent directory exists (socket parent is created only in socket mode, below).
     if let Some(parent) = std::path::Path::new(&db_path).parent() {

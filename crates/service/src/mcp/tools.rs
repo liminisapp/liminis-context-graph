@@ -2598,7 +2598,9 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_recover",
             description: "Run a single degraded-mode recovery strategy against a corrupt or \
-                           unavailable database.",
+                           unavailable database. Nothing is deleted: replaced database files and \
+                           logs are moved aside next to the database and use disk space until \
+                           removed.",
             scope: Scope::Admin,
             input_schema: || {
                 json!({
@@ -2617,8 +2619,8 @@ pub fn registry() -> Vec<ToolSpec> {
         ToolSpec {
             name: "knowledge_recover_full",
             description: "Run the full autonomous recovery sequence (checkpoint-drop → \
-                           episode-cursor resume-replay → reindex). Idempotent: a no-op if the \
-                           DB is already healthy.",
+                           resume-replay from the position the database records → reindex). \
+                           Idempotent: a no-op if the DB is already healthy.",
             scope: Scope::Admin,
             input_schema: empty_schema,
         },

@@ -62,6 +62,7 @@ mod extraction_quality;
 mod extractor_retry_graph;
 mod extractor_stub;
 mod extractor_transport;
+mod frozen_log_recovery;
 mod fts_lbug020_migration;
 mod group_purge;
 mod group_statement_collapse;

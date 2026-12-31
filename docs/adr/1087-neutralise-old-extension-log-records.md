@@ -64,8 +64,9 @@ as it already does when the old files have been removed.
 A held lock or a failed rewrite is `Error::LogPreparation`: LCG does not open a log it could not
 make safe. Its text must not match `is_recoverable_open_error`, so I/O errors are reported by kind
 and OS code. It does not mean the database is damaged, so `run_full_recovery_sequence` returns it
-instead of falling back to the full rebuild (which deletes the database), and both checkpoint-drop
-paths rename the active log they set aside back.
+instead of falling back to the full rebuild, and both checkpoint-drop paths rename the active log
+they set aside back. Those paths are now one, and the rebuild sets the database aside instead of
+deleting it ([ADR-1088](1088-set-database-files-aside-and-recover-a-frozen-log-without-its-shadow.md)).
 
 ### What must be re-verified on every lbug bump
 

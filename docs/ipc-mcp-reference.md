@@ -1023,7 +1023,11 @@ snapshot — each also takes `group_id`, default `"liminis"`, and `_list` report
 group's marks, never an aggregate across groups), and `knowledge_recover` / `knowledge_recover_full`
 are all `admin`-scope tools — an attached client only sees them when launched with `--scope=admin`
 (or `all`). If a mutation goes wrong, this is the recovery path. See [Operations](operations.md)
-for the recovery model in full. Note the WAL replays **forward-only**, so take periodic
+for the recovery model in full. The recovery methods keep what they replace: a rebuild or restore
+moves the old database into a `<db>.set-aside-<timestamp>/` directory and a dropped log is renamed,
+never deleted, so they use disk space until an operator removes them
+([set-aside files](operations.md#set-aside-files-what-recovery-keeps-and-what-you-may-delete)).
+`restart_required` in the `knowledge_recover` result is always `false`. Note the WAL replays **forward-only**, so take periodic
 `knowledge_dump_wal` snapshots, or a lighter-weight `knowledge_wal_mark_create` named position, if
 you want restore points before large or destructive operations — a mark does not survive
 `knowledge_dump_wal`, since dump_wal renumbers sequence numbers and a copied mark's `seq` would be

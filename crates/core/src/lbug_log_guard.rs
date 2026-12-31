@@ -225,7 +225,7 @@ pub fn load_extension_paths(log: &Path) -> io::Result<Vec<String>> {
 
 /// The database path as lbug 0.24.1's `StorageUtils::expandPath` resolves it: `None` for an
 /// in-memory database, a leading `~` expanded, then `.` and `..` removed lexically.
-fn resolve_db_path(db_path: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_db_path(db_path: &str) -> Option<PathBuf> {
     if db_path.is_empty() || db_path == ":memory:" {
         return None;
     }

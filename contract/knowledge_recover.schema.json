@@ -7,7 +7,7 @@
       "type": "string"
     },
     "restart_required": {
-      "description": "`true` when the strategy could not complete in-process and the service exits shortly after\nreplying so that its supervisor restarts it; the database is then not open yet. Always\n`false` on failure.",
+      "description": "Always `false`: no strategy restarts the service (a file that cannot be moved is reported\nas a failure and the service stays up).",
       "type": "boolean"
     },
     "strategy": {
@@ -15,7 +15,7 @@
       "type": "string"
     },
     "success": {
-      "description": "`true` when the database is open again (or the process is about to restart); `false` when\nthe strategy failed (see `error`).",
+      "description": "`true` when the database is open again; `false` when the strategy failed (see `error`).",
       "type": "boolean"
     },
     "warnings": {

@@ -516,3 +516,27 @@ mod refusal {
         assert_eq!(rows, vec![vec!["kept".to_string()]]);
     }
 }
+
+/// Issue #1088: recovery must not move a database that is held open. lbug opens it with
+/// `FILE_SHARE_DELETE`, so a rename would succeed and only the lock probe stops it.
+#[cfg(windows)]
+mod held_database {
+    use lcg_core::db::Db;
+    use lcg_core::db_files::held_by_another_process;
+
+    #[test]
+    fn a_held_database_is_detected_and_a_closed_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("t.db").to_str().unwrap().to_string();
+
+        let db = Db::open(&db_path).unwrap();
+        assert!(held_by_another_process(&db_path), "lbug holds its lock");
+        drop(db);
+        assert!(!held_by_another_process(&db_path), "closed");
+
+        // A failed open must not leave a lock behind, or it would block the rebuild that follows.
+        std::fs::write(&db_path, b"not a database".repeat(1024)).unwrap();
+        assert!(Db::open(&db_path).is_err());
+        assert!(!held_by_another_process(&db_path), "after a failed open");
+    }
+}

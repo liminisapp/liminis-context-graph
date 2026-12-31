@@ -4285,22 +4285,10 @@ async fn handle_clear_all(req: &IpcRequest, state: Arc<AppState>) -> Result<Valu
     let db_path_del = db_path.clone();
     let wal_root_for_reinit = wal_root.clone();
     tokio::task::spawn_blocking(move || -> Result<(), Error> {
-        let path = std::path::Path::new(&db_path_del);
-        if path.is_dir() {
-            std::fs::remove_dir_all(path).map_err(|e| {
-                Error::Ipc(format!("failed to delete DB dir '{}': {e}", db_path_del))
-            })?;
-        } else if path.exists() {
-            std::fs::remove_file(path).map_err(|e| {
-                Error::Ipc(format!("failed to delete DB file '{}': {e}", db_path_del))
-            })?;
-            // Remove lbug sibling files (e.g. <db>.wal) that lbug creates next to the DB file.
-            // If we leave them behind, lbug will reject them on the next open because the
-            // database ID in the WAL won't match the freshly created DB.
-            for ext in &[".wal", ".lock"] {
-                let _ = std::fs::remove_file(format!("{}{}", db_path_del, ext));
-            }
-        }
+        // The database and every companion file, even when the database file is already gone
+        // (issue #1088): a leftover log or shadow file would stop the new database from opening.
+        // Files set aside by earlier recoveries are not touched.
+        crate::db_files::remove_database_files(&db_path_del)?;
         if !preserve_wal {
             if let Some(root) = wal_root {
                 if root.exists() {
@@ -7676,11 +7664,6 @@ async fn handle_reprocess_relation_types(
 
 // ── Recovery handler ─────────────────────────────────────────────────────────
 
-struct RecoverOutcome {
-    db: Option<Db>,
-    restart_required: bool,
-}
-
 /// True when `state.degraded_reason` is specifically `EMBEDDER_UNREACHABLE_DEGRADED_REASON`
 /// (issue #499) — the case where no `knowledge_recover` strategy can run because no embedding
 /// dimension was ever established. Both recovery handlers guard on this before reading
@@ -7722,27 +7705,71 @@ async fn handle_knowledge_recover(req: &IpcRequest, state: Arc<AppState>) -> Res
     }
 
     let db_path = state.db_path.clone();
-    // Issue #1080 (LadybugDB/ladybug#1553): every strategy renames, deletes or overwrites files
-    // before it opens, so refuse first. Remove with `db_path_guard`.
+    // Issue #1080 (LadybugDB/ladybug#1553): every strategy moves files before it opens, so refuse
+    // first. Remove with `db_path_guard`.
     crate::db_path_guard::check_database_path(&db_path)?;
-    // "rebuild_from_workspace_wal" wipes and replays the *entire* embedded DB (every group's
-    // data), so it needs the WAL root, not one group's own subdirectory — every group found
-    // under it is replayed back in (issue #378: FR-009's single-group-parity guarantee must not
-    // become "every non-default group's data silently vanishes" the moment a second group
-    // exists).
+    // "rebuild_from_workspace_wal" replaces the *entire* embedded DB (every group's data), so it
+    // needs the WAL root, not one group's own subdirectory (issue #378).
     let wal_root = state.wal_root.clone();
     let embedding_dim = state.embedder.dim();
 
-    let result = match strategy.as_str() {
-        "drop_lbug_wal" => recover_drop_lbug_wal(&db_path, embedding_dim, wal_root.clone()).await,
-        "rebuild_from_workspace_wal" => {
-            let wal_root =
-                wal_root.ok_or_else(|| Error::Ipc("No WAL dir configured".to_string()))?;
-            // Preset to false before attempting the rebuild: this strategy actively drops and
-            // rebuilds the indices, and build_indices_and_constraints() below is fatal via `?`,
-            // so there is no later success-path hook to store `false` from on failure. Scoped to
-            // this arm only — drop_lbug_wal/restore_from_backup never touch indices, so a failed
-            // call there must leave indices_built at its prior value, not force it to false.
+    let plan = match strategy.as_str() {
+        "drop_lbug_wal" => RecoverPlan::DropLbugWal,
+        "rebuild_from_workspace_wal" => RecoverPlan::Rebuild(
+            wal_root
+                .clone()
+                .ok_or_else(|| Error::Ipc("No WAL dir configured".to_string()))?,
+        ),
+        "restore_from_backup" => RecoverPlan::Restore,
+        other => return Err(Error::Ipc(format!("Unknown strategy: {other}"))),
+    };
+    let failed = |e: Error| {
+        json!({
+            "strategy": strategy,
+            "success": false,
+            "error": e.to_string(),
+            "restart_required": false,
+        })
+    };
+
+    // Whatever can be refused is refused before the live database is closed or a file moved.
+    let backup = match &plan {
+        // drop_lbug_wal's premise is reopening an existing, already-indexed checkpoint (issue
+        // #297's trust assumption). Db::open creates a missing database, which this strategy
+        // would then report as healthy with `indices_built: true`.
+        RecoverPlan::DropLbugWal if !std::path::Path::new(&db_path).is_file() => {
+            return Ok(failed(Error::Ipc(format!(
+                "drop_lbug_wal requires an existing checkpoint file; none found at {db_path}"
+            ))));
+        }
+        RecoverPlan::Restore => match newest_backup(&db_path) {
+            Ok(backup) => Some(backup),
+            Err(e) => return Ok(failed(e)),
+        },
+        _ => None,
+    };
+
+    let indices_were_built = state.indices_built.load(Ordering::Acquire);
+    // Issue #1088: a strategy moves the database's files, so this process must not have it open.
+    let released = match release_database(&state).await {
+        Ok(released) => released,
+        Err(e) => return Ok(failed(e)),
+    };
+
+    let result = match plan {
+        RecoverPlan::DropLbugWal => {
+            recover_drop_lbug_wal(
+                &db_path,
+                embedding_dim,
+                wal_root.clone(),
+                Arc::clone(&state.sink),
+            )
+            .await
+        }
+        RecoverPlan::Rebuild(root) => {
+            // Preset to false: this strategy rebuilds the indices, and a failure has no later
+            // hook to store `false` from. drop_lbug_wal and restore_from_backup never build
+            // HNSW/FTS, so a failed call there leaves indices_built at its prior value.
             state.indices_built.store(false, Ordering::Release);
             let embedder_ctx = crate::embedding_cache::EmbedderContext {
                 embedder: Arc::clone(&state.embedder),
@@ -7751,26 +7778,29 @@ async fn handle_knowledge_recover(req: &IpcRequest, state: Arc<AppState>) -> Res
             };
             recover_rebuild_from_workspace_wal(
                 &db_path,
-                &wal_root,
+                &root,
                 embedding_dim,
                 Arc::clone(&state.sink),
                 embedder_ctx,
             )
             .await
         }
-        "restore_from_backup" => {
-            recover_restore_from_backup(&db_path, embedding_dim, wal_root.clone()).await
+        RecoverPlan::Restore => {
+            recover_restore_from_backup(
+                &db_path,
+                backup.expect("found above for this strategy"),
+                embedding_dim,
+                wal_root.clone(),
+                Arc::clone(&state.sink),
+            )
+            .await
         }
-        other => return Err(Error::Ipc(format!("Unknown strategy: {other}"))),
     };
 
     // Hold write guard through the db.store() call — see ADR-0002.
-    // _write_guard drops at end of match arm (end of function scope).
+    // _write_guard drops at end of function scope.
     match result {
-        Ok(RecoverOutcome {
-            db: Some(new_db),
-            restart_required: false,
-        }) => {
+        Ok(new_db) => {
             state.db.store(Some(Arc::new(new_db)));
             // Indices are known-good here for all three strategies: drop_lbug_wal/
             // restore_from_backup reopen an existing, already-indexed checkpoint or backup
@@ -7790,37 +7820,99 @@ async fn handle_knowledge_recover(req: &IpcRequest, state: Arc<AppState>) -> Res
             });
             Ok(json!({"strategy": strategy, "success": true, "restart_required": false}))
         }
-        Ok(RecoverOutcome {
-            restart_required: true,
-            ..
-        }) => {
-            let resp = json!({"strategy": strategy, "success": true, "restart_required": true});
-            // Exit after brief delay so the response can be sent first
-            tokio::spawn(async {
-                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-                std::process::exit(0);
-            });
-            Ok(resp)
+        Err(e) => {
+            if released {
+                reopen_released_database(&state, indices_were_built).await;
+            }
+            Ok(failed(e))
         }
-        Ok(RecoverOutcome {
-            db: None,
-            restart_required: false,
-        }) => Ok(json!({
-            "strategy": strategy,
-            "success": false,
-            "error": "Recovery operation succeeded but DB did not reopen",
-            "restart_required": false,
-        })),
-        Err(e) => Ok(json!({
-            "strategy": strategy,
-            "success": false,
-            "error": e.to_string(),
-            "restart_required": false,
-        })),
     }
 }
 
-/// Single-call full recovery: checkpoint-drop → episode-cursor → resume-replay → reindex.
+/// The three `knowledge_recover` strategies, with what each needs.
+enum RecoverPlan {
+    DropLbugWal,
+    Rebuild(std::path::PathBuf),
+    Restore,
+}
+
+/// How long `knowledge_recover` waits for reads in flight before it gives up on closing the
+/// database.
+const RELEASE_DATABASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Closes the live database, if there is one, so that its files can be moved: lbug refuses to open
+/// a database this process already has open, and closing one checkpoints by path. `Ok(true)` when
+/// one was closed. Call with the write lock held.
+async fn release_database(state: &Arc<AppState>) -> Result<bool, Error> {
+    let Some(mut held) = state.db.swap(None) else {
+        return Ok(false);
+    };
+    let deadline = tokio::time::Instant::now() + RELEASE_DATABASE_TIMEOUT;
+    let db = loop {
+        match Arc::try_unwrap(held) {
+            Ok(db) => break db,
+            Err(shared) if tokio::time::Instant::now() >= deadline => {
+                state.db.store(Some(shared));
+                return Err(Error::Ipc(
+                    "the database is busy with other requests; try the recovery again".to_string(),
+                ));
+            }
+            Err(shared) => {
+                held = shared;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    };
+    tokio::task::spawn_blocking(move || drop(db)).await?;
+    Ok(true)
+}
+
+/// Puts a database closed by [`release_database`] back into service after a failed strategy, or
+/// enters degraded mode when it cannot be opened.
+async fn reopen_released_database(state: &Arc<AppState>, indices_were_built: bool) {
+    let db_path = state.db_path.clone();
+    let embedding_dim = state.embedder.dim();
+    let reopened = tokio::task::spawn_blocking(move || -> Result<Db, Error> {
+        // Db::open would create a missing database.
+        if !std::path::Path::new(&db_path).is_file() {
+            return Err(Error::Ipc(format!("no database file at {db_path}")));
+        }
+        let db = Db::open(&db_path)?;
+        db.connect()?.init_schema(embedding_dim)?;
+        Ok(db)
+    })
+    .await
+    .map_err(Error::from)
+    .and_then(|r| r);
+    match reopened {
+        Ok(db) => {
+            state.db.store(Some(Arc::new(db)));
+            state
+                .indices_built
+                .store(indices_were_built, Ordering::Release);
+        }
+        Err(e) => {
+            eprintln!(
+                "liminis-context-graph: recovery: could not reopen the database, entering \
+                 degraded mode: {e}"
+            );
+            state.indices_built.store(false, Ordering::Release);
+            let reason = "lbug_wal_corrupt".to_string();
+            if let Ok(mut g) = state.degraded_reason.lock() {
+                *g = Some(reason.clone());
+            }
+            state.sink.emit(TelemetryEvent::ServiceState {
+                ts_ms: now_ms(),
+                state: "degraded".to_string(),
+                reason: Some(reason),
+                detail: Some(serde_json::Value::String(e.to_string())),
+            });
+        }
+    }
+}
+
+/// Single-call full recovery: checkpoint-drop → resume cursor (`derive_resume_cursor`) →
+/// resume-replay → reindex.
 /// Idempotent: if the engine is already healthy, returns a no-op response (FR-007).
 /// Exempt from the degraded-mode guard so it can be called when DB is None.
 async fn handle_knowledge_recover_full(
@@ -7933,68 +8025,34 @@ async fn recover_drop_lbug_wal(
     db_path: &str,
     embedding_dim: usize,
     wal_root: Option<std::path::PathBuf>,
-) -> Result<RecoverOutcome, Error> {
+    sink: std::sync::Arc<dyn crate::telemetry::TelemetrySink>,
+) -> Result<Db, Error> {
     let db_path = db_path.to_string();
-    tokio::task::spawn_blocking(move || -> Result<RecoverOutcome, Error> {
-        let wal_path = format!("{}.wal", db_path);
-        let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-        let corrupt_path = format!("{}.wal.corrupt-{}", db_path, ts);
-
-        let mut set_aside = false;
-        if std::path::Path::new(&wal_path).exists() {
-            match std::fs::rename(&wal_path, &corrupt_path) {
-                Ok(_) => set_aside = true,
-                Err(_) => {
-                    // Can't rename (file locked?); must restart
-                    return Ok(RecoverOutcome {
-                        db: None,
-                        restart_required: true,
-                    });
-                }
-            }
-        }
-
-        // drop_lbug_wal's entire premise is reopening an existing, already-indexed checkpoint
-        // (issue #297's trust assumption) — but Db::open has open-or-create semantics (see
-        // Db::open_or_rebuild's doc comment), so if the checkpoint file itself is missing, it
-        // would silently create a fresh, unindexed DB rather than fail, and init_schema() below
-        // never calls build_indices_and_constraints(). handle_knowledge_recover's shared success
-        // arm would then report indices_built: true for a DB with no indices at all. Fail fast
-        // instead: no checkpoint to reopen means this strategy doesn't apply.
-        if !std::path::Path::new(&db_path).is_file() {
-            return Err(Error::Ipc(format!(
-                "drop_lbug_wal requires an existing checkpoint file; none found at {db_path}"
-            )));
-        }
-
-        let db = Db::open(&db_path).inspect_err(|e| {
-            // Issue #1087: the frozen log could not be prepared; keep the active log in place.
-            if set_aside && matches!(e, Error::LogPreparation(_)) {
-                let _ = std::fs::rename(&corrupt_path, &wal_path);
-            }
-        })?;
+    tokio::task::spawn_blocking(move || -> Result<Db, Error> {
+        // Issue #1088: for a frozen log without its shadow file this moves only that log and
+        // keeps the active one; otherwise it moves the active `.wal` aside.
+        let db = crate::recovery::reopen_at_checkpoint(&db_path, embedding_dim, &sink)
+            .map_err(crate::recovery::ReopenError::into_error)?;
         {
             let conn = db.connect()?;
-            conn.init_schema(embedding_dim)?;
-            // The reopened DB (checkpoint-only, WAL dropped) may already contain entities —
-            // init_schema's migrate() already backfilled lookup_key for any pre-existing row
-            // missing it, but a row written since then via raw Cypher could still be NULL, so
-            // backfill again as a safety net (issue #221; cheap no-op when nothing is NULL).
-            // Non-fatal, matching every other backfill call site added by this issue: the
-            // checkpoint/backup DB file itself is perfectly valid, so a transient backfill
-            // query error here shouldn't fail an otherwise-successful recovery. Persists the
-            // outcome to SchemaState too, not just the in-process flag.
+            // The reopened DB may already contain entities — init_schema's migrate() already
+            // backfilled lookup_key for any pre-existing row missing it, but a row written since
+            // then via raw Cypher could still be NULL, so backfill again as a safety net (issue
+            // #221; cheap no-op when nothing is NULL). Non-fatal, matching every other backfill
+            // call site added by that issue: the checkpoint itself is perfectly valid, so a
+            // transient backfill query error here shouldn't fail an otherwise-successful
+            // recovery. Persists the outcome to SchemaState too, not just the in-process flag.
             crate::schema::backfill_entity_lookup_keys_and_record_status(&conn);
             // `ingested_at` (issue #673): a checkpoint that predates the column is backfilled
             // from the WAL tree's creating-line timestamps; a no-op once marked complete.
             if let Some(root) = wal_root.as_deref() {
                 crate::schema::ensure_ingested_at_backfill(&conn, &crate::schema::group_wal_dirs(root));
             }
-            // This strategy's whole premise is reopening an already-indexed checkpoint (see
-            // the file-existence guard above), which holds for HNSW/FTS on any checkpoint that
-            // has ever completed a normal startup — but a checkpoint predating issue #221 has
-            // never had entity_lookup_key_idx built at all. Idempotent, so safe to call
-            // unconditionally rather than trying to detect "is this a pre-#221 checkpoint".
+            // This strategy's whole premise is reopening an already-indexed checkpoint, which
+            // holds for HNSW/FTS on any checkpoint that has ever completed a normal startup — but
+            // a checkpoint predating issue #221 has never had entity_lookup_key_idx built at all.
+            // Idempotent, so safe to call unconditionally rather than trying to detect "is this a
+            // pre-#221 checkpoint".
             if let Err(e) = conn.create_entity_lookup_key_index() {
                 eprintln!(
                     "liminis-context-graph: recover_drop_lbug_wal: entity_lookup_key_idx build failed (non-fatal): {e}"
@@ -8008,220 +8066,126 @@ async fn recover_drop_lbug_wal(
                 );
             }
         }
-        Ok(RecoverOutcome {
-            db: Some(db),
-            restart_required: false,
-        })
+        Ok(db)
     })
     .await?
 }
 
-/// Wipes and rebuilds the entire embedded DB from `wal_root`'s WAL content. `wal_root` is the
-/// WAL **root**, not one group's own subdirectory (issue #378): the DB this function deletes and
-/// reopens holds every group's data, so it must replay **every** group directory found under
-/// `wal_root`, not only the default group's — otherwise every non-default group's data would
-/// vanish from the live graph the moment this strategy runs on a multi-group instance, even
-/// though its own WAL files were never touched (silently unavailable, not deleted, but a
-/// correctness bug either way; FR-009's "additive, not a replacement" guarantee extends here).
+/// Rebuilds the entire embedded DB from `wal_root`'s WAL content, keeping the old files aside
+/// (see [`crate::recovery::rebuild_database`]).
 async fn recover_rebuild_from_workspace_wal(
     db_path: &str,
     wal_root: &std::path::Path,
     embedding_dim: usize,
     sink: std::sync::Arc<dyn crate::telemetry::TelemetrySink>,
     embedder_ctx: crate::embedding_cache::EmbedderContext,
-) -> Result<RecoverOutcome, Error> {
+) -> Result<Db, Error> {
     let db_path = db_path.to_string();
     let wal_root = wal_root.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<RecoverOutcome, Error> {
-        // Remove existing DB and siblings
-        let path = std::path::Path::new(&db_path);
-        if path.is_dir() {
-            std::fs::remove_dir_all(path)?;
-        } else if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        for ext in &[".wal", ".lock"] {
-            let _ = std::fs::remove_file(format!("{}{}", db_path, ext));
-        }
-        // Ensure parent dir exists
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let db = Db::open(&db_path)?;
-        {
-            let conn = db.connect()?;
-            conn.init_schema(embedding_dim)?;
-            let replay_started_at = std::time::Instant::now();
-            // TODO(follow-up): recover_rebuild_from_workspace_wal does not yet surface
-            // fidelity_warning in RecoverOutcome — a high failure rate here is still silent.
-            // See #128 for context; address in a follow-up issue.
-            let (mut lines_replayed, mut unrecognised_lines) = (0u64, 0u64);
-            let (mut failed_lines, mut unparseable_lines, mut legacy_skipped_lines) =
-                (0u64, 0u64, 0u64);
-            let embedding_identity = embedder_ctx.identity();
-            for (gid, dir) in wal_group::list_group_wal_dirs(&wal_root)? {
-                // issue #526 FR-001/FR-002: this strategy wipes and replays the *entire* embedded
-                // DB from WAL — exactly the "graph rebuilt from WAL" scenario the issue exists to
-                // fix — so it must recompute embeddings from source text, never bind a vector
-                // value stored in the WAL, the same way every other replay call site does.
-                let stats = crate::replay::WalReplayer::new(&dir).replay_opts(
-                    &conn,
-                    crate::replay::ReplayOptions {
-                        // #808: the DB was just recreated, so the record starts empty and holds
-                        // only this recovery's own failures.
-                        group_id: Some(gid.clone()),
-                        ..crate::replay::ReplayOptions::new(
-                            embedder_ctx.recompute_fn_via_handle(),
-                            embedding_dim,
-                        )
-                    },
-                )?;
-                if let Some(seq) = stats.last_committed_seq {
-                    let generation = crate::wal_generation::read_generation(&dir);
-                    // issue #440 FR-006/FR-008: only claim the running embedder's identity for
-                    // this group if no recompute attempt actually failed — see
-                    // `ReplayStats::embeddings_recompute_had_no_failures`'s doc comment.
-                    let group_embedding_identity = stats
-                        .embeddings_recompute_had_no_failures()
-                        .then_some(&embedding_identity);
-                    if let Err(e) = conn.set_wal_position(
-                        &gid,
-                        seq,
-                        generation.as_deref(),
-                        group_embedding_identity,
-                    ) {
-                        eprintln!(
-                            "liminis-context-graph: rebuild_from_workspace_wal: failed to persist applied_seq={seq} for group {gid:?} (non-fatal): {e}"
-                        );
-                    }
-                }
-                lines_replayed += stats.lines_replayed;
-                unrecognised_lines += stats.unrecognised_lines;
-                failed_lines += stats.failed_lines;
-                unparseable_lines += stats.unparseable_lines;
-                legacy_skipped_lines += stats.legacy_skipped_lines;
-            }
-            sink.emit(TelemetryEvent::WalReplayComplete {
-                ts_ms: now_ms(),
-                mutations_replayed: lines_replayed,
-                unrecognised_lines,
-                failed_lines,
-                unparseable_lines,
-                legacy_skipped_lines,
-                duration_ms: replay_started_at.elapsed().as_millis() as u64,
-            });
-            // A pre-#470 WAL recording's Entity CREATE never mentions summary_embedding, so
-            // replay leaves it NULL — must zero-fill before build_indices_and_constraints below
-            // ever builds entity_summary_embedding_idx over the column (issue #470).
-            if let Err(e) =
-                crate::schema::zero_fill_null_entity_summary_embeddings(&conn, embedding_dim)
-            {
-                eprintln!("liminis-context-graph: rebuild_from_workspace_wal: zero-fill Entity.summary_embedding failed (non-fatal): {e}");
-            }
-            // Same rationale as above, for Episodic.attributes (issue #528).
-            if let Err(e) = crate::schema::zero_fill_null_episodic_attributes(&conn) {
-                eprintln!("liminis-context-graph: rebuild_from_workspace_wal: zero-fill Episodic.attributes failed (non-fatal): {e}");
-            }
-            // WAL replay above bypassed insert_entity/update_entity_created_at — every
-            // replayed row's lookup_key is NULL — so backfill it before
-            // build_indices_and_constraints below ever builds entity_lookup_key_idx over the
-            // column (issue #221 FR-006). Persists the outcome to SchemaState too, not just the
-            // in-process flag.
-            crate::schema::backfill_entity_lookup_keys_and_record_status(&conn);
-            // `ingested_at` (issue #673): every replayed legacy row has it NULL.
-            crate::schema::backfill_ingested_at_and_record_status(
-                &conn,
-                &crate::schema::group_wal_dirs(&wal_root),
-            );
-            conn.build_indices_and_constraints()?;
-        }
-        Ok(RecoverOutcome {
-            db: Some(db),
-            restart_required: false,
-        })
+    tokio::task::spawn_blocking(move || -> Result<Db, Error> {
+        // TODO(follow-up): knowledge_recover does not yet surface fidelity_warning — a high
+        // failure rate here is still silent. See #128 for context.
+        let replay_sink = Arc::clone(&sink);
+        let (db, _) = crate::recovery::rebuild_database(
+            &db_path,
+            &wal_root,
+            embedding_dim,
+            &sink,
+            &embedder_ctx,
+            |stats| {
+                replay_sink.emit(TelemetryEvent::WalReplayComplete {
+                    ts_ms: now_ms(),
+                    mutations_replayed: stats.lines_replayed,
+                    unrecognised_lines: stats.unrecognised_lines,
+                    failed_lines: stats.failed_lines,
+                    unparseable_lines: stats.unparseable_lines,
+                    legacy_skipped_lines: stats.legacy_skipped_lines,
+                    duration_ms: stats.replay_elapsed_ms,
+                });
+            },
+        )?;
+        Ok(db)
     })
     .await?
 }
 
-async fn recover_restore_from_backup(
-    db_path: &str,
-    embedding_dim: usize,
-    wal_root: Option<std::path::PathBuf>,
-) -> Result<RecoverOutcome, Error> {
-    let db_path = db_path.to_string();
-    tokio::task::spawn_blocking(move || -> Result<RecoverOutcome, Error> {
-        // Scan for backup files
-        let db_dir = std::path::Path::new(&db_path)
-            .parent()
-            .ok_or_else(|| Error::Ipc("Cannot determine DB directory".to_string()))?;
+/// The most recently modified `*.pre-*-backup` file beside the database.
+fn newest_backup(db_path: &str) -> Result<std::path::PathBuf, Error> {
+    let db_dir = std::path::Path::new(db_path)
+        .parent()
+        .ok_or_else(|| Error::Ipc("Cannot determine DB directory".to_string()))?;
 
-        let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-        if let Ok(rd) = std::fs::read_dir(db_dir) {
-            for entry in rd.flatten() {
-                let fname = entry.file_name();
-                let fname_str = fname.to_string_lossy();
-                if fname_str.contains(".pre-") && fname_str.ends_with("-backup") {
-                    if let Ok(meta) = entry.metadata() {
-                        if let Ok(mtime) = meta.modified() {
-                            let is_better = best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true);
-                            if is_better {
-                                best = Some((mtime, entry.path()));
-                            }
+    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    if let Ok(rd) = std::fs::read_dir(db_dir) {
+        for entry in rd.flatten() {
+            let fname = entry.file_name();
+            let fname_str = fname.to_string_lossy();
+            if fname_str.contains(".pre-") && fname_str.ends_with("-backup") {
+                if let Ok(meta) = entry.metadata() {
+                    if let Ok(mtime) = meta.modified() {
+                        let is_better = best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true);
+                        if is_better {
+                            best = Some((mtime, entry.path()));
                         }
                     }
                 }
             }
         }
+    }
 
-        let backup_path = best
-            .ok_or_else(|| Error::Ipc("No backup file found".to_string()))?
-            .1;
-        // Remove stale WAL/lock files before overwriting the DB file.
-        // If a corrupt WAL is left in place lbug will attempt to replay it against
-        // the restored checkpoint, causing immediate re-corruption on open.
-        for ext in &[".wal", ".lock"] {
-            let _ = std::fs::remove_file(format!("{}{}", db_path, ext));
-        }
-        std::fs::copy(&backup_path, &db_path)
-            .map_err(|e| Error::Ipc(format!("Failed to restore backup: {e}")))?;
+    Ok(best
+        .ok_or_else(|| Error::Ipc("No backup file found".to_string()))?
+        .1)
+}
 
-        let db = Db::open(&db_path)?;
-        {
-            let conn = db.connect()?;
-            conn.init_schema(embedding_dim)?;
-            // The restored backup file may already contain entities — init_schema's migrate()
-            // already backfilled lookup_key for any pre-existing row missing it, but back
-            // fill again as a safety net for any row written since (issue #221; cheap no-op
-            // when nothing is NULL). Non-fatal, matching every other backfill call site added
-            // by this issue: the restored backup file itself is perfectly valid, so a
-            // transient backfill query error here shouldn't fail an otherwise-successful
-            // recovery. Persists the outcome to SchemaState too, not just the in-process flag.
-            crate::schema::backfill_entity_lookup_keys_and_record_status(&conn);
-            // `ingested_at` (issue #673): a backup that predates the column is backfilled from
-            // the WAL tree's creating-line timestamps; a no-op once marked complete.
-            if let Some(root) = wal_root.as_deref() {
-                crate::schema::ensure_ingested_at_backfill(&conn, &crate::schema::group_wal_dirs(root));
+async fn recover_restore_from_backup(
+    db_path: &str,
+    backup_path: std::path::PathBuf,
+    embedding_dim: usize,
+    wal_root: Option<std::path::PathBuf>,
+    sink: std::sync::Arc<dyn crate::telemetry::TelemetrySink>,
+) -> Result<Db, Error> {
+    let db_path = db_path.to_string();
+    tokio::task::spawn_blocking(move || -> Result<Db, Error> {
+        // Issue #1088: the current database, with its logs and shadow file, is moved aside
+        // whole, so the backup is opened alone and nothing of the current one is lost.
+        crate::recovery::replace_database(&db_path, &sink, || {
+            std::fs::copy(&backup_path, &db_path)
+                .map_err(|e| Error::Ipc(format!("Failed to restore backup: {e}")))?;
+
+            let db = Db::open(&db_path)?;
+            {
+                let conn = db.connect()?;
+                conn.init_schema(embedding_dim)?;
+                // The restored backup file may already contain entities — init_schema's
+                // migrate() already backfilled lookup_key for any pre-existing row missing it,
+                // but back fill again as a safety net for any row written since (issue #221;
+                // cheap no-op when nothing is NULL). Non-fatal: the restored backup file itself
+                // is perfectly valid. Persists the outcome to SchemaState too.
+                crate::schema::backfill_entity_lookup_keys_and_record_status(&conn);
+                // `ingested_at` (issue #673): a backup that predates the column is backfilled
+                // from the WAL tree's creating-line timestamps; a no-op once marked complete.
+                if let Some(root) = wal_root.as_deref() {
+                    crate::schema::ensure_ingested_at_backfill(
+                        &conn,
+                        &crate::schema::group_wal_dirs(root),
+                    );
+                }
+                // See recover_drop_lbug_wal's identical comment: a backup predating issue #221
+                // never had entity_lookup_key_idx built, and this call is idempotent.
+                if let Err(e) = conn.create_entity_lookup_key_index() {
+                    eprintln!(
+                        "liminis-context-graph: recover_restore_from_backup: entity_lookup_key_idx build failed (non-fatal): {e}"
+                    );
+                }
+                // Same for the Episodic.name / Episodic.doc_id ART indexes (issue #291).
+                if let Err(e) = conn.create_episodic_lookup_indexes() {
+                    eprintln!(
+                        "liminis-context-graph: recover_restore_from_backup: episodic lookup index build failed (non-fatal): {e}"
+                    );
+                }
             }
-            // See recover_drop_lbug_wal's identical comment: a backup predating issue #221
-            // never had entity_lookup_key_idx built, and this call is idempotent.
-            if let Err(e) = conn.create_entity_lookup_key_index() {
-                eprintln!(
-                    "liminis-context-graph: recover_restore_from_backup: entity_lookup_key_idx build failed (non-fatal): {e}"
-                );
-            }
-            // Same for the Episodic.name / Episodic.doc_id ART indexes (issue #291): a checkpoint
-            // predating them has none. Idempotent and non-fatal.
-            if let Err(e) = conn.create_episodic_lookup_indexes() {
-                eprintln!(
-                    "liminis-context-graph: recover_restore_from_backup: episodic lookup index build failed (non-fatal): {e}"
-                );
-            }
-        }
-        Ok(RecoverOutcome {
-            db: Some(db),
-            restart_required: false,
+            Ok(db)
         })
     })
     .await?

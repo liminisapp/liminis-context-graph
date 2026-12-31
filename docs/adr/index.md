@@ -231,6 +231,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [1055](1055-document-mode-adopts-docless-chunk-rows.md) | Document Mode Adopts Doc-less Chunk-Mode Episodes by Source Identity | 2026-12-08 |
 | [1080](1080-refuse-non-ascii-database-paths-on-windows.md) | Refuse a Non-ASCII Database Path on Windows | 2026-12-30 |
 | [1087](1087-neutralise-old-extension-log-records.md) | Stop lbug's Log Replay Loading Another Version's Extensions | 2026-12-31 |
+| [1088](1088-set-database-files-aside-and-recover-a-frozen-log-without-its-shadow.md) | Set Database Files Aside, Never Delete Them, and Recover a Frozen Log Without Its Shadow File | 2026-12-31 |
 
 ## Historical numbering
 
