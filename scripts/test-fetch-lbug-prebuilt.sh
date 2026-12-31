@@ -5,7 +5,7 @@
 # hit path (SC-002), and the key shape that must match lbug's build.rs prebuilt_cache_key().
 # For the Windows .zip it also covers both extractors (#1083): `unzip`, and Windows' bsdtar with
 # unzip hidden. Off Windows bsdtar is a stand-in that checks how it is called; only a Windows run
-# proves the real one. No zip case is ever skipped.
+# proves the real one. No zip case is ever skipped. Off Windows the test needs `unzip` installed.
 #
 # Run: scripts/test-fetch-lbug-prebuilt.sh
 # Portable to Linux, macOS (Bash 3.2) and Git Bash on Windows (#1083).
@@ -26,6 +26,12 @@ if [ $windows -eq 1 ]; then url_base="file:///$(cygpath -m "$tmp")"; else url_ba
 url_base="${url_base// /%20}"
 
 echo "tools: unzip=$(command -v unzip || echo none) zip=$(command -v zip || echo none)"
+
+# Off Windows the default zip case and the stand-in tar.exe both extract with unzip.
+if [ $windows -eq 0 ] && ! command -v unzip >/dev/null 2>&1; then
+  echo "FAIL  unzip is required to run this self-test off Windows; install it and re-run" >&2
+  exit 1
+fi
 
 failures=0
 ok() { printf '  ok    %s\n' "$1"; }
