@@ -304,8 +304,10 @@ but the current engine refuses to open it with
 itself at startup: it moves **only** that frozen log to
 `liminis.db.wal.checkpoint.set-aside-<YYYYMMDD-HHMMSS>`, keeps and replays an active
 `liminis.db.wal`, opens the database, and runs the usual catch-up replay from the workspace WAL,
-starting just past the position the database records (so nothing it already holds is applied twice).
-It logs one line saying what it moved and where. `knowledge_recover_full` does the same for a
+starting just past the position the database records. That position can trail the data (after a
+kill between a write and its position update, or on a database from before lcg recorded positions
+that has not been written since), and the relationship lines in between are then applied a second
+time. It logs one line saying what it moved and where. `knowledge_recover_full` does the same for a
 degraded service. `knowledge_recover {"strategy": "drop_lbug_wal"}` moves and opens the same way but
 runs no catch-up. A frozen log in any other state still holds data the engine needs, and is left in
 place.

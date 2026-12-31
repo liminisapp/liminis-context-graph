@@ -7,21 +7,24 @@
 
 ### Fixed
 
-- **A frozen lbug log without its shadow file is recovered, not fatal (#1088).** Startup,
-  `knowledge_recover_full` and both `knowledge_recover` rebuild strategies handle the
-  `Cannot recover committed checkpoint: shadow file … is missing` state. Only the frozen log is moved,
-  to `<db>.wal.checkpoint.set-aside-<timestamp>`; an active log is kept and replayed.
+- **A frozen lbug log without its shadow file is recovered, not fatal (#1088).** This is the
+  `Cannot recover committed checkpoint: shadow file … is missing` state. Startup,
+  `knowledge_recover_full` and `knowledge_recover`'s `drop_lbug_wal` move only the frozen log, to
+  `<db>.wal.checkpoint.set-aside-<timestamp>`, and keep and replay an active log.
+  `rebuild_from_workspace_wal` also works on this state, and sets the whole database aside.
 - **A failed rebuild no longer destroys the database (#1088).** The full rebuild (automatic and
   `rebuild_from_workspace_wal`) and `restore_from_backup` used to delete or overwrite the database
   before building a replacement. They now move it, with all of lbug's companion files, into
   `<db>.set-aside-<timestamp>/` and put it back if the replacement fails.
   `knowledge_clear_all` now removes every companion file, so a leftover one cannot stop the new
   database from opening.
-- **Startup recovery no longer duplicates relationship rows (#1088).** The catch-up replay after a
+- **Startup recovery no longer re-applies relationship lines from the last episode (#1088).** The catch-up replay after a
   recovery now starts just past the position the database records, not at the last episode (or, when
   that episode is not in the log, at the beginning), which applied relationship lines a second time.
   If the workspace log was reset since that position was recorded, the catch-up replays nothing and
-  the recorded position is left as it was.
+  the recorded position is left as it was. A recorded position that trails the data (a kill between a
+  write and its position update, or a database from before positions were recorded that has not been
+  written since) can still repeat the lines in between.
 - **A missing database file beside leftover logs is rebuilt from the workspace log (#1088)** instead
   of being opened as an empty graph.
 - **`knowledge_recover` works on a healthy database (#1088).** It now closes the database before it

@@ -108,6 +108,11 @@ pub fn derive_episode_cursor(
 /// commit it describes, so it never leads it. It is not used when it is `0` (which also means
 /// "nothing applied").
 ///
+/// It can trail the data, and the lines in between are then applied again: after a kill between a
+/// commit and its position update, and for a position that [`backfill_applied_seq_if_absent`]
+/// derived and no write has replaced since. That one is the first line of the last episode, so the
+/// rest of that episode repeats.
+///
 /// A position recorded against another WAL generation returns
 /// [`CursorReason::GenerationMismatch`], and the caller must not replay: the stream on disk was
 /// reset, or its generation can no longer be read (ADR-0414), so neither the position nor the
@@ -824,7 +829,7 @@ fn catch_up(
         fallback_reason: None,
     });
 
-    // ── Step 2: episode-cursor derivation ────────────────────────────────────
+    // ── Step 2: resume-cursor derivation ─────────────────────────────────────
     let (from_seq, cursor_reason, episodes_before) = {
         let conn = db.connect()?;
         // As the ordinary startup does before it reads a position (issue #378).

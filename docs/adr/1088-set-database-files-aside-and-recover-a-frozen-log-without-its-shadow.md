@@ -86,7 +86,11 @@ row of the 0.25.0 fixtures.
 
 The catch-up now starts just past `WalPosition.applied_seq` (#353), which post-dates ADR-0026. It is
 stored in the database, so it rolls back with the data, and it is written after the commit it
-describes, so it never leads it. The episode cursor remains the fallback when no position is
+describes, so it never leads it. It can trail it, and the lines in between are then applied again:
+after a kill between a commit and its position update, and for a position backfilled on a database
+from before #353 that has not been written since (the backfill records the last episode's first
+line, so the rest of that episode repeats). Neither is worse than the episode cursor, and lcg does
+not record which positions were backfilled. The episode cursor remains the fallback when no position is
 recorded or when it is `0` (which also means "nothing applied"). It applies to every catch-up, not
 only this state; `cursor_reason` reports `applied_position`.
 
