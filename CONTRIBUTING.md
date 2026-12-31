@@ -81,7 +81,7 @@ Integration tests for `lcg-core` and `lcg-service` are compiled into **one test 
   state (for example `lcg_core::search_config::install`), or is named by tooling — staged by name in
   `ci.yml`, run with `--test <name>` by the release runbook, or invoked by `windows.yml`
   (`real_corpus_e2e`, `wal_root_migration`, `real_corpus_replay_perf`, the `mcp_real_corpus_*` e2e
-  files, `socket_service_e2e`, `windows_checkpoint_719`), or needs a cargo feature that must not unify into the main test
+  files, `socket_service_e2e`, `windows_checkpoint_719`, `upgrade_after_crash`), or needs a cargo feature that must not unify into the main test
   build (`extractor_retry`, behind `paused-time-tests`, ADR-1021). Standalone files keep their target names.
 - **Dev-dependencies:** the test compile must reuse `cargo build --release` (CI's
   `scripts/assert-test-build-reused.sh` fails otherwise, naming the crate). A new dev-dependency that
