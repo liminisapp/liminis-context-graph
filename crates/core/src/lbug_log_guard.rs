@@ -726,4 +726,72 @@ mod tests {
             assert!(!crate::error::is_recoverable_open_error(&msg), "{msg}");
         }
     }
+
+    /// A directory holding a stand-in database file and an active log naming an old extension.
+    fn database_with_old_log() -> (tempfile::TempDir, String, PathBuf, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        fs::write(&db, b"database").unwrap();
+        let wal = with_suffix(&db, ".wal");
+        let bytes = log(&[load_record(&ext("0.21.0", "lbug_extension"))]);
+        fs::write(&wal, &bytes).unwrap();
+        let db = db.to_str().unwrap().to_string();
+        (dir, db, wal, bytes)
+    }
+
+    #[test]
+    fn prepare_keeps_the_original_until_the_open_is_reported() {
+        let (_dir, db, wal, original) = database_with_old_log();
+        let prepared = prepare(&db).unwrap();
+        assert_ne!(fs::read(&wal).unwrap(), original);
+        assert_eq!(
+            fs::read(with_suffix(&wal, BACKUP_SUFFIX)).unwrap(),
+            original
+        );
+        assert!(!with_suffix(&wal, TEMP_SUFFIX).exists());
+
+        prepared.finish();
+        assert!(!with_suffix(&wal, BACKUP_SUFFIX).exists());
+    }
+
+    #[test]
+    fn restore_puts_back_only_a_log_lbug_has_not_changed() {
+        let (_dir, db, wal, original) = database_with_old_log();
+        prepare(&db).unwrap().restore();
+        assert_eq!(fs::read(&wal).unwrap(), original);
+        assert!(!with_suffix(&wal, BACKUP_SUFFIX).exists());
+
+        let prepared = prepare(&db).unwrap();
+        fs::write(&wal, b"replayed and truncated").unwrap();
+        prepared.restore();
+        assert_eq!(fs::read(&wal).unwrap(), b"replayed and truncated");
+        assert_eq!(
+            fs::read(with_suffix(&wal, BACKUP_SUFFIX)).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn a_failure_on_the_second_log_puts_the_first_back() {
+        let (_dir, db, wal, original) = database_with_old_log();
+        let frozen = with_suffix(Path::new(&db), ".wal.checkpoint");
+        fs::write(&frozen, &original).unwrap();
+        // The frozen log is rewritten first; the active log's temporary file cannot be written.
+        fs::create_dir(with_suffix(&wal, TEMP_SUFFIX)).unwrap();
+
+        assert!(matches!(prepare(&db), Err(Error::LogPreparation(_))));
+        assert_eq!(fs::read(&frozen).unwrap(), original);
+        assert_eq!(fs::read(&wal).unwrap(), original);
+    }
+
+    #[test]
+    fn a_log_with_nothing_old_is_not_written() {
+        let (_dir, db, wal, _) = database_with_old_log();
+        let current = log(&[load_record(&ext(extension_version(), "lbug_extension"))]);
+        fs::write(&wal, &current).unwrap();
+        let prepared = prepare(&db).unwrap();
+        assert!(prepared.rewritten.is_empty());
+        assert_eq!(fs::read(&wal).unwrap(), current);
+        assert!(!with_suffix(&wal, BACKUP_SUFFIX).exists());
+    }
 }
