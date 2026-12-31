@@ -331,6 +331,8 @@ pub fn reopen_at_checkpoint(
             Err(ReopenError::Abort(e)) => return Err(ReopenError::Abort(e)),
             Err(ReopenError::Failed(e)) => {
                 let shadow = db_files::companion(db_path, db_files::SHADOW_SUFFIX);
+                // Defence in depth: lbug emits this wording only when the shadow file is absent,
+                // so no on-disk state reaches a different outcome without this check.
                 let no_shadow = matches!(
                     std::fs::symlink_metadata(shadow),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound
