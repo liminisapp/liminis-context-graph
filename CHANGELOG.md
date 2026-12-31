@@ -11,6 +11,11 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [0.26.0] - 2026-12-31
 
+A minor release that moves to lbug 0.24.1, which fixes silent CHECKPOINT corruption on Windows
+(#719), and makes that upgrade safe after a crash. **The storage format changes one way (47 → 55):
+back up first.** `PROTOCOL_VERSION` stays 1. Full release notes:
+[`docs/releases/0.26.0.md`](docs/releases/0.26.0.md).
+
 ### Upgrade notes
 
 - **lbug 0.21.2 → 0.24.1: the on-disk storage version goes from 47 to 55 (#930).** An existing
@@ -22,8 +27,9 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
   unaffected.
 - **Databases already damaged on Windows are not repaired.** The upgrade prevents new corruption
   from #719; a graph that was checkpointed on Windows under lbug 0.21.2 or earlier may already hold
-  wrongly collapsed STRING or INT8/UINT8 columns. `knowledge_rebuild_from_wal` restores a graph from
-  lcg's own WAL.
+  wrongly collapsed STRING or INT8/UINT8 columns. To restore it from lcg's own WAL, back up, then
+  call `knowledge_rebuild_from_wal` with `{"group_id": "<id>", "force_clear": true}` once for **each**
+  group (admin scope). It clears the group first and restores only what that group's WAL still holds.
 
 - **Windows: a database at a non-ASCII path is now refused (#1080).** If the database's absolute
   path contains any non-ASCII character (a user or workspace folder name, for example), lcg exits at
