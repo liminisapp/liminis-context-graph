@@ -129,9 +129,10 @@ run_nounzip() {
   fi
 }
 
-# run_noextractor <triple> <cache> — neither unzip nor the Windows fallback.
+# run_noextractor <triple> <cache> — neither unzip nor the Windows fallback. The stand-in cygpath
+# stays on PATH (on Windows the dir does not exist), so only the missing tar.exe can stop the script.
 run_noextractor() {
-  LBUG_FETCH_UNZIP=no-such-unzip SYSTEMROOT="$tmp/empty-root" run "$@"
+  LBUG_FETCH_UNZIP=no-such-unzip SYSTEMROOT="$tmp/empty-root" PATH="$tmp/fake/bin:$PATH" run "$@"
 }
 
 if command -v unzip >/dev/null 2>&1; then default_extractor="with unzip"; else default_extractor="System32/tar.exe"; fi
@@ -141,6 +142,18 @@ if [ $rc -eq 0 ] && [ -s "$tmp/c2c/version-1.2.3-windows-x86_64/lib/lbug.lib" ] 
    && grep -qF "$default_extractor" "$tmp/out"; then
   ok 'windows: zip extracted, lbug.lib expected, no variant suffix'
 else bad "windows fetch (rc=$rc): $(cat "$tmp/out")"; fi
+
+# Both extractors available: unzip wins. On Windows the case above covers this when unzip exists;
+# elsewhere the fallback has to be offered through the stand-in.
+if [ $windows -eq 0 ]; then
+  rm -rf "$tmp/c2d"
+  : >"$tmp/tar.log"
+  SYSTEMROOT="$tmp/fake/root" FAKE_TAR_LOG="$tmp/tar.log" PATH="$tmp/fake/bin:$PATH" \
+    LBUG_FETCH_URL_OVERRIDE="$url_base/good.zip" run x86_64-pc-windows-msvc "$tmp/c2d"
+  if [ $rc -eq 0 ] && grep -qF 'with unzip' "$tmp/out" && [ ! -s "$tmp/tar.log" ]; then
+    ok 'windows: unzip preferred when the fallback is available too'
+  else bad "extractor preference (rc=$rc): $(cat "$tmp/out")"; fi
+fi
 
 echo "zip without unzip (#1083):"
 # The extraction paths come from TMPDIR, which macOS `mktemp -d` ignores: there only the cache dir
