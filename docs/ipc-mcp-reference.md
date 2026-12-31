@@ -541,6 +541,9 @@ by #885 name capabilities that were added in 0.20.0 without one.
   it is an operator setting with no new socket behaviour for a client to branch on. A call that
   used to fail on a 429 or a dropped connection now succeeds after retries. Operators see it in the
   `llm_retry` telemetry event.
+- **`knowledge_recover` no longer restarts the service** (#1088, [ADR-1088](adr/1088-set-database-files-aside-and-recover-a-frozen-log-without-its-shadow.md)):
+  `restart_required` keeps its place and type and is always `false`, so a client that branches on it
+  already does the right thing.
 - **`lcg-eval` changes** (#821, #847, #872, #881's eval checks, #900, #907, #915, #1010, #1031) and the published
   response schemas (#852) are not socket capabilities.
 
