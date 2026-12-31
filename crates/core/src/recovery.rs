@@ -19,6 +19,8 @@ use crate::{
 pub enum CursorReason {
     /// Resumed just past the position the database records for the group (issue #1088).
     AppliedPosition,
+    /// The recorded position belongs to another WAL generation: nothing is replayed.
+    GenerationMismatch,
     UuidMatch,
     NoEpisodes,
     UuidNotFound,
@@ -28,6 +30,7 @@ impl CursorReason {
     pub fn as_str(&self) -> &'static str {
         match self {
             CursorReason::AppliedPosition => "applied_position",
+            CursorReason::GenerationMismatch => "generation_mismatch",
             CursorReason::UuidMatch => "uuid_match",
             CursorReason::NoEpisodes => "no_episodes",
             CursorReason::UuidNotFound => "uuid_not_found",
@@ -103,7 +106,14 @@ pub fn derive_episode_cursor(
 /// `CREATE`, so a line the database already holds must not be applied again. The position is
 /// stored in the database itself, so it rolls back with the data, and it is written after the
 /// commit it describes, so it never leads it. It is not used when it is `0` (which also means
-/// "nothing applied") or when it was recorded against another WAL generation.
+/// "nothing applied").
+///
+/// A position recorded against another WAL generation returns
+/// [`CursorReason::GenerationMismatch`], and the caller must not replay: the stream on disk was
+/// reset, or its generation can no longer be read (ADR-0414), so neither the position nor the
+/// episode cursor says which of its lines the database holds. As for any `WalPosition` row
+/// ([`crate::wal_generation::position_reset_detected`]), a generation that appeared or vanished
+/// counts as a change.
 fn derive_resume_cursor(
     conn: &crate::db::Conn<'_>,
     group_id: &str,
@@ -111,13 +121,12 @@ fn derive_resume_cursor(
 ) -> Result<(u64, CursorReason), Error> {
     let position = conn.get_wal_position(group_id)?;
     if let Some(applied) = position.applied_seq.filter(|&seq| seq > 0) {
-        let other_generation = matches!(
-            (position.generation, crate::wal_generation::read_generation(wal_dir)),
-            (Some(recorded), Some(current)) if recorded != current
-        );
-        if !other_generation {
-            return Ok((applied.saturating_add(1), CursorReason::AppliedPosition));
-        }
+        let reason = if position.generation == crate::wal_generation::read_generation(wal_dir) {
+            CursorReason::AppliedPosition
+        } else {
+            CursorReason::GenerationMismatch
+        };
+        return Ok((applied.saturating_add(1), reason));
     }
     derive_episode_cursor(conn, group_id, wal_dir)
 }
@@ -832,39 +841,51 @@ fn catch_up(
     let (mutations_replayed, replay_elapsed_ms) = {
         let conn = db.connect()?;
         schema::drop_fts_indexes(&conn);
-        let stats = WalReplayer::new(wal_dir).replay_opts(
-            &conn,
-            ReplayOptions {
-                from_seq,
-                group_id: Some(group_id.to_string()),
-                ..ReplayOptions::new(embedder_ctx.recompute_fn_via_handle(), embedding_dim)
-            },
-        )?;
+        // With nothing replayed, no position is written either, so the recorded one still shows
+        // the reset to `knowledge_rebuild_from_wal`.
+        let stats = if cursor_reason == CursorReason::GenerationMismatch {
+            eprintln!(
+                "liminis-context-graph: recovery: the workspace log at {} is not the generation \
+                 the database was built from; nothing was replayed from it (see \
+                 knowledge_rebuild_from_wal with force_clear)",
+                wal_dir.display()
+            );
+            None
+        } else {
+            Some(WalReplayer::new(wal_dir).replay_opts(
+                &conn,
+                ReplayOptions {
+                    from_seq,
+                    group_id: Some(group_id.to_string()),
+                    ..ReplayOptions::new(embedder_ctx.recompute_fn_via_handle(), embedding_dim)
+                },
+            )?)
+        };
+        let lines_replayed = stats.as_ref().map_or(0, |s| s.lines_replayed);
         let replay_elapsed_ms = replay_started.elapsed().as_millis() as u64;
         sink.emit(TelemetryEvent::WalAutoRecovery {
             ts_ms: now_ms(),
             phase: "replay_complete".to_string(),
             from_seq: Some(from_seq),
             cursor_reason: Some(cursor_reason.as_str().to_string()),
-            mutations_replayed: Some(stats.lines_replayed),
+            mutations_replayed: Some(lines_replayed),
             elapsed_ms: Some(replay_elapsed_ms),
             fallback_reason: None,
         });
         finish_replayed_database(&conn, wal_root, embedding_dim)?;
         let positions: Vec<_> = stats
-            .last_committed_seq
-            .map(|seq| {
-                (
+            .and_then(|stats| {
+                Some((
                     group_id.to_string(),
-                    seq,
+                    stats.last_committed_seq?,
                     crate::wal_generation::read_generation(wal_dir),
                     stats.embeddings_recompute_had_no_failures(),
-                )
+                ))
             })
             .into_iter()
             .collect();
         persist_positions(&conn, &positions, &embedding_identity);
-        (stats.lines_replayed, replay_elapsed_ms)
+        (lines_replayed, replay_elapsed_ms)
     };
 
     Ok(CaughtUp {
@@ -945,17 +966,18 @@ mod tests {
         conn.set_wal_position("g", 7, None, None).unwrap();
         assert_eq!(resume(), (8, CursorReason::AppliedPosition));
 
-        // A position from another generation says nothing about the stream on disk.
-        std::fs::write(
-            wal_dir.join(".wal-generation.json"),
-            r#"{"generation":"gen-b"}"#,
-        )
-        .unwrap();
-        assert_eq!(resume(), (8, CursorReason::AppliedPosition));
+        // A position from another generation says nothing about the stream on disk. A stream
+        // that gained a generation since the position was recorded was reset too.
+        let generation_file = wal_dir.join(".wal-generation.json");
+        std::fs::write(&generation_file, r#"{"generation":"gen-b"}"#).unwrap();
+        assert_eq!(resume(), (8, CursorReason::GenerationMismatch));
         conn.set_wal_position("g", 7, Some("gen-b"), None).unwrap();
         assert_eq!(resume(), (8, CursorReason::AppliedPosition));
         conn.set_wal_position("g", 7, Some("gen-a"), None).unwrap();
-        assert_eq!(resume(), (0, CursorReason::NoEpisodes));
+        assert_eq!(resume(), (8, CursorReason::GenerationMismatch));
+        // A recorded generation that can no longer be read is unknown (ADR-0414).
+        std::fs::remove_file(&generation_file).unwrap();
+        assert_eq!(resume(), (8, CursorReason::GenerationMismatch));
     }
 
     // FR-012 (d): empty DB → from_seq = 0, CursorReason::NoEpisodes

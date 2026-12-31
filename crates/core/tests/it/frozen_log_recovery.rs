@@ -360,6 +360,61 @@ async fn rebuild_from_workspace_wal_keeps_the_old_files() {
     }
 }
 
+/// The workspace log was reset since the database was built from it: replaying it would add a
+/// different stream (or these rows again) on top, and would hide the reset.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_catch_up_does_not_replay_a_reset_workspace_log() {
+    let fixture = Fixture::extract("frozen.tar.gz");
+    let group_dir = fixture.wal_root.join("liminis");
+    std::fs::write(
+        group_dir.join(".wal-generation.json"),
+        r#"{"generation":"republished"}"#,
+    )
+    .unwrap();
+    // A line past the recorded position, so that a replay would show: the log's first line (it
+    // creates an entity) again, as a new entity.
+    let segment = std::fs::read_dir(&group_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .min()
+        .unwrap();
+    let first = std::fs::read_to_string(segment).unwrap();
+    let mut line: Value = serde_json::from_str(first.lines().next().unwrap()).unwrap();
+    line["seq"] = json!(1_000_000);
+    line["params"]["uuid"] = json!("11111111-1111-4111-8111-111111111111");
+    line["params"]["name"] = json!("Zoe");
+    std::fs::write(
+        group_dir.join("99999999_000000_000000_0000.jsonl"),
+        format!("{line}\n"),
+    )
+    .unwrap();
+    let (state, sink) = fixture.degraded();
+
+    // Twice: the first recovery must leave the recorded position showing the reset.
+    for _ in 0..2 {
+        let result = dispatch(&state, "knowledge_recover_full", json!({})).await;
+        assert_eq!(result["success"], true, "{result}");
+        assert_eq!(result["mutations_replayed"], 0, "{result}");
+        assert_eq!(contents(&state), expected(false));
+        state.db.store(None);
+    }
+
+    let reasons: Vec<String> = sink
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            TelemetryEvent::WalAutoRecovery {
+                phase,
+                cursor_reason,
+                ..
+            } if phase == "cursor_derived" => cursor_reason,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, ["generation_mismatch", "generation_mismatch"]);
+}
+
 // ── A healthy engine ─────────────────────────────────────────────────────────
 
 /// Both strategies close the live database before they touch its files.

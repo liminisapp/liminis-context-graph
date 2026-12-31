@@ -80,9 +80,15 @@ row of the 0.25.0 fixtures.
 The catch-up now starts just past `WalPosition.applied_seq` (#353), which post-dates ADR-0026. It is
 stored in the database, so it rolls back with the data, and it is written after the commit it
 describes, so it never leads it. The episode cursor remains the fallback when no position is
-recorded, when it is `0` (which also means "nothing applied"), or when it belongs to another WAL
-generation. It applies to every catch-up, not only this state; `cursor_reason` reports
-`applied_position`.
+recorded or when it is `0` (which also means "nothing applied"). It applies to every catch-up, not
+only this state; `cursor_reason` reports `applied_position`.
+
+A position recorded against another WAL generation means the stream on disk was reset (or its
+generation can no longer be read, ADR-0414). The catch-up then replays nothing and leaves the
+position as it is (`cursor_reason`: `generation_mismatch`), so `knowledge_rebuild_from_wal` still
+reports the reset. The episode cursor would be no safer: it can apply the new stream over existing
+rows. The rule is the one for any `WalPosition` row (`position_reset_detected`): a generation that
+appeared or vanished counts as a change.
 
 ## Consequences
 

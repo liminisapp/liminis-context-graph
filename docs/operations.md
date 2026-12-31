@@ -305,6 +305,9 @@ itself at startup: it moves **only** that frozen log to
 `liminis.db.wal.checkpoint.set-aside-<YYYYMMDD-HHMMSS>`, keeps and replays an active
 `liminis.db.wal`, opens the database, and runs the usual catch-up replay from the workspace WAL,
 starting just past the position the database records (so nothing it already holds is applied twice).
+If the workspace WAL has been reset since that position was recorded (another generation), the
+catch-up replays nothing from it and says so in the log; `knowledge_rebuild_from_wal` with
+`force_clear` rebuilds from the new stream.
 It logs one line saying what it moved and where. `knowledge_recover {"strategy": "drop_lbug_wal"}` does
 the same for a degraded service. A frozen log in any other state still holds data the engine needs,
 and is left in place.
@@ -664,7 +667,9 @@ A runtime recovery — any `knowledge_recover` strategy (`drop_lbug_wal`,
 already-indexed checkpoint or backup, while `rebuild_from_workspace_wal`/`knowledge_recover_full`
 explicitly rebuild the indices before reporting success. Every strategy first closes the live
 database, waiting up to 10 seconds for reads in flight (it reports failure rather than move files
-under them), and reopens it if the strategy fails. Failure handling differs by strategy:
+under them), and reopens it if the strategy fails. While it waits and works, other requests are
+refused as if the database were unavailable, including when the strategy then gives up because the
+database stayed busy, so run a recovery against a healthy service when it is idle. Failure handling differs by strategy:
 `rebuild_from_workspace_wal` and `knowledge_recover_full` invalidate indices as part of the
 attempt, so a failure that aborts before the rebuild completes leaves the flag `false` rather than
 reporting stale readiness; `drop_lbug_wal` and `restore_from_backup` never touch indices, so a

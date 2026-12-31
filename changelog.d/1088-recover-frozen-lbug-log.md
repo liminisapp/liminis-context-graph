@@ -20,6 +20,8 @@
 - **Startup recovery no longer duplicates relationship rows (#1088).** The catch-up replay after a
   recovery now starts just past the position the database records, not at the last episode (or, when
   that episode is not in the log, at the beginning), which applied relationship lines a second time.
+  If the workspace log was reset since that position was recorded, the catch-up replays nothing and
+  `knowledge_rebuild_from_wal` still reports the reset.
 - **A missing database file beside leftover logs is rebuilt from the workspace log (#1088)** instead
   of being opened as an empty graph.
 - **`knowledge_recover` works on a healthy database (#1088).** It now closes the database before it
