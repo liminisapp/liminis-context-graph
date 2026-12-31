@@ -31,7 +31,9 @@ could be built.
   `.pinned.tmp`, `.tmp`, `.lock`, and the `.lcg-orig` / `.lcg-tmp` log copies of
   [ADR-1087](1087-neutralise-old-extension-log-records.md), which the next successful open would
   otherwise remove). If the replacement cannot be opened, replayed and indexed, what
-  it created is removed and the old files are moved back.
+it created is removed and the old files are moved back. So are the logs that reopening moved aside
+  just before an automatic rebuild, unless the database file has changed since the move: a log is
+  only put beside the file it was taken from, and the error names any that stay aside.
 - A name is reserved (`create_new` / `create_dir`) before anything moves to it, so nothing is
   overwritten, and lcg never removes a set-aside file.
 - Nothing is moved while another process holds the database: recovery asks first

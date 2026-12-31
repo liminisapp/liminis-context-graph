@@ -619,6 +619,36 @@ async fn clear_all_removes_every_companion_file_and_keeps_set_aside_files() {
 
 // ── A missing database file ──────────────────────────────────────────────────
 
+/// The automatic fallback: the reopen step moves the logs aside before the rebuild runs, so a
+/// failed rebuild has to bring those back too, not only the database file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_fallback_rebuild_also_puts_back_the_logs_the_reopen_moved() {
+    let fixture = Fixture::extract("frozen_with_active.tar.gz");
+    // A data file lbug cannot open, with or without the logs.
+    std::fs::write(&fixture.db_path, vec![0xA5u8; 8192]).unwrap();
+    let before: Vec<Vec<u8>> = ["", ".wal", ".wal.checkpoint"]
+        .iter()
+        .map(|s| fixture.bytes(s))
+        .collect();
+    let (state, sink) = fixture.state(None, broken_wal_root(&fixture));
+
+    let result = dispatch(&state, "knowledge_recover_full", json!({})).await;
+
+    assert!(phases(&sink).contains(&"fallback_triggered".to_string()));
+    let after: Vec<Vec<u8>> = ["", ".wal", ".wal.checkpoint"]
+        .iter()
+        .map(|s| fixture.bytes(s))
+        .collect();
+    assert_eq!(after, before, "{result}");
+    assert!(fixture.set_aside(".wal.corrupt-").is_empty(), "{result}");
+    assert!(fixture.set_aside(".set-aside-").is_empty(), "{result}");
+    let text = result.to_string();
+    assert!(
+        text.contains("moved aside before it were put back"),
+        "{text}"
+    );
+}
+
 /// What 0.25.0's failed rebuild leaves behind: logs, no database file.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_database_with_leftovers_is_rebuilt_for_every_group() {

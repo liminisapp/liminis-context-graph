@@ -15,7 +15,8 @@
 - **A failed rebuild no longer destroys the database (#1088).** The full rebuild (automatic and
   `rebuild_from_workspace_wal`) and `restore_from_backup` used to delete or overwrite the database
   before building a replacement. They now move it, with all of lbug's companion files, into
-  `<db>.set-aside-<timestamp>/` and put it back if the replacement fails.
+  `<db>.set-aside-<timestamp>/` and put it back if the replacement fails, along with any log the
+  automatic recovery had just moved aside (the error names one it could not safely put back).
   `knowledge_clear_all` now removes every companion file, so a leftover one cannot stop the new
   database from opening.
 - **Startup recovery no longer re-applies relationship lines from the last episode (#1088).** The catch-up replay after a

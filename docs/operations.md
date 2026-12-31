@@ -339,8 +339,11 @@ move it, beside the database, to a name that never overwrites an earlier one:
 | `liminis.db.wal.corrupt-<ts>` | a damaged active log | the same three |
 | `liminis.db.set-aside-<ts>/` | the whole old database: `liminis.db` and its companion files (including any [`.lcg-orig` log copy](#upgrading-over-a-service-that-did-not-close-cleanly)), under their original names | a full rebuild (automatic or `rebuild_from_workspace_wal`), `restore_from_backup` |
 
-A full rebuild that fails part-way puts the old files back and says so in its error. Nothing is
-moved while another process has the database open. If the service is **killed** during a rebuild,
+A full rebuild that fails part-way puts the old files back and says so in its error. That includes
+the logs the automatic recovery moved aside just before it, unless the database file has changed
+since (replaying them over it could apply changes twice): then they stay where they are and the
+error names them. A failed `drop_lbug_wal` leaves what it moved aside, and its error names the
+files. Nothing is moved while another process has the database open. If the service is **killed** during a rebuild,
 nothing is put back, and the next start may open an empty or partial database: the old files are in
 the set-aside directory, and `knowledge_recover {"strategy": "rebuild_from_workspace_wal"}` builds the
 database again.

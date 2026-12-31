@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::{
     db::Db,
@@ -268,16 +268,111 @@ pub enum ReopenError {
     /// Stop here: another process holds the database, a file could not be moved, or a log could
     /// not be made safe to replay (issue #1087). The caller must not go on to rebuild.
     Abort(Error),
-    /// The database still does not open. A rebuild may follow.
-    Failed(Error),
+    /// The database still does not open. A rebuild may follow; the logs this call moved aside
+    /// are still aside, and go back if nothing replaces the database (FR-006).
+    Failed(Error, Box<MovedLogs>),
 }
 
 impl ReopenError {
+    /// The cause, naming any log left aside: for a caller that goes no further.
     pub fn into_error(self) -> Error {
         match self {
-            ReopenError::Abort(e) | ReopenError::Failed(e) => e,
+            ReopenError::Abort(e) => e,
+            ReopenError::Failed(e, moved) if moved.is_empty() => e,
+            ReopenError::Failed(e, moved) => Error::Ipc(format!(
+                "{e}; the lbug logs moved aside are at {}",
+                moved.current_paths()
+            )),
         }
     }
+}
+
+/// The logs a [`reopen_at_checkpoint`] moved aside.
+#[derive(Debug, Default)]
+pub struct MovedLogs {
+    /// `(original path, path now)`, in the order moved.
+    files: Vec<(PathBuf, PathBuf)>,
+    /// The database file as it was when the first log moved.
+    database: Option<(u64, SystemTime)>,
+}
+
+impl MovedLogs {
+    fn push(&mut self, db_path: &str, original: PathBuf, current: PathBuf) {
+        if self.files.is_empty() {
+            self.database = length_and_modified(db_path);
+        }
+        self.files.push((original, current));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    fn current_paths(&self) -> String {
+        let paths: Vec<String> = self
+            .files
+            .iter()
+            .map(|(_, current)| current.display().to_string())
+            .collect();
+        paths.join(", ")
+    }
+
+    /// Moves the logs back beside the database, and returns one clause saying what happened, for
+    /// the error that reports the failure. A log stays where it is when replaying it could be
+    /// wrong or harmful: another process has the database, the database file has changed since
+    /// the move (lbug may have checkpointed over the state the log belongs to), or something has
+    /// since written the log's own path. No `Db` for `db_path` may be open.
+    fn put_back(&self, db_path: &str) -> String {
+        let blocked = if db_files::held_by_another_process(db_path) {
+            Some("another process has the database open")
+        } else if self.database.is_none() || length_and_modified(db_path) != self.database {
+            Some("the database file has changed since they were moved")
+        } else {
+            None
+        };
+        let mut left = Vec::new();
+        for (original, current) in self.files.iter().rev() {
+            let free = matches!(
+                std::fs::symlink_metadata(original),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            );
+            if blocked.is_some() || !free {
+                left.push(current.display().to_string());
+                continue;
+            }
+            match std::fs::rename(current, original) {
+                Ok(()) => eprintln!(
+                    "liminis-context-graph: recovery: moved {} back to {}",
+                    current.display(),
+                    original.display()
+                ),
+                Err(e) => {
+                    eprintln!(
+                        "liminis-context-graph: recovery: could not move {} back to {}: {e}",
+                        current.display(),
+                        original.display()
+                    );
+                    left.push(current.display().to_string());
+                }
+            }
+        }
+        if left.is_empty() {
+            return "the lbug logs moved aside before it were put back".to_string();
+        }
+        let why = blocked.map(|why| format!(" ({why})")).unwrap_or_default();
+        let outcome = format!(
+            "these lbug logs, moved aside before it, were not put back{why}: {}",
+            left.join(", ")
+        );
+        eprintln!("liminis-context-graph: recovery: {outcome}");
+        outcome
+    }
+}
+
+/// Enough to tell whether a file has been written since.
+fn length_and_modified(path: &str) -> Option<(u64, SystemTime)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
 }
 
 /// Opens the database and initialises its schema.
@@ -296,7 +391,7 @@ fn classify_open_failure(e: Error) -> ReopenError {
     if matches!(e, Error::LogPreparation(_)) || is_database_lock_error(&e.to_string()) {
         ReopenError::Abort(e)
     } else {
-        ReopenError::Failed(e)
+        ReopenError::Failed(e, Box::default())
     }
 }
 
@@ -337,13 +432,12 @@ pub fn reopen_at_checkpoint(
     refuse_if_held(db_path).map_err(ReopenError::Abort)?;
 
     let frozen = db_files::companion(db_path, db_files::FROZEN_LOG_SUFFIX);
-    // Each log this call moved, as `(original path, path now)`.
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut moved = MovedLogs::default();
     if frozen.is_file() {
         match open_and_init(db_path, embedding_dim).map_err(classify_open_failure) {
             Ok(db) => return Ok(db),
             Err(ReopenError::Abort(e)) => return Err(ReopenError::Abort(e)),
-            Err(ReopenError::Failed(e)) => {
+            Err(ReopenError::Failed(e, _)) => {
                 let shadow = db_files::companion(db_path, db_files::SHADOW_SUFFIX);
                 // Defence in depth: lbug emits this wording only when the shadow file is absent,
                 // so no on-disk state reaches a different outcome without this check.
@@ -363,11 +457,11 @@ pub fn reopen_at_checkpoint(
                             target.display()
                         ),
                     );
-                    moved.push((frozen.clone(), target));
+                    moved.push(db_path, frozen.clone(), target);
                     match open_and_init(db_path, embedding_dim).map_err(classify_open_failure) {
                         Ok(db) => return Ok(db),
-                        Err(ReopenError::Abort(e)) => return Err(abort_reopen(&moved, e)),
-                        Err(ReopenError::Failed(e)) => eprintln!(
+                        Err(ReopenError::Abort(e)) => return Err(abort_reopen(db_path, &moved, e)),
+                        Err(ReopenError::Failed(e, _)) => eprintln!(
                             "liminis-context-graph: recovery: the database still does not open: {e}"
                         ),
                     }
@@ -388,40 +482,19 @@ pub fn reopen_at_checkpoint(
                 target.display()
             ),
         );
-        moved.push((wal, target));
+        moved.push(db_path, wal, target);
     }
     open_and_init(db_path, embedding_dim).map_err(|e| match classify_open_failure(e) {
-        ReopenError::Abort(e) => abort_reopen(&moved, e),
-        failed => failed,
+        ReopenError::Abort(e) => abort_reopen(db_path, &moved, e),
+        ReopenError::Failed(e, _) => ReopenError::Failed(e, Box::new(moved)),
     })
 }
 
 /// Ends a reopen that must not go further. After [`Error::LogPreparation`] (issue #1087) no log is
-/// at fault, so each one this call moved goes back, and the next start sees what this one saw. A
-/// path something else has since written is left alone.
-fn abort_reopen(moved: &[(PathBuf, PathBuf)], cause: Error) -> ReopenError {
-    if matches!(cause, Error::LogPreparation(_)) {
-        for (original, current) in moved.iter().rev() {
-            let free = matches!(
-                std::fs::symlink_metadata(original),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound
-            );
-            if !free {
-                continue;
-            }
-            match std::fs::rename(current, original) {
-                Ok(()) => eprintln!(
-                    "liminis-context-graph: recovery: moved {} back to {}",
-                    current.display(),
-                    original.display()
-                ),
-                Err(e) => eprintln!(
-                    "liminis-context-graph: recovery: could not move {} back to {}: {e}",
-                    current.display(),
-                    original.display()
-                ),
-            }
-        }
+/// at fault, so what this call moved goes back, and the next start sees what this one saw.
+fn abort_reopen(db_path: &str, moved: &MovedLogs, cause: Error) -> ReopenError {
+    if matches!(cause, Error::LogPreparation(_)) && !moved.is_empty() {
+        moved.put_back(db_path);
     }
     ReopenError::Abort(cause)
 }
@@ -639,7 +712,8 @@ fn persist_positions(
 /// 3. Drop FTS indexes, replay WAL mutations at `seq >= from_seq`, rebuild indexes.
 /// 4. Return recovered `Db` with report.
 ///
-/// No step deletes a database file or a log (issue #1088).
+/// No step deletes a database file or a log (issue #1088). If the rebuild fails, the logs that
+/// step 1 moved aside go back with the database (FR-006).
 ///
 /// `wal_root` is the WAL **root** (not one group's own directory). The reopen path only ever
 /// needs `group_id`'s own subdirectory — today always the default group, matching the startup
@@ -680,6 +754,8 @@ pub fn run_full_recovery_sequence(
         std::fs::symlink_metadata(db_path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound
     );
+    // What the reopen moved aside before giving up, to put back if the rebuild fails too.
+    let mut set_aside_logs = MovedLogs::default();
     // Opening a missing database would create an empty one and catch up only `group_id`.
     let reopened = if database_missing {
         Err("the database file is missing".to_string())
@@ -687,7 +763,10 @@ pub fn run_full_recovery_sequence(
         match reopen_at_checkpoint(db_path, embedding_dim, &sink) {
             Ok(db) => Ok(db),
             Err(ReopenError::Abort(e)) => return Err(e),
-            Err(ReopenError::Failed(e)) => Err(format!("drop_lbug_wal failed: {e}")),
+            Err(ReopenError::Failed(e, moved)) => {
+                set_aside_logs = *moved;
+                Err(format!("drop_lbug_wal failed: {e}"))
+            }
         }
     };
     let drop_elapsed_ms = drop_started.elapsed().as_millis() as u64;
@@ -734,7 +813,13 @@ pub fn run_full_recovery_sequence(
                 &sink,
                 &embedder_ctx,
                 on_replayed,
-            )?;
+            )
+            .map_err(|e| {
+                if set_aside_logs.is_empty() {
+                    return e;
+                }
+                Error::Ipc(format!("{e}; {}", set_aside_logs.put_back(db_path)))
+            })?;
             CaughtUp {
                 db,
                 episodes_before: 0,
@@ -1023,15 +1108,24 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
+    /// A database with one log moved aside, as a reopen leaves it.
+    fn database_with_a_moved_log(dir: &tempfile::TempDir) -> (String, PathBuf, PathBuf, MovedLogs) {
+        let db_path = dir.path().join("t.db").to_str().unwrap().to_string();
+        let original = dir.path().join("t.db.wal");
+        let current = dir.path().join("t.db.wal.corrupt-x");
+        std::fs::write(&db_path, "database").unwrap();
+        std::fs::write(&current, "moved").unwrap();
+        let mut moved = MovedLogs::default();
+        moved.push(&db_path, original.clone(), current.clone());
+        (db_path, original, current, moved)
+    }
+
     // Issue #1087 with #1088: a log that could not be prepared ends the recovery, and what the
     // reopen had moved goes back.
     #[test]
     fn a_log_preparation_failure_aborts_and_puts_the_moved_log_back() {
         let dir = tempfile::TempDir::new().unwrap();
-        let original = dir.path().join("t.db.wal");
-        let current = dir.path().join("t.db.wal.corrupt-x");
-        std::fs::write(&current, "moved").unwrap();
-        let moved = [(original.clone(), current.clone())];
+        let (db_path, original, current, moved) = database_with_a_moved_log(&dir);
 
         let cause = Error::LogPreparation("could not write".to_string());
         assert!(matches!(
@@ -1040,7 +1134,7 @@ mod tests {
         ));
         let cause = Error::LogPreparation("could not write".to_string());
         assert!(matches!(
-            abort_reopen(&moved, cause),
+            abort_reopen(&db_path, &moved, cause),
             ReopenError::Abort(Error::LogPreparation(_))
         ));
         assert_eq!(std::fs::read_to_string(&original).unwrap(), "moved");
@@ -1048,22 +1142,40 @@ mod tests {
     }
 
     #[test]
-    fn putting_a_log_back_never_overwrites_and_needs_a_preparation_failure() {
+    fn another_abort_leaves_the_moved_log_aside() {
         let dir = tempfile::TempDir::new().unwrap();
-        let original = dir.path().join("t.db.wal");
-        let current = dir.path().join("t.db.wal.corrupt-x");
-        std::fs::write(&current, "moved").unwrap();
-        let moved = [(original.clone(), current.clone())];
-
-        // Another failure: the log stays set aside.
-        abort_reopen(&moved, Error::Ipc("held".to_string()));
+        let (db_path, original, _, moved) = database_with_a_moved_log(&dir);
+        abort_reopen(&db_path, &moved, Error::Ipc("held".to_string()));
         assert!(!original.exists());
+    }
 
-        // Something else has since written the original path.
+    #[test]
+    fn putting_a_log_back_never_overwrites() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (db_path, original, current, moved) = database_with_a_moved_log(&dir);
         std::fs::write(&original, "newer").unwrap();
-        abort_reopen(&moved, Error::LogPreparation("could not write".to_string()));
+
+        let outcome = moved.put_back(&db_path);
+
+        assert!(outcome.contains("t.db.wal.corrupt-x"), "{outcome}");
         assert_eq!(std::fs::read_to_string(&original).unwrap(), "newer");
         assert_eq!(std::fs::read_to_string(&current).unwrap(), "moved");
+    }
+
+    // A log belongs to the database file it was moved from: over a changed file, replaying it
+    // could apply its changes twice.
+    #[test]
+    fn a_log_stays_aside_when_the_database_file_has_changed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (db_path, original, current, moved) = database_with_a_moved_log(&dir);
+        std::fs::write(&db_path, "database, checkpointed since").unwrap();
+
+        let outcome = moved.put_back(&db_path);
+
+        assert!(outcome.contains("has changed"), "{outcome}");
+        assert!(outcome.contains("t.db.wal.corrupt-x"), "{outcome}");
+        assert!(!original.exists());
+        assert!(current.exists());
     }
 
     // FR-012 (d): empty DB → from_seq = 0, CursorReason::NoEpisodes
