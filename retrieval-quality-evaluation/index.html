@@ -1,30 +1,13 @@
-<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar class="astro-fukyquvz"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Retrieval-Quality Evaluation | liminis-context-graph</title><link rel="canonical" href="https://docs.liminis.app/liminis-context-graph/retrieval-quality-evaluation/"/><link rel="sitemap" href="/liminis-context-graph/sitemap-index.xml"/><link rel="shortcut icon" href="/liminis-context-graph/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.4.5"/><meta name="generator" content="Starlight v0.42.8"/><meta property="og:title" content="Retrieval-Quality Evaluation"/><meta property="og:type" content="article"/><meta property="og:url" content="https://docs.liminis.app/liminis-context-graph/retrieval-quality-evaluation/"/><meta property="og:locale" content="en"/><meta property="og:description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><meta property="og:site_name" content="liminis-context-graph"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><script>
-	window.StarlightThemeProvider = (() => {
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-oor4geux><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Retrieval-Quality Evaluation | liminis-context-graph</title><link rel="canonical" href="https://docs.liminis.app/liminis-context-graph/retrieval-quality-evaluation/"/><link rel="sitemap" href="/liminis-context-graph/sitemap-index.xml"/><link rel="shortcut icon" href="/liminis-context-graph/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.6"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="Retrieval-Quality Evaluation"/><meta property="og:type" content="article"/><meta property="og:url" content="https://docs.liminis.app/liminis-context-graph/retrieval-quality-evaluation/"/><meta property="og:locale" content="en"/><meta property="og:description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><meta property="og:site_name" content="liminis-context-graph"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><script>
+	(() => {
 		const storedTheme =
 			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
 		const theme =
 			storedTheme ||
 			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
-		return {
-			updatePickers(theme = storedTheme || 'auto') {
-				document.querySelectorAll('starlight-theme-select').forEach((picker) => {
-					const select = picker.querySelector('select');
-					if (select) select.value = theme;
-					/** @type {HTMLTemplateElement | null} */
-					const tmpl = document.querySelector(`#theme-icons`);
-					const newIcon = tmpl && tmpl.content.querySelector('.' + theme);
-					if (newIcon) {
-						const oldIcon = picker.querySelector('svg.label-icon');
-						if (oldIcon) {
-							oldIcon.replaceChildren(...newIcon.cloneNode(true).childNodes);
-						}
-					}
-				});
-			},
-		};
 	})();
-</script><template id="theme-icons"><svg aria-hidden="true" class="light astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg aria-hidden="true" class="dark astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg aria-hidden="true" class="auto astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></template><link rel="stylesheet" href="/liminis-context-graph/_astro/print.ehPL0gv-.css" media="print"><link rel="stylesheet" href="/liminis-context-graph/_astro/common.B52tZYWF.css"><script type="module" src="/liminis-context-graph/_astro/page.cNngjUgL.js"></script></head><body class="astro-fukyquvz"><a class="sl-skip-link astro-q5liodmp" href="#_top">Skip to content</a><div class="page sl-flex astro-njfv6ihu"><header class="header astro-njfv6ihu"><div class="header astro-ywwums27"><div class="title-wrapper sl-flex astro-ywwums27"><a href="/liminis-context-graph/" class="site-title sl-flex astro-hdkc3bqx"><span class="astro-hdkc3bqx" translate="no">liminis-context-graph</span></a></div><div class="sl-flex print:hidden astro-ywwums27"><site-search class="astro-ywwums27 astro-5aflyiwm" data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" class="astro-5aflyiwm"><svg aria-hidden="true" class="astro-5aflyiwm astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block astro-5aflyiwm" aria-hidden="true">Search</span><kbd class="sl-hidden md:sl-flex astro-5aflyiwm" style="display: none;"><kbd class="astro-5aflyiwm">Ctrl</kbd><kbd class="astro-5aflyiwm">K</kbd></kbd></button><dialog style="padding:0" aria-label="Search" class="astro-5aflyiwm"><div class="dialog-frame sl-flex astro-5aflyiwm"><button data-close-modal class="sl-flex md:sl-hidden astro-5aflyiwm">Cancel</button><div class="search-container astro-5aflyiwm"><div id="starlight__search" class="astro-5aflyiwm"></div></div></div></dialog></site-search><script>
+</script><link rel="stylesheet" href="/liminis-context-graph/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/liminis-context-graph/_astro/common.BDHtcgGZ.css"><script type="module" src="/liminis-context-graph/_astro/page.Bqi_3Aqh.js"></script></head><body data-astro-cid-oor4geux><a class="sl-skip-link" href="#_top" data-astro-cid-pk7rawy7>Skip to content</a><div class="page sl-flex" data-astro-cid-jvshvrgn><header class="header" data-astro-cid-jvshvrgn><div class="header" data-astro-cid-b54ibhwl><div class="title-wrapper sl-flex" data-astro-cid-b54ibhwl><a href="/liminis-context-graph/" class="site-title sl-flex" data-astro-cid-l5agrlu4><span translate="no" data-astro-cid-l5agrlu4>liminis-context-graph</span></a></div><div class="sl-flex print:hidden" data-astro-cid-b54ibhwl><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-yd5vngpp="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-yd5vngpp><svg data-astro-cid-yd5vngpp="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-yd5vngpp>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-yd5vngpp><kbd data-astro-cid-yd5vngpp>Ctrl</kbd><kbd data-astro-cid-yd5vngpp>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-yd5vngpp><div class="dialog-frame sl-flex" data-astro-cid-yd5vngpp><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-yd5vngpp>Cancel</button><div class="search-container" data-astro-cid-yd5vngpp><div id="starlight__search" data-astro-cid-yd5vngpp></div></div></div></dialog></site-search><script>
 	(() => {
 		const openBtn = document.querySelector('button[data-open-modal]');
 		const shortcut = openBtn?.querySelector('kbd');
@@ -36,9 +19,10 @@
 		}
 		shortcut.style.display = '';
 	})();
-</script><script type="module" src="/liminis-context-graph/_astro/Search.astro_astro_type_script_index_0_lang.BgrXaG1M.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group astro-ywwums27"><div class="sl-flex social-icons astro-ywwums27"><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex astro-5xq5qeho"><span class="sr-only astro-5xq5qeho">GitHub</span><svg aria-hidden="true" class="astro-5xq5qeho astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select><label style="--sl-select-width: 6.25em" class="astro-6qubd2ms"><span class="sr-only astro-6qubd2ms">Select theme</span><svg aria-hidden="true" class="icon label-icon astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg><select autocomplete="off" class="astro-6qubd2ms"><option value="dark" class="astro-6qubd2ms">Dark</option><option value="light" class="astro-6qubd2ms">Light</option><option value="auto" selected class="astro-6qubd2ms">Auto</option></select><svg aria-hidden="true" class="icon caret astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>
-	StarlightThemeProvider.updatePickers();
-</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e));function r(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}var i=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function a(e){StarlightThemeProvider.updatePickers(e),document.documentElement.dataset.theme=e===`auto`?i():e,r(e)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&a(`auto`)});var o=class extends HTMLElement{constructor(){super(),a(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&a(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,o);</script><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden astro-njfv6ihu" aria-label="Main"><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden astro-ihv5aybq"><svg aria-hidden="true" class="open-menu astro-ihv5aybq astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg aria-hidden="true" class="close-menu astro-ihv5aybq astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only astro-ihv5aybq">Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane astro-njfv6ihu"><div class="sidebar-content sl-flex astro-njfv6ihu"><sl-sidebar-state-persist data-hash="16j33br" class="astro-fx7qtsym"><script aria-hidden="true">
+</script><script type="module" src="/liminis-context-graph/_astro/Search.astro_astro_type_script_index_0_lang.za24ktYS.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group" data-astro-cid-b54ibhwl><div class="sl-flex social-icons" data-astro-cid-b54ibhwl><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex" data-astro-cid-o6ltyuwo><span class="sr-only" data-astro-cid-o6ltyuwo>GitHub</span><svg data-astro-cid-o6ltyuwo="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-pretj4d6="true"><label style="--sl-select-width: 6.25em" data-astro-cid-brubhlyw><span class="sr-only" data-astro-cid-brubhlyw>Select theme</span><span class="icon label-icon" data-astro-cid-brubhlyw><svg class="sl-theme-icon-dark" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-brubhlyw><option value="dark" data-astro-cid-brubhlyw>Dark</option><option value="light" data-astro-cid-brubhlyw>Light</option><option value="auto" selected data-astro-cid-brubhlyw>Auto</option></select><svg class="icon caret" data-astro-cid-brubhlyw="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-jvshvrgn><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-cvhimoli><svg class="open-menu" data-astro-cid-cvhimoli="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-cvhimoli="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-cvhimoli>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-jvshvrgn="true"><div class="sidebar-content sl-flex" data-astro-cid-jvshvrgn><sl-sidebar-state-persist data-hash="16j33br" data-astro-cid-g7a7ps2w="true"><script aria-hidden="true">
 		(() => {
 			try {
 				if (!matchMedia('(min-width: 50em)').matches) return;
@@ -61,16 +45,17 @@
 				);
 			} catch {}
 		})();
-	</script><ul class="top-level astro-u2gumobk"><li class="astro-u2gumobk"><a href="/liminis-context-graph/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Overview</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/getting-started/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Getting Started</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/integrator-guide/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Integrator Guide</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/configuration/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Configuration</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/embedding-options/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Embedding Options</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/ipc-mcp-reference/" class="large astro-u2gumobk"><span class="astro-u2gumobk">IPC &amp; MCP Reference</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/telemetry/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Telemetry</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/ontology/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Ontology</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/operations/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Operations</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/testing-and-evaluation/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Testing &amp; Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/test-providers/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Test Providers</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/eval-full-corpus-runbook/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Full-Corpus Benchmark Runbook</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/extraction-quality-evaluation/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Extraction-Quality Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/retrieval-quality-evaluation/" aria-current="page" class="large astro-u2gumobk"><span class="astro-u2gumobk">Retrieval-Quality Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/graph-integrity-evaluation/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Graph-Integrity Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/retrieval-experiments/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Retrieval Experiments</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/release-process/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Release Process</span></a></li><li class="astro-u2gumobk"><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/index.md" class="large astro-u2gumobk" target="_blank" rel="noopener"><span class="astro-u2gumobk">Decision records</span><span class="sl-badge note small  astro-u2gumobk astro-umvtzzz4">GitHub</span></a></li></ul><script aria-hidden="true">
+	</script><ul class="top-level" data-astro-cid-xu57q72b><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Overview</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/getting-started/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Getting Started</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/integrator-guide/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Integrator Guide</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/configuration/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Configuration</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/embedding-options/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Embedding Options</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/ipc-mcp-reference/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>IPC &amp; MCP Reference</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/telemetry/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Telemetry</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/ontology/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Ontology</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/operations/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Operations</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/testing-and-evaluation/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Testing &amp; Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/test-providers/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Test Providers</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/eval-full-corpus-runbook/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Full-Corpus Benchmark Runbook</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/extraction-quality-evaluation/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Extraction-Quality Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/retrieval-quality-evaluation/" aria-current="page" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Retrieval-Quality Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/graph-integrity-evaluation/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Graph-Integrity Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/retrieval-experiments/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Retrieval Experiments</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/release-process/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Release Process</span></a></li><li data-astro-cid-xu57q72b><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/index.md" class="large" target="_blank" rel="noopener" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Decision records</span><span class="sl-badge note small" data-astro-cid-xu57q72b="true" data-astro-cid-mimva7by>GitHub</span></a></li></ul><script aria-hidden="true">
 		(() => {
 			const scroller = document.getElementById('starlight__sidebar');
 			if (!window._starlightScrollRestore || !scroller) return;
 			scroller.scrollTop = window._starlightScrollRestore;
 			delete window._starlightScrollRestore;
 		})();
-	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex astro-h6srokaj"><div class="social-icons astro-h6srokaj"><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex astro-5xq5qeho"><span class="sr-only astro-5xq5qeho">GitHub</span><svg aria-hidden="true" class="astro-5xq5qeho astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select><label style="--sl-select-width: 6.25em" class="astro-6qubd2ms"><span class="sr-only astro-6qubd2ms">Select theme</span><svg aria-hidden="true" class="icon label-icon astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg><select autocomplete="off" class="astro-6qubd2ms"><option value="dark" class="astro-6qubd2ms">Dark</option><option value="light" class="astro-6qubd2ms">Light</option><option value="auto" selected class="astro-6qubd2ms">Auto</option></select><svg aria-hidden="true" class="icon caret astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>
-	StarlightThemeProvider.updatePickers();
-</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame astro-njfv6ihu"><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex astro-3345ic74"><aside class="right-sidebar-container print:hidden astro-3345ic74"><div class="right-sidebar astro-3345ic74"><div class="lg:sl-hidden astro-t7rani4u"><mobile-starlight-toc data-min-h="2" data-max-h="3" class="astro-f27wupty"><nav aria-labelledby="starlight__on-this-page--mobile" class="astro-f27wupty"><details id="starlight__mobile-toc" class="astro-f27wupty"><summary id="starlight__on-this-page--mobile" class="sl-flex astro-f27wupty"><span class="toggle sl-flex astro-f27wupty">On this page<svg aria-hidden="true" class="caret astro-f27wupty astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current astro-f27wupty"></span></summary><div class="dropdown astro-f27wupty"><ul class="isMobile astro-y7fviyz6" style="--depth: 0;"><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#_top" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Overview</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#what-it-measures" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">What it measures</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#metrics" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Metrics</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#confidence-intervals-and-noise-788" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Confidence intervals and noise (#788)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#by-origin-of-returned-notes-fixtures-that-declare-origins" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">By origin of returned notes (fixtures that declare origins)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#result-mapping-identical-for-every-configuration" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Result mapping (identical for every configuration)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#query-variants-lcg-passages-variants" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Query variants (lcg-passages-variants)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#caveats-the-report-repeats" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Caveats the report repeats</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#the-fixtures" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">The fixtures</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#v1-smoke" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">v1 (smoke)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#v2-realistic" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">v2 (realistic)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#how-v2-is-built-skeleton-then-render-then-check" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">How v2 is built: skeleton, then render, then check</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#human-review-of-the-questions" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Human review of the questions</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#recording-the-v2-cassette-free-re-runs" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Recording the v2 cassette (free re-runs)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#question-format" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Question format</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#adding-a-question-v1-only-v2-is-generated" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Adding a question (v1 only; v2 is generated)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#running-it" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Running it</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#1-install-qmd-out-of-band--not-a-dependency-of-any-lcg-crate" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">1. Install qmd (out of band — not a dependency of any lcg crate)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#2-build-and-start-from-a-real-embedder" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">2. Build and start from a real embedder</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#3-preview-then-run" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">3. Preview, then run</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#ingest-concurrency" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Ingest concurrency</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#ordered-ingest-1006" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Ordered ingest (#1006)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#input-digests-inputs" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Input digests (inputs)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#comparing-two-runs" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Comparing two runs</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#per-question-ranked-lists" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Per-question ranked lists</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#comparing-embedding-profiles" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Comparing embedding profiles</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#comparing-the-passage-stages-rerank-and-query-expansion" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Comparing the passage stages (rerank and query expansion)</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#when-to-use-each-stage" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">When to use each stage</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#reading-the-report" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Reading the report</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#running-on-a-private-real-notebook" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Running on a private real notebook</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#ingesting-under-an-ontology-and-keeping-the-workspace-821" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Ingesting under an ontology and keeping the workspace (#821)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#model-provider-judge-planner-reader" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Model provider (judge, planner, reader)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#graph-question-answering-graph-qa-821" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Graph question answering (graph-qa, #821)</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#the-graph-question-set" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">The graph question set</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#running-it-1" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Running it</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#runners" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Runners</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#the-reader-and-scoring" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">The reader and scoring</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#plans-files-and-caching" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Plans files and caching</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#the-report" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">The report</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#standard-setup-for-graph-qa-results" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Standard setup for graph-QA results</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#out-of-scope" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Out of scope</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/liminis-context-graph/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C3fM4Kra.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block astro-t7rani4u"><div class="sl-container astro-t7rani4u"><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul class="astro-y7fviyz6" style="--depth: 0;"><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#_top" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Overview</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#what-it-measures" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">What it measures</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#metrics" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Metrics</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#confidence-intervals-and-noise-788" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Confidence intervals and noise (#788)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#by-origin-of-returned-notes-fixtures-that-declare-origins" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">By origin of returned notes (fixtures that declare origins)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#result-mapping-identical-for-every-configuration" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Result mapping (identical for every configuration)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#query-variants-lcg-passages-variants" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Query variants (lcg-passages-variants)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#caveats-the-report-repeats" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Caveats the report repeats</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#the-fixtures" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">The fixtures</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#v1-smoke" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">v1 (smoke)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#v2-realistic" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">v2 (realistic)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#how-v2-is-built-skeleton-then-render-then-check" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">How v2 is built: skeleton, then render, then check</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#human-review-of-the-questions" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Human review of the questions</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#recording-the-v2-cassette-free-re-runs" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Recording the v2 cassette (free re-runs)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#question-format" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Question format</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#adding-a-question-v1-only-v2-is-generated" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Adding a question (v1 only; v2 is generated)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#running-it" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Running it</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#1-install-qmd-out-of-band--not-a-dependency-of-any-lcg-crate" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">1. Install qmd (out of band — not a dependency of any lcg crate)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#2-build-and-start-from-a-real-embedder" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">2. Build and start from a real embedder</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#3-preview-then-run" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">3. Preview, then run</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#ingest-concurrency" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Ingest concurrency</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#ordered-ingest-1006" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Ordered ingest (#1006)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#input-digests-inputs" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Input digests (inputs)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#comparing-two-runs" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Comparing two runs</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#per-question-ranked-lists" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Per-question ranked lists</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#comparing-embedding-profiles" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Comparing embedding profiles</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#comparing-the-passage-stages-rerank-and-query-expansion" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Comparing the passage stages (rerank and query expansion)</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#when-to-use-each-stage" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">When to use each stage</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#reading-the-report" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Reading the report</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#running-on-a-private-real-notebook" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Running on a private real notebook</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#ingesting-under-an-ontology-and-keeping-the-workspace-821" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Ingesting under an ontology and keeping the workspace (#821)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#model-provider-judge-planner-reader" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Model provider (judge, planner, reader)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#graph-question-answering-graph-qa-821" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Graph question answering (graph-qa, #821)</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#the-graph-question-set" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">The graph question set</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#running-it-1" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Running it</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#runners" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Runners</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#the-reader-and-scoring" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">The reader and scoring</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#plans-files-and-caching" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Plans files and caching</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#the-report" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">The report</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#standard-setup-for-graph-qa-results" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Standard setup for graph-QA results</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#out-of-scope" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Out of scope</span></a></li></ul></nav></starlight-toc><script type="module" src="/liminis-context-graph/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane astro-3345ic74"><main data-pagefind-body class="astro-fukyquvz" lang="en" dir="ltr"><div class="content-panel astro-bhs5emkk"><div class="sl-container astro-bhs5emkk"><h1 id="_top" class="astro-iubplflu">Retrieval-Quality Evaluation</h1></div></div><div class="content-panel astro-bhs5emkk"><div class="sl-container astro-bhs5emkk"><div class="sl-markdown-content"><p>This eval answers a question the extraction eval cannot: <strong>given a real question, does the read
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex" data-astro-cid-73ebixu7><div class="social-icons" data-astro-cid-73ebixu7><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex" data-astro-cid-o6ltyuwo><span class="sr-only" data-astro-cid-o6ltyuwo>GitHub</span><svg data-astro-cid-o6ltyuwo="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-pretj4d6="true"><label style="--sl-select-width: 6.25em" data-astro-cid-brubhlyw><span class="sr-only" data-astro-cid-brubhlyw>Select theme</span><span class="icon label-icon" data-astro-cid-brubhlyw><svg class="sl-theme-icon-dark" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-brubhlyw><option value="dark" data-astro-cid-brubhlyw>Dark</option><option value="light" data-astro-cid-brubhlyw>Light</option><option value="auto" selected data-astro-cid-brubhlyw>Auto</option></select><svg class="icon caret" data-astro-cid-brubhlyw="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-jvshvrgn><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-ju4ghw6r><aside class="right-sidebar-container print:hidden" data-astro-cid-ju4ghw6r><div class="right-sidebar" data-astro-cid-ju4ghw6r><div class="lg:sl-hidden" data-astro-cid-5o4xivb4><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-jdqggixf="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-jdqggixf><details id="starlight__mobile-toc" data-astro-cid-jdqggixf><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-jdqggixf><span class="toggle sl-flex" data-astro-cid-jdqggixf>On this page<svg class="caret" data-astro-cid-jdqggixf="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-dja2iuue><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-jdqggixf></span></summary><div class="dropdown" data-astro-cid-jdqggixf><ul class="isMobile" style="--depth: 0;" data-astro-cid-3ocpclp4><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#_top" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#what-it-measures" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>What it measures</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#metrics" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Metrics</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#confidence-intervals-and-noise-788" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Confidence intervals and noise (#788)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#by-origin-of-returned-notes-fixtures-that-declare-origins" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>By origin of returned notes (fixtures that declare origins)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#result-mapping-identical-for-every-configuration" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Result mapping (identical for every configuration)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#query-variants-lcg-passages-variants" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Query variants (lcg-passages-variants)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#caveats-the-report-repeats" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Caveats the report repeats</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#the-fixtures" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>The fixtures</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#v1-smoke" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>v1 (smoke)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#v2-realistic" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>v2 (realistic)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#how-v2-is-built-skeleton-then-render-then-check" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>How v2 is built: skeleton, then render, then check</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#human-review-of-the-questions" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Human review of the questions</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#recording-the-v2-cassette-free-re-runs" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Recording the v2 cassette (free re-runs)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#question-format" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Question format</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#adding-a-question-v1-only-v2-is-generated" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Adding a question (v1 only; v2 is generated)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#running-it" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Running it</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#1-install-qmd-out-of-band--not-a-dependency-of-any-lcg-crate" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>1. Install qmd (out of band — not a dependency of any lcg crate)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#2-build-and-start-from-a-real-embedder" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>2. Build and start from a real embedder</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#3-preview-then-run" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>3. Preview, then run</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#ingest-concurrency" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Ingest concurrency</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#ordered-ingest-1006" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Ordered ingest (#1006)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#input-digests-inputs" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Input digests (inputs)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#comparing-two-runs" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Comparing two runs</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#per-question-ranked-lists" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Per-question ranked lists</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#comparing-embedding-profiles" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Comparing embedding profiles</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#comparing-the-passage-stages-rerank-and-query-expansion" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Comparing the passage stages (rerank and query expansion)</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#when-to-use-each-stage" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>When to use each stage</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#reading-the-report" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Reading the report</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#running-on-a-private-real-notebook" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Running on a private real notebook</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#ingesting-under-an-ontology-and-keeping-the-workspace-821" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Ingesting under an ontology and keeping the workspace (#821)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#model-provider-judge-planner-reader" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Model provider (judge, planner, reader)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#graph-question-answering-graph-qa-821" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Graph question answering (graph-qa, #821)</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#the-graph-question-set" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>The graph question set</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#running-it-1" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Running it</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#runners" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Runners</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#the-reader-and-scoring" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>The reader and scoring</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#plans-files-and-caching" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Plans files and caching</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#the-report" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>The report</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#standard-setup-for-graph-qa-results" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Standard setup for graph-QA results</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#out-of-scope" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Out of scope</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/liminis-context-graph/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-5o4xivb4><div class="sl-container" data-astro-cid-5o4xivb4><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-3ocpclp4><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#_top" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#what-it-measures" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>What it measures</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#metrics" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Metrics</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#confidence-intervals-and-noise-788" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Confidence intervals and noise (#788)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#by-origin-of-returned-notes-fixtures-that-declare-origins" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>By origin of returned notes (fixtures that declare origins)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#result-mapping-identical-for-every-configuration" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Result mapping (identical for every configuration)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#query-variants-lcg-passages-variants" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Query variants (lcg-passages-variants)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#caveats-the-report-repeats" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Caveats the report repeats</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#the-fixtures" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>The fixtures</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#v1-smoke" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>v1 (smoke)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#v2-realistic" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>v2 (realistic)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#how-v2-is-built-skeleton-then-render-then-check" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>How v2 is built: skeleton, then render, then check</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#human-review-of-the-questions" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Human review of the questions</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#recording-the-v2-cassette-free-re-runs" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Recording the v2 cassette (free re-runs)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#question-format" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Question format</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#adding-a-question-v1-only-v2-is-generated" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Adding a question (v1 only; v2 is generated)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#running-it" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Running it</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#1-install-qmd-out-of-band--not-a-dependency-of-any-lcg-crate" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>1. Install qmd (out of band — not a dependency of any lcg crate)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#2-build-and-start-from-a-real-embedder" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>2. Build and start from a real embedder</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#3-preview-then-run" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>3. Preview, then run</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#ingest-concurrency" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Ingest concurrency</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#ordered-ingest-1006" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Ordered ingest (#1006)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#input-digests-inputs" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Input digests (inputs)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#comparing-two-runs" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Comparing two runs</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#per-question-ranked-lists" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Per-question ranked lists</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#comparing-embedding-profiles" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Comparing embedding profiles</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#comparing-the-passage-stages-rerank-and-query-expansion" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Comparing the passage stages (rerank and query expansion)</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#when-to-use-each-stage" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>When to use each stage</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#reading-the-report" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Reading the report</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#running-on-a-private-real-notebook" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Running on a private real notebook</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#ingesting-under-an-ontology-and-keeping-the-workspace-821" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Ingesting under an ontology and keeping the workspace (#821)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#model-provider-judge-planner-reader" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Model provider (judge, planner, reader)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#graph-question-answering-graph-qa-821" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Graph question answering (graph-qa, #821)</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#the-graph-question-set" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>The graph question set</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#running-it-1" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Running it</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#runners" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Runners</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#the-reader-and-scoring" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>The reader and scoring</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#plans-files-and-caching" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Plans files and caching</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#the-report" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>The report</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#standard-setup-for-graph-qa-results" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Standard setup for graph-QA results</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#out-of-scope" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Out of scope</span></a></li></ul></nav></starlight-toc><script type="module" src="/liminis-context-graph/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-ju4ghw6r><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-oor4geux><div class="content-panel" data-astro-cid-fftzqqp4><div class="sl-container" data-astro-cid-fftzqqp4><h1 id="_top" data-astro-cid-rzoyrl6p>Retrieval-Quality Evaluation</h1></div></div><div class="content-panel" data-astro-cid-fftzqqp4><div class="sl-container" data-astro-cid-fftzqqp4><div class="sl-markdown-content"><p>This eval answers a question the extraction eval cannot: <strong>given a real question, does the read
 side return the right notes, the right evidence and the right answer?</strong></p>
 <p><strong>What it measures today.</strong> Two <code dir="auto">lcg-eval</code> subcommands do the measuring:</p>
 <ul>
@@ -132,64 +117,64 @@ against a fixture’s <code dir="auto">skeleton.json</code>, use <code dir="auto
 (<a href="../graph-integrity-evaluation/">graph-integrity-evaluation.md</a>).</p>
 </blockquote>
 <div class="sl-heading-wrapper level-h2"><h2 id="what-it-measures">What it measures</h2><a class="sl-anchor-link" href="#what-it-measures"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “What it measures”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Configuration</th><th>What runs</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code></td><td><code dir="auto">knowledge_search_passages</code> sending neither <code dir="auto">mode</code> nor <code dir="auto">belief_aware</code>: <strong>the service’s shipped default</strong> (#806), i.e. belief-aware vector, no FTS and no RRF. It tracks the default, so a change to the default shows up here. The harness removes <code dir="auto">LCG_PASSAGE_SEARCH_MODE</code> and <code dir="auto">LCG_PASSAGE_BELIEF_AWARE</code> from the spawned service’s environment so an operator’s overrides cannot change what it measures. It is the same request as <code dir="auto">lcg-passages-belief</code> today.</td></tr><tr><td><code dir="auto">lcg-passages-raw</code></td><td><em>Opt-in (#806), not in the default run.</em> <code dir="auto">mode: "vector"</code>, <code dir="auto">belief_aware: false</code>: cosine only, the pre-#806 <code dir="auto">lcg-passages</code> baseline, so the belief-aware gain stays measurable.</td></tr><tr><td><code dir="auto">lcg-passages-variants</code></td><td><em>In the default run, outside the headline table.</em> <code dir="auto">lcg-passages</code> (the shipped default, belief-aware vector) plus the question’s variants from <code dir="auto">query-variants.jsonl</code> passed as <code dir="auto">queries</code> (#802): one batched embed, one vector probe per query (concurrent), weighted RRF with the primary query weighing 2 and the variants sharing a total of 1. Skipped, not failed, when <code dir="auto">query-variants.jsonl</code> is absent.</td></tr><tr><td><code dir="auto">lcg-passages-belief-variants</code></td><td><em>Opt-in.</em> <code dir="auto">lcg-passages-belief</code> plus the same variants: every query runs the vector pipeline, belief-aware ranking runs once on the fused list. Read against <code dir="auto">lcg-passages-belief</code>.</td></tr><tr><td><code dir="auto">lcg-passages-hybrid-belief-variants</code></td><td><em>Opt-in.</em> <code dir="auto">lcg-passages-hybrid-belief</code> plus the same variants: every query runs BM25 + vector (so a variant’s keywords reach BM25), belief-aware ranking runs once on the fused list. Read against <code dir="auto">lcg-passages-hybrid-belief</code>.</td></tr><tr><td><code dir="auto">lcg-entities-facts</code></td><td><code dir="auto">knowledge_find_entities</code> + <code dir="auto">knowledge_find_relationships</code> (hybrid FTS + vector, RRF), default reads. k is split across the two reads (<code dir="auto">ceil(k/2)</code> entities + <code dir="auto">ceil(k/2)</code> facts) and the ranks are interleaved.</td></tr><tr><td><code dir="auto">qmd</code></td><td><code dir="auto">qmd query --no-rerank</code> (query expansion on).</td></tr><tr><td><code dir="auto">qmd-rerank</code></td><td><code dir="auto">qmd query</code> with its LLM reranker.</td></tr><tr><td><code dir="auto">lcg-passages-hybrid</code></td><td><em>Opt-in (#789), not in the default run.</em> <code dir="auto">knowledge_search_passages</code> with <code dir="auto">mode: "hybrid"</code>, <code dir="auto">belief_aware: false</code>: BM25 over episode text + vector, weighted RRF (lexical weight 0.4, vector 1.0).</td></tr><tr><td><code dir="auto">lcg-passages-hybrid-belief</code></td><td><em>Opt-in (#789).</em> As above with <code dir="auto">belief_aware: true</code> (the hybrid default): a derived page ranks below the primary note it cites, and a superseded passage below its successor.</td></tr><tr><td><code dir="auto">lcg-passages-belief</code></td><td><em>Opt-in (#789).</em> <code dir="auto">mode: "vector"</code> with <code dir="auto">belief_aware: true</code>: the vector ranking plus the same rules. Comparing the <code dir="auto">lcg-passages*</code> rows shows what weighted fusion and the belief rules each add, per category. Unweighted RRF and the top-rank bonus were measured and dropped (ADR-0789).</td></tr><tr><td><code dir="auto">lcg-entities-facts-belief</code></td><td><em>In the default run, outside the headline table.</em> As <code dir="auto">lcg-entities-facts</code>, but facts are read with <code dir="auto">believed_only=true</code>.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Configuration</th>
+<th>What runs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code></td>
+<td><code dir="auto">knowledge_search_passages</code> sending neither <code dir="auto">mode</code> nor <code dir="auto">belief_aware</code>: <strong>the service’s shipped default</strong> (#806), i.e. belief-aware vector, no FTS and no RRF. It tracks the default, so a change to the default shows up here. The harness removes <code dir="auto">LCG_PASSAGE_SEARCH_MODE</code> and <code dir="auto">LCG_PASSAGE_BELIEF_AWARE</code> from the spawned service’s environment so an operator’s overrides cannot change what it measures. It is the same request as <code dir="auto">lcg-passages-belief</code> today.</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-raw</code></td>
+<td><em>Opt-in (#806), not in the default run.</em> <code dir="auto">mode: "vector"</code>, <code dir="auto">belief_aware: false</code>: cosine only, the pre-#806 <code dir="auto">lcg-passages</code> baseline, so the belief-aware gain stays measurable.</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-variants</code></td>
+<td><em>In the default run, outside the headline table.</em> <code dir="auto">lcg-passages</code> (the shipped default, belief-aware vector) plus the question’s variants from <code dir="auto">query-variants.jsonl</code> passed as <code dir="auto">queries</code> (#802): one batched embed, one vector probe per query (concurrent), weighted RRF with the primary query weighing 2 and the variants sharing a total of 1. Skipped, not failed, when <code dir="auto">query-variants.jsonl</code> is absent.</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief-variants</code></td>
+<td><em>Opt-in.</em> <code dir="auto">lcg-passages-belief</code> plus the same variants: every query runs the vector pipeline, belief-aware ranking runs once on the fused list. Read against <code dir="auto">lcg-passages-belief</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-hybrid-belief-variants</code></td>
+<td><em>Opt-in.</em> <code dir="auto">lcg-passages-hybrid-belief</code> plus the same variants: every query runs BM25 + vector (so a variant’s keywords reach BM25), belief-aware ranking runs once on the fused list. Read against <code dir="auto">lcg-passages-hybrid-belief</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-entities-facts</code></td>
+<td><code dir="auto">knowledge_find_entities</code> + <code dir="auto">knowledge_find_relationships</code> (hybrid FTS + vector, RRF), default reads. k is split across the two reads (<code dir="auto">ceil(k/2)</code> entities + <code dir="auto">ceil(k/2)</code> facts) and the ranks are interleaved.</td>
+</tr>
+<tr>
+<td><code dir="auto">qmd</code></td>
+<td><code dir="auto">qmd query --no-rerank</code> (query expansion on).</td>
+</tr>
+<tr>
+<td><code dir="auto">qmd-rerank</code></td>
+<td><code dir="auto">qmd query</code> with its LLM reranker.</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-hybrid</code></td>
+<td><em>Opt-in (#789), not in the default run.</em> <code dir="auto">knowledge_search_passages</code> with <code dir="auto">mode: "hybrid"</code>, <code dir="auto">belief_aware: false</code>: BM25 over episode text + vector, weighted RRF (lexical weight 0.4, vector 1.0).</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-hybrid-belief</code></td>
+<td><em>Opt-in (#789).</em> As above with <code dir="auto">belief_aware: true</code> (the hybrid default): a derived page ranks below the primary note it cites, and a superseded passage below its successor.</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief</code></td>
+<td><em>Opt-in (#789).</em> <code dir="auto">mode: "vector"</code> with <code dir="auto">belief_aware: true</code>: the vector ranking plus the same rules. Comparing the <code dir="auto">lcg-passages*</code> rows shows what weighted fusion and the belief rules each add, per category. Unweighted RRF and the top-rank bonus were measured and dropped (ADR-0789).</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-entities-facts-belief</code></td>
+<td><em>In the default run, outside the headline table.</em> As <code dir="auto">lcg-entities-facts</code>, but facts are read with <code dir="auto">believed_only=true</code>.</td>
+</tr>
+</tbody>
+</table>
 <p>Fact reads carry no <code dir="auto">episodes</code> field: the harness maps each fact to its producing notes through
 <code dir="auto">belief.producing_episode_uuids</code>, which the service returns only when a belief parameter is sent. Both
 LCG fact configurations therefore send <code dir="auto">believed_only</code> (<code dir="auto">false</code> for <code dir="auto">lcg-entities-facts</code>, which annotates
@@ -361,42 +346,42 @@ questions can favour systems that rank by text alone. That is the intended signa
 <div class="sl-heading-wrapper level-h2"><h2 id="the-fixtures">The fixtures</h2><a class="sl-anchor-link" href="#the-fixtures"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “The fixtures”</span></a></div>
 <p>Two fixtures live side by side. Both are <strong>synthetic</strong>, contain no real or private data, and are
 versioned: the report prints each corpus and question-set version and content hash.</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th></th><th>v1 <code dir="auto">crates/eval/fixtures/retrieval/</code></th><th>v2 <code dir="auto">crates/eval/fixtures/retrieval-v2/</code></th></tr></thead><tbody><tr><td>Purpose</td><td>Fast smoke corpus; frozen</td><td>Realistic corpus that can resolve differences</td></tr><tr><td>Corpus</td><td><code dir="auto">fernhill-notebook-1</code>, 31 notes, ~1,200 words, hand-written</td><td><code dir="auto">meridian-notebook-2</code>, 408 notes, about 155,000 target words, structure generated and prose LLM-rendered</td></tr><tr><td>Questions</td><td>43 (40 judged, 3 negative) in four categories</td><td>244 in seven categories (≥ 30 each)</td></tr><tr><td>Origins</td><td>none declared</td><td>primary 286, external 36, derived 56, answer 30</td></tr><tr><td>Chunks at 900 tokens</td><td>one per note</td><td>63 long notes are sectioned (254 sections, each its own chunk or more)</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>v1 <code dir="auto">crates/eval/fixtures/retrieval/</code></th>
+<th>v2 <code dir="auto">crates/eval/fixtures/retrieval-v2/</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Purpose</td>
+<td>Fast smoke corpus; frozen</td>
+<td>Realistic corpus that can resolve differences</td>
+</tr>
+<tr>
+<td>Corpus</td>
+<td><code dir="auto">fernhill-notebook-1</code>, 31 notes, ~1,200 words, hand-written</td>
+<td><code dir="auto">meridian-notebook-2</code>, 408 notes, about 155,000 target words, structure generated and prose LLM-rendered</td>
+</tr>
+<tr>
+<td>Questions</td>
+<td>43 (40 judged, 3 negative) in four categories</td>
+<td>244 in seven categories (≥ 30 each)</td>
+</tr>
+<tr>
+<td>Origins</td>
+<td>none declared</td>
+<td>primary 286, external 36, derived 56, answer 30</td>
+</tr>
+<tr>
+<td>Chunks at 900 tokens</td>
+<td>one per note</td>
+<td>63 long notes are sectioned (254 sections, each its own chunk or more)</td>
+</tr>
+</tbody>
+</table>
 <div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">manifest.json         corpus_version, chunking, notes in ingest order (id, reference_time, and in v2</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#d6deeb;--1:#403f53">                      </span></span><span style="--0:#d6deeb;--1:#403f53">origin + cites), supersedes relations (explicit supersession only)</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">notes/&#x3C;id>.md         one markdown note per manifest entry</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">questions.jsonl       one question per line</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">questions.meta.json   {"questions_version": "..."}</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">scenario.json         (v2) the generator input: seed and quotas</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">skeleton.json         (v2) generated: everything except the prose (facts, origins, citations,</span></div></div><div class="ec-line"><div class="code"><span class="indent"><span style="--0:#d6deeb;--1:#403f53">                      </span></span><span style="--0:#d6deeb;--1:#403f53">sizes, supersessions, question ground truth)</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">render.json           (v2) written by the render step: render model, prompt version, skeleton hash</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">review.json           (v2) the human-review record for a stratified sample of the questions</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="manifest.json         corpus_version, chunking, notes in ingest order (id, reference_time, and in v2                      origin + cites), supersedes relations (explicit supersession only)notes/<id>.md         one markdown note per manifest entryquestions.jsonl       one question per linequestions.meta.json   {&#x22;questions_version&#x22;: &#x22;...&#x22;}scenario.json         (v2) the generator input: seed and quotasskeleton.json         (v2) generated: everything except the prose (facts, origins, citations,                      sizes, supersessions, question ground truth)render.json           (v2) written by the render step: render model, prompt version, skeleton hashreview.json           (v2) the human-review record for a stratified sample of the questions"><div></div></button></div></figure></div>
 <p>Note ids are lowercase slugs (<code dir="auto">[a-z0-9-]</code>) because they double as the file names qmd indexes.
 <code dir="auto">scenario.json</code>, <code dir="auto">skeleton.json</code>, <code dir="auto">render.json</code> and <code dir="auto">review.json</code> are not part of the corpus or question hashes.</p>
@@ -438,52 +423,52 @@ superseding a primary note.</p>
 </li>
 <li>
 <p><strong>Questions</strong> (target and minimum 30 per category):</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Category</th><th>Count</th><th>What it asks</th></tr></thead><tbody><tr><td><code dir="auto">direct</code></td><td>40</td><td>A fact stated in one note. 6 are about a clipped article’s figure.</td></tr><tr><td><code dir="auto">paraphrase</code></td><td>40</td><td>The same kind of fact, asked without lexical overlap with the source (see below).</td></tr><tr><td><code dir="auto">temporal</code></td><td>40</td><td>The current value of a revised decision (20 chains end in an explicit supersession, 20 in an implicit contradiction; 14 are re-asked with different wording).</td></tr><tr><td><code dir="auto">answer</code></td><td>30</td><td>A fact with a key-fact <code dir="auto">evidence</code> entry for grounded judging; the filed answer is a gain-1 relevant note for half of them.</td></tr><tr><td><code dir="auto">multi-hop</code></td><td>30</td><td>Needs two notes: a project’s supplier then the supplier’s attribute (15), or compare two projects’ budgets (15).</td></tr><tr><td><code dir="auto">passage</code></td><td>30</td><td>One fact buried in a paragraph of a long note, always beyond the note’s first chunk, with the key fact as <code dir="auto">evidence</code>.</td></tr><tr><td><code dir="auto">negative</code></td><td>34</td><td>No note answers. 17 ask about an entity that does not exist but is named like ones that do (<code dir="auto">Cedar Labs</code> beside <code dir="auto">Cedar Core</code>); 17 ask a real entity for an attribute its kind never has.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Count</th>
+<th>What it asks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">direct</code></td>
+<td>40</td>
+<td>A fact stated in one note. 6 are about a clipped article’s figure.</td>
+</tr>
+<tr>
+<td><code dir="auto">paraphrase</code></td>
+<td>40</td>
+<td>The same kind of fact, asked without lexical overlap with the source (see below).</td>
+</tr>
+<tr>
+<td><code dir="auto">temporal</code></td>
+<td>40</td>
+<td>The current value of a revised decision (20 chains end in an explicit supersession, 20 in an implicit contradiction; 14 are re-asked with different wording).</td>
+</tr>
+<tr>
+<td><code dir="auto">answer</code></td>
+<td>30</td>
+<td>A fact with a key-fact <code dir="auto">evidence</code> entry for grounded judging; the filed answer is a gain-1 relevant note for half of them.</td>
+</tr>
+<tr>
+<td><code dir="auto">multi-hop</code></td>
+<td>30</td>
+<td>Needs two notes: a project’s supplier then the supplier’s attribute (15), or compare two projects’ budgets (15).</td>
+</tr>
+<tr>
+<td><code dir="auto">passage</code></td>
+<td>30</td>
+<td>One fact buried in a paragraph of a long note, always beyond the note’s first chunk, with the key fact as <code dir="auto">evidence</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">negative</code></td>
+<td>34</td>
+<td>No note answers. 17 ask about an entity that does not exist but is named like ones that do (<code dir="auto">Cedar Labs</code> beside <code dir="auto">Cedar Core</code>); 17 ask a real entity for an attribute its kind never has.</td>
+</tr>
+</tbody>
+</table>
 <p>At 244 questions a single question moves recall by at most 0.0125 in aggregate (v1: 0.025).</p>
 </li>
 </ul>
@@ -596,48 +581,48 @@ cassette is keyed by prompt. Record a fresh one before relying on a v2 replay ag
 service. The latest recorded runs (E16, E17 and the 0.24.0 release check) extracted live.</p>
 <div class="sl-heading-wrapper level-h3"><h3 id="question-format">Question format</h3><a class="sl-anchor-link" href="#question-format"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Question format”</span></a></div>
 <div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="json"><code><div class="ec-line"><div class="code"><span style="--0:#D6DEEB;--1:#403F53">{</span><span style="--0:#7FDBCA;--1:#096E72">"id"</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#C789D6;--1:#7C5686">temporal-01</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#D6DEEB;--1:#403F53">, </span><span style="--0:#7FDBCA;--1:#096E72">"category"</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#C789D6;--1:#7C5686">temporal</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#D6DEEB;--1:#403F53">, </span><span style="--0:#7FDBCA;--1:#096E72">"text"</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#C789D6;--1:#7C5686">Which company hosts the booking API?</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#D6DEEB;--1:#403F53">,</span></div></div><div class="ec-line"><div class="code"><span class="indent"> </span><span style="--0:#7FDBCA;--1:#096E72">"relevant_notes"</span><span style="--0:#D6DEEB;--1:#403F53">: [{</span><span style="--0:#7FDBCA;--1:#096E72">"note"</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#C789D6;--1:#7C5686">decision-hosting-tern</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#D6DEEB;--1:#403F53">, </span><span style="--0:#7FDBCA;--1:#096E72">"gain"</span><span style="--0:#D6DEEB;--1:#403F53">: </span><span style="--0:#F78C6C;--1:#AA0982">2</span><span style="--0:#D6DEEB;--1:#403F53">}],</span></div></div><div class="ec-line"><div class="code"><span class="indent"> </span><span style="--0:#7FDBCA;--1:#096E72">"current"</span><span style="--0:#D6DEEB;--1:#403F53">: [</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#C789D6;--1:#7C5686">decision-hosting-tern</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#D6DEEB;--1:#403F53">], </span><span style="--0:#7FDBCA;--1:#096E72">"stale"</span><span style="--0:#D6DEEB;--1:#403F53">: [</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#C789D6;--1:#7C5686">decision-hosting-harbor</span><span style="--0:#D9F5DD;--1:#111111">"</span><span style="--0:#D6DEEB;--1:#403F53">]}</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="{&#x22;id&#x22;: &#x22;temporal-01&#x22;, &#x22;category&#x22;: &#x22;temporal&#x22;, &#x22;text&#x22;: &#x22;Which company hosts the booking API?&#x22;, &#x22;relevant_notes&#x22;: [{&#x22;note&#x22;: &#x22;decision-hosting-tern&#x22;, &#x22;gain&#x22;: 2}], &#x22;current&#x22;: [&#x22;decision-hosting-tern&#x22;], &#x22;stale&#x22;: [&#x22;decision-hosting-harbor&#x22;]}"><div></div></button></div></figure></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Field</th><th>Rules</th></tr></thead><tbody><tr><td><code dir="auto">id</code></td><td>Required, unique. Every load error names it.</td></tr><tr><td><code dir="auto">category</code></td><td>Exactly one of <code dir="auto">direct</code>, <code dir="auto">paraphrase</code>, <code dir="auto">temporal</code>, <code dir="auto">answer</code>, <code dir="auto">multi-hop</code>, <code dir="auto">passage</code>, <code dir="auto">negative</code>.</td></tr><tr><td><code dir="auto">text</code></td><td>The query, verbatim.</td></tr><tr><td><code dir="auto">relevant_notes</code></td><td><code dir="auto">[{note, gain}]</code>, <code dir="auto">gain</code> 1–3 (default 1). Notes must exist in the manifest. Empty only with <code dir="auto">"negative": true</code>.</td></tr><tr><td><code dir="auto">negative</code></td><td><code dir="auto">true</code> for a question no note answers. Scored on false-positive rate. Required with category <code dir="auto">negative</code>; v1 uses <code dir="auto">direct</code> plus the flag, which still loads.</td></tr><tr><td><code dir="auto">evidence</code></td><td><strong>Answer and passage questions only.</strong> Required on answer questions; a passage question has exactly one. <code dir="auto">[{note, key_fact}]</code>: <code dir="auto">key_fact</code> is a short sentence the judge checks against returned text. The note must be in <code dir="auto">relevant_notes</code>.</td></tr><tr><td><code dir="auto">current</code> / <code dir="auto">stale</code></td><td><strong>Temporal questions only</strong>, both required. <code dir="auto">current</code> ⊆ <code dir="auto">relevant_notes</code>; <code dir="auto">stale</code> must not be relevant. The question is the ground truth: the loader does <strong>not</strong> require the manifest to record a supersession for the pair (v1 happens to record every pair; v2 deliberately leaves about half unrecorded, the “plain later note” case).</td></tr><tr><td><code dir="auto">multi-hop</code></td><td>At least two <code dir="auto">relevant_notes</code>; both facts are required. Partial coverage scores below full coverage under graded gain.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Rules</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">id</code></td>
+<td>Required, unique. Every load error names it.</td>
+</tr>
+<tr>
+<td><code dir="auto">category</code></td>
+<td>Exactly one of <code dir="auto">direct</code>, <code dir="auto">paraphrase</code>, <code dir="auto">temporal</code>, <code dir="auto">answer</code>, <code dir="auto">multi-hop</code>, <code dir="auto">passage</code>, <code dir="auto">negative</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">text</code></td>
+<td>The query, verbatim.</td>
+</tr>
+<tr>
+<td><code dir="auto">relevant_notes</code></td>
+<td><code dir="auto">[{note, gain}]</code>, <code dir="auto">gain</code> 1–3 (default 1). Notes must exist in the manifest. Empty only with <code dir="auto">"negative": true</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">negative</code></td>
+<td><code dir="auto">true</code> for a question no note answers. Scored on false-positive rate. Required with category <code dir="auto">negative</code>; v1 uses <code dir="auto">direct</code> plus the flag, which still loads.</td>
+</tr>
+<tr>
+<td><code dir="auto">evidence</code></td>
+<td><strong>Answer and passage questions only.</strong> Required on answer questions; a passage question has exactly one. <code dir="auto">[{note, key_fact}]</code>: <code dir="auto">key_fact</code> is a short sentence the judge checks against returned text. The note must be in <code dir="auto">relevant_notes</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">current</code> / <code dir="auto">stale</code></td>
+<td><strong>Temporal questions only</strong>, both required. <code dir="auto">current</code> ⊆ <code dir="auto">relevant_notes</code>; <code dir="auto">stale</code> must not be relevant. The question is the ground truth: the loader does <strong>not</strong> require the manifest to record a supersession for the pair (v1 happens to record every pair; v2 deliberately leaves about half unrecorded, the “plain later note” case).</td>
+</tr>
+<tr>
+<td><code dir="auto">multi-hop</code></td>
+<td>At least two <code dir="auto">relevant_notes</code>; both facts are required. Partial coverage scores below full coverage under graded gain.</td>
+</tr>
+</tbody>
+</table>
 <p>Manifest note entries may also carry <code dir="auto">origin</code> (<code dir="auto">primary</code>, <code dir="auto">external</code>, <code dir="auto">derived</code>, <code dir="auto">answer</code>) and
 <code dir="auto">cites</code> (earlier notes a <code dir="auto">derived</code> page restates; required on <code dir="auto">derived</code>, optional on <code dir="auto">answer</code>,
 invalid elsewhere). The loader rejects an unknown origin, a citation of a missing or later note,
@@ -676,96 +661,96 @@ directory fails with exit 2, naming the path, before anything is built or spent.
 prints its note count, size mix, origin counts, per-category question counts and both hashes.</p>
 <p>Or directly:</p>
 <div class="expressive-code"><figure class="frame is-terminal not-content"><figcaption class="header"><span class="title"></span><span class="sr-only">Terminal window</span></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#82AAFF;--1:#3B61B0">target/release/lcg-eval</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">retrieval</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--service-bin</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">target/release/liminis-context-graph</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--embedder-http</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">http://127.0.0.1:8080</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--k</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">10</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--out</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">retrieval-report</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="target/release/lcg-eval retrieval \  --service-bin target/release/liminis-context-graph \  --embedder-http http://127.0.0.1:8080 \  --k 10 --out retrieval-report"><div></div></button></div></figure></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Flag</th><th>Meaning</th></tr></thead><tbody><tr><td><code dir="auto">--corpus &#x3C;DIR></code></td><td>Fixture directory (default <code dir="auto">crates/eval/fixtures/retrieval</code>, v1; the full corpus is <code dir="auto">crates/eval/fixtures/retrieval-v2</code>).</td></tr><tr><td><code dir="auto">--k &#x3C;N></code></td><td>Shared cut-off, 1–100 (default 10).</td></tr><tr><td><code dir="auto">--configs &#x3C;LIST></code></td><td>Comma-separated subset of the 16 accepted configuration ids. The default is the 6 default-run ids: <code dir="auto">lcg-passages</code>, <code dir="auto">lcg-passages-variants</code>, <code dir="auto">lcg-entities-facts</code>, <code dir="auto">qmd</code>, <code dir="auto">qmd-rerank</code> and <code dir="auto">lcg-entities-facts-belief</code>. The other 10 are opt-in, as described in <a href="#what-it-measures">What it measures</a> and <a href="#comparing-the-passage-stages-rerank-and-query-expansion">Comparing the passage stages</a>.</td></tr><tr><td><code dir="auto">--service-bin</code>, <code dir="auto">--embedder-http/--embedder-uds</code>, <code dir="auto">--extractor-http/--extractor-uds</code>, <code dir="auto">--reranker-http/--reranker-uds</code>, <code dir="auto">--expander-http/--expander-uds</code></td><td>How the spawned LCG service is configured.</td></tr><tr><td><code dir="auto">--embedding-profile &#x3C;LIST></code></td><td>Embedding <a href="../configuration/#embedding-instruction-profiles">instruction profile(s)</a> to measure, e.g. <code dir="auto">none,bge-v1.5</code>. See <a href="#comparing-embedding-profiles">Comparing embedding profiles</a>.</td></tr><tr><td><code dir="auto">--replay-cassette &#x3C;PATH></code> / <code dir="auto">--record-cassette &#x3C;PATH></code></td><td>Replay or record ingest extraction (<a href="../testing-and-evaluation/#recordreplay-cassettes">cassettes</a>) for a free, repeatable LCG ingest.</td></tr><tr><td><code dir="auto">--ingest-concurrency &#x3C;N></code></td><td>Keep up to N <code dir="auto">knowledge_process_chunk</code> calls in flight during ingest (integer ≥ 1, default 1 — sequential, unchanged). Each call has its own socket connection. Applies to every embedding profile’s ingest. Forced to 1 under <code dir="auto">--replay-cassette</code>, unless <code dir="auto">--ordered-ingest</code> is given. See <a href="#ingest-concurrency">Ingest concurrency</a>.</td></tr><tr><td><code dir="auto">--ordered-ingest</code></td><td>Ingest through <code dir="auto">knowledge_process_batch</code>. Up to <code dir="auto">--ingest-concurrency</code> chunks extract at once, but they commit in manifest order, so the graph is the N = 1 graph and a cassette may replay at N > 1. A replay fails on any cassette miss. See <a href="#ordered-ingest-1006">Ordered ingest</a>.</td></tr><tr><td><code dir="auto">--ordered-batch-size &#x3C;N></code></td><td>Chunk items per <code dir="auto">knowledge_process_batch</code> call (integer ≥ 1, default 128).</td></tr><tr><td><code dir="auto">--ontology &#x3C;FILE></code>, <code dir="auto">--ontology-mode open|strict</code>, <code dir="auto">--keep-workspace &#x3C;DIR></code></td><td>Ingest under an ontology and keep the workspace for <code dir="auto">graph-integrity</code> and <code dir="auto">graph-qa</code>; see <a href="#ingesting-under-an-ontology-and-keeping-the-workspace-821">Ingesting under an ontology and keeping the workspace</a>.</td></tr><tr><td><code dir="auto">--anthropic-base-url</code>, <code dir="auto">--anthropic-endpoint</code></td><td>The judge’s model provider; see <a href="#model-provider-judge-planner-reader">Model provider</a>.</td></tr><tr><td><code dir="auto">--qmd-bin</code>, <code dir="auto">--qmd-index</code></td><td>qmd executable and named index. The default index name includes the corpus hash (<code dir="auto">lcg-eval-&#x3C;corpus_version>-&#x3C;hash8></code>), so a changed corpus gets a fresh index. qmd keeps a collection’s original directory: if you pass your own <code dir="auto">--qmd-index</code> and reuse it after changing <code dir="auto">--corpus</code> or editing notes, the run warns, and you must remove the old collection or pick a new name.</td></tr><tr><td><code dir="auto">--judge-model</code>, <code dir="auto">--judge-cache</code>, <code dir="auto">--no-grounded</code></td><td>Grounded-evidence judge (needs <code dir="auto">ANTHROPIC_API_KEY</code>); verdicts are cached so re-runs cost nothing. Without a key the grounded columns are <strong>skipped</strong>, not zero.</td></tr><tr><td><code dir="auto">--out &#x3C;DIR></code></td><td>Write <code dir="auto">report.md</code> and <code dir="auto">report.json</code> (and <code dir="auto">compare.md</code> / <code dir="auto">ranked.jsonl</code> when those flags are used). A stale <code dir="auto">compare.md</code> or <code dir="auto">ranked.jsonl</code> left by an earlier run in the same directory is removed first, so the directory never mixes runs.</td></tr><tr><td><code dir="auto">--compare &#x3C;FILE></code></td><td>Compare against an earlier <code dir="auto">report.json</code>; see <a href="#comparing-two-runs">Comparing two runs</a>.</td></tr><tr><td><code dir="auto">--strict</code></td><td>With <code dir="auto">--compare</code>, also refuse a run whose soft inputs differ. Requires <code dir="auto">--compare</code>.</td></tr><tr><td><code dir="auto">--record-ranked</code></td><td>Write <code dir="auto">ranked.jsonl</code> beside the report; see <a href="#per-question-ranked-lists">Per-question ranked lists</a>. Requires <code dir="auto">--out</code>; refused with <code dir="auto">--private</code>.</td></tr><tr><td><code dir="auto">--bootstrap-seed &#x3C;N></code>, <code dir="auto">--bootstrap-resamples &#x3C;N></code></td><td>Confidence-interval settings (default seed 788, 10,000 resamples). Recorded in the report.</td></tr><tr><td><code dir="auto">--private</code></td><td>Private-notebook run; see below.</td></tr><tr><td><code dir="auto">--dry-run</code></td><td>Print the resolved plan and exit.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">--corpus &#x3C;DIR></code></td>
+<td>Fixture directory (default <code dir="auto">crates/eval/fixtures/retrieval</code>, v1; the full corpus is <code dir="auto">crates/eval/fixtures/retrieval-v2</code>).</td>
+</tr>
+<tr>
+<td><code dir="auto">--k &#x3C;N></code></td>
+<td>Shared cut-off, 1–100 (default 10).</td>
+</tr>
+<tr>
+<td><code dir="auto">--configs &#x3C;LIST></code></td>
+<td>Comma-separated subset of the 16 accepted configuration ids. The default is the 6 default-run ids: <code dir="auto">lcg-passages</code>, <code dir="auto">lcg-passages-variants</code>, <code dir="auto">lcg-entities-facts</code>, <code dir="auto">qmd</code>, <code dir="auto">qmd-rerank</code> and <code dir="auto">lcg-entities-facts-belief</code>. The other 10 are opt-in, as described in <a href="#what-it-measures">What it measures</a> and <a href="#comparing-the-passage-stages-rerank-and-query-expansion">Comparing the passage stages</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--service-bin</code>, <code dir="auto">--embedder-http/--embedder-uds</code>, <code dir="auto">--extractor-http/--extractor-uds</code>, <code dir="auto">--reranker-http/--reranker-uds</code>, <code dir="auto">--expander-http/--expander-uds</code></td>
+<td>How the spawned LCG service is configured.</td>
+</tr>
+<tr>
+<td><code dir="auto">--embedding-profile &#x3C;LIST></code></td>
+<td>Embedding <a href="../configuration/#embedding-instruction-profiles">instruction profile(s)</a> to measure, e.g. <code dir="auto">none,bge-v1.5</code>. See <a href="#comparing-embedding-profiles">Comparing embedding profiles</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--replay-cassette &#x3C;PATH></code> / <code dir="auto">--record-cassette &#x3C;PATH></code></td>
+<td>Replay or record ingest extraction (<a href="../testing-and-evaluation/#recordreplay-cassettes">cassettes</a>) for a free, repeatable LCG ingest.</td>
+</tr>
+<tr>
+<td><code dir="auto">--ingest-concurrency &#x3C;N></code></td>
+<td>Keep up to N <code dir="auto">knowledge_process_chunk</code> calls in flight during ingest (integer ≥ 1, default 1 — sequential, unchanged). Each call has its own socket connection. Applies to every embedding profile’s ingest. Forced to 1 under <code dir="auto">--replay-cassette</code>, unless <code dir="auto">--ordered-ingest</code> is given. See <a href="#ingest-concurrency">Ingest concurrency</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--ordered-ingest</code></td>
+<td>Ingest through <code dir="auto">knowledge_process_batch</code>. Up to <code dir="auto">--ingest-concurrency</code> chunks extract at once, but they commit in manifest order, so the graph is the N = 1 graph and a cassette may replay at N > 1. A replay fails on any cassette miss. See <a href="#ordered-ingest-1006">Ordered ingest</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--ordered-batch-size &#x3C;N></code></td>
+<td>Chunk items per <code dir="auto">knowledge_process_batch</code> call (integer ≥ 1, default 128).</td>
+</tr>
+<tr>
+<td><code dir="auto">--ontology &#x3C;FILE></code>, <code dir="auto">--ontology-mode open|strict</code>, <code dir="auto">--keep-workspace &#x3C;DIR></code></td>
+<td>Ingest under an ontology and keep the workspace for <code dir="auto">graph-integrity</code> and <code dir="auto">graph-qa</code>; see <a href="#ingesting-under-an-ontology-and-keeping-the-workspace-821">Ingesting under an ontology and keeping the workspace</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--anthropic-base-url</code>, <code dir="auto">--anthropic-endpoint</code></td>
+<td>The judge’s model provider; see <a href="#model-provider-judge-planner-reader">Model provider</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--qmd-bin</code>, <code dir="auto">--qmd-index</code></td>
+<td>qmd executable and named index. The default index name includes the corpus hash (<code dir="auto">lcg-eval-&#x3C;corpus_version>-&#x3C;hash8></code>), so a changed corpus gets a fresh index. qmd keeps a collection’s original directory: if you pass your own <code dir="auto">--qmd-index</code> and reuse it after changing <code dir="auto">--corpus</code> or editing notes, the run warns, and you must remove the old collection or pick a new name.</td>
+</tr>
+<tr>
+<td><code dir="auto">--judge-model</code>, <code dir="auto">--judge-cache</code>, <code dir="auto">--no-grounded</code></td>
+<td>Grounded-evidence judge (needs <code dir="auto">ANTHROPIC_API_KEY</code>); verdicts are cached so re-runs cost nothing. Without a key the grounded columns are <strong>skipped</strong>, not zero.</td>
+</tr>
+<tr>
+<td><code dir="auto">--out &#x3C;DIR></code></td>
+<td>Write <code dir="auto">report.md</code> and <code dir="auto">report.json</code> (and <code dir="auto">compare.md</code> / <code dir="auto">ranked.jsonl</code> when those flags are used). A stale <code dir="auto">compare.md</code> or <code dir="auto">ranked.jsonl</code> left by an earlier run in the same directory is removed first, so the directory never mixes runs.</td>
+</tr>
+<tr>
+<td><code dir="auto">--compare &#x3C;FILE></code></td>
+<td>Compare against an earlier <code dir="auto">report.json</code>; see <a href="#comparing-two-runs">Comparing two runs</a>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--strict</code></td>
+<td>With <code dir="auto">--compare</code>, also refuse a run whose soft inputs differ. Requires <code dir="auto">--compare</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--record-ranked</code></td>
+<td>Write <code dir="auto">ranked.jsonl</code> beside the report; see <a href="#per-question-ranked-lists">Per-question ranked lists</a>. Requires <code dir="auto">--out</code>; refused with <code dir="auto">--private</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--bootstrap-seed &#x3C;N></code>, <code dir="auto">--bootstrap-resamples &#x3C;N></code></td>
+<td>Confidence-interval settings (default seed 788, 10,000 resamples). Recorded in the report.</td>
+</tr>
+<tr>
+<td><code dir="auto">--private</code></td>
+<td>Private-notebook run; see below.</td>
+</tr>
+<tr>
+<td><code dir="auto">--dry-run</code></td>
+<td>Print the resolved plan and exit.</td>
+</tr>
+</tbody>
+</table>
 <p>The extraction backend for LCG ingestion (live Anthropic, a local OpenAI-compatible endpoint,
 or a cassette) and the ontology are whatever the spawned service uses; the report records the
 choice.</p>
@@ -844,44 +829,44 @@ Markdown report’s <code dir="auto">## Inputs</code> table shows the first 16),
 not use that input) and <code dir="auto">unknown</code> (it does, but its identity could not be determined). The existing
 <code dir="auto">meta.corpus_hash</code> / <code dir="auto">meta.questions_hash</code> are unchanged and are the first 16 hex of
 <code dir="auto">inputs.corpus</code> / <code dir="auto">inputs.questions</code>.</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Entry</th><th>What is digested</th></tr></thead><tbody><tr><td><code dir="auto">corpus</code>, <code dir="auto">questions</code></td><td>The fixture, with the same length-prefixed sha256 as <code dir="auto">meta.*_hash</code>.</td></tr><tr><td><code dir="auto">variants</code></td><td>Bytes of <code dir="auto">&#x3C;corpus>/query-variants.jsonl</code>; <code dir="auto">none</code> unless a <code dir="auto">*-variants</code> config ran.</td></tr><tr><td><code dir="auto">cassette</code></td><td>Bytes of the <code dir="auto">--replay-cassette</code> / <code dir="auto">--record-cassette</code> file (after ingest, so a recorded cassette is hashed once written); <code dir="auto">none</code> without one. The <code dir="auto">.meta.json</code> sidecar is not hashed.</td></tr><tr><td><code dir="auto">embedder_model</code></td><td>The model name, dimension and effective instruction profile the service reports in <code dir="auto">knowledge_status</code>, not the socket path or URL. <code dir="auto">unknown</code> when the service reports no model; <code dir="auto">none</code> for a qmd-only run. With several <code dir="auto">--embedding-profile</code> values, one digest over the sorted set, so profile order does not matter.</td></tr><tr><td><code dir="auto">extractor</code></td><td>A path-free identity: <code dir="auto">cassette-replay</code>, the endpoint with credentials stripped, or the service default. The cassette’s path and contents belong to <code dir="auto">cassette</code> alone.</td></tr><tr><td><code dir="auto">service_binary</code></td><td>Streamed sha256 of the resolved <code dir="auto">--service-bin</code> (a bare name is looked up on <code dir="auto">PATH</code>); the <code dir="auto">--version</code> string if the file cannot be read; else <code dir="auto">unknown</code>.</td></tr><tr><td><code dir="auto">service_env</code></td><td>The <code dir="auto">LCG_*</code> variables, and the legacy <code dir="auto">GRAPHITI_*</code> spellings the service still reads as fallbacks, in the spawned service’s <em>effective</em> environment (the inherited one after the eval’s own removals and settings, e.g. <code dir="auto">LCG_PASSAGE_*</code>, <code dir="auto">LCG_DB_PATH</code>). Names ending <code dir="auto">_API_KEY</code>, <code dir="auto">_TOKEN</code>, <code dir="auto">_SECRET</code> or <code dir="auto">_PASSWORD</code>, and names containing <code dir="auto">URL</code> or <code dir="auto">ENDPOINT</code>, contribute their name only, so no credential is hashed into a shared report (a changed key or URL is therefore not detected). <code dir="auto">LCG_REPLAY_LLM</code> / <code dir="auto">LCG_RECORD_LLM</code> are left to <code dir="auto">cassette</code> when <code dir="auto">--replay-cassette</code> / <code dir="auto">--record-cassette</code> set them; one inherited from the shell is digested like any other variable. <code dir="auto">service_env_names</code> lists the sorted names so a mismatch is explainable.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Entry</th>
+<th>What is digested</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">corpus</code>, <code dir="auto">questions</code></td>
+<td>The fixture, with the same length-prefixed sha256 as <code dir="auto">meta.*_hash</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">variants</code></td>
+<td>Bytes of <code dir="auto">&#x3C;corpus>/query-variants.jsonl</code>; <code dir="auto">none</code> unless a <code dir="auto">*-variants</code> config ran.</td>
+</tr>
+<tr>
+<td><code dir="auto">cassette</code></td>
+<td>Bytes of the <code dir="auto">--replay-cassette</code> / <code dir="auto">--record-cassette</code> file (after ingest, so a recorded cassette is hashed once written); <code dir="auto">none</code> without one. The <code dir="auto">.meta.json</code> sidecar is not hashed.</td>
+</tr>
+<tr>
+<td><code dir="auto">embedder_model</code></td>
+<td>The model name, dimension and effective instruction profile the service reports in <code dir="auto">knowledge_status</code>, not the socket path or URL. <code dir="auto">unknown</code> when the service reports no model; <code dir="auto">none</code> for a qmd-only run. With several <code dir="auto">--embedding-profile</code> values, one digest over the sorted set, so profile order does not matter.</td>
+</tr>
+<tr>
+<td><code dir="auto">extractor</code></td>
+<td>A path-free identity: <code dir="auto">cassette-replay</code>, the endpoint with credentials stripped, or the service default. The cassette’s path and contents belong to <code dir="auto">cassette</code> alone.</td>
+</tr>
+<tr>
+<td><code dir="auto">service_binary</code></td>
+<td>Streamed sha256 of the resolved <code dir="auto">--service-bin</code> (a bare name is looked up on <code dir="auto">PATH</code>); the <code dir="auto">--version</code> string if the file cannot be read; else <code dir="auto">unknown</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">service_env</code></td>
+<td>The <code dir="auto">LCG_*</code> variables, and the legacy <code dir="auto">GRAPHITI_*</code> spellings the service still reads as fallbacks, in the spawned service’s <em>effective</em> environment (the inherited one after the eval’s own removals and settings, e.g. <code dir="auto">LCG_PASSAGE_*</code>, <code dir="auto">LCG_DB_PATH</code>). Names ending <code dir="auto">_API_KEY</code>, <code dir="auto">_TOKEN</code>, <code dir="auto">_SECRET</code> or <code dir="auto">_PASSWORD</code>, and names containing <code dir="auto">URL</code> or <code dir="auto">ENDPOINT</code>, contribute their name only, so no credential is hashed into a shared report (a changed key or URL is therefore not detected). <code dir="auto">LCG_REPLAY_LLM</code> / <code dir="auto">LCG_RECORD_LLM</code> are left to <code dir="auto">cassette</code> when <code dir="auto">--replay-cassette</code> / <code dir="auto">--record-cassette</code> set them; one inherited from the shell is digested like any other variable. <code dir="auto">service_env_names</code> lists the sorted names so a mismatch is explainable.</td>
+</tr>
+</tbody>
+</table>
 <p><code dir="auto">--private</code> runs record the digests too: they are hashes, not content.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="comparing-two-runs">Comparing two runs</h2><a class="sl-anchor-link" href="#comparing-two-runs"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Comparing two runs”</span></a></div>
 <div class="expressive-code"><figure class="frame is-terminal not-content"><figcaption class="header"><span class="title"></span><span class="sr-only">Terminal window</span></figcaption><pre data-language="sh"><code><div class="ec-line"><div class="code"><span style="--0:#82AAFF;--1:#3B61B0">lcg-eval</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">retrieval</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--corpus</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">crates/eval/fixtures/retrieval-v2</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">...</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--out</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">run-b</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--compare</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">run-a/report.json</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="lcg-eval retrieval --corpus crates/eval/fixtures/retrieval-v2 ... --out run-b --compare run-a/report.json"><div></div></button></div></figure></div>
@@ -889,27 +874,27 @@ not use that input) and <code dir="auto">unknown</code> (it does, but its identi
 writes this run’s <code dir="auto">report.md</code> / <code dir="auto">report.json</code>, and then judges comparability (so a refusal never
 discards a finished run). It prints per-config and per-category nDCG@k deltas, and writes them to
 <code dir="auto">compare.md</code> beside the report when <code dir="auto">--out</code> is set.</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Kind</th><th>Inputs</th><th>When they differ</th></tr></thead><tbody><tr><td>Hard</td><td><code dir="auto">inputs.corpus</code>, <code dir="auto">inputs.questions</code>, <code dir="auto">k</code></td><td>Exit 2 naming <strong>every</strong> differing hard input. No deltas are printed and no <code dir="auto">compare.md</code> is written.</td></tr><tr><td>Soft</td><td><code dir="auto">variants</code>, <code dir="auto">cassette</code>, <code dir="auto">embedder_model</code>, <code dir="auto">extractor</code>, <code dir="auto">service_binary</code>, <code dir="auto">service_env</code>, <code dir="auto">meta.lcg_build</code> (the service build), <code dir="auto">meta.ontology_hash</code></td><td>The deltas are printed under a banner listing each changed input. With <code dir="auto">--strict</code>, exit 2 instead.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Inputs</th>
+<th>When they differ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hard</td>
+<td><code dir="auto">inputs.corpus</code>, <code dir="auto">inputs.questions</code>, <code dir="auto">k</code></td>
+<td>Exit 2 naming <strong>every</strong> differing hard input. No deltas are printed and no <code dir="auto">compare.md</code> is written.</td>
+</tr>
+<tr>
+<td>Soft</td>
+<td><code dir="auto">variants</code>, <code dir="auto">cassette</code>, <code dir="auto">embedder_model</code>, <code dir="auto">extractor</code>, <code dir="auto">service_binary</code>, <code dir="auto">service_env</code>, <code dir="auto">meta.lcg_build</code> (the service build), <code dir="auto">meta.ontology_hash</code></td>
+<td>The deltas are printed under a banner listing each changed input. With <code dir="auto">--strict</code>, exit 2 instead.</td>
+</tr>
+</tbody>
+</table>
 <p><code dir="auto">none</code> equals <code dir="auto">none</code>. <code dir="auto">unknown</code> against a known value is a difference; <code dir="auto">unknown</code> against <code dir="auto">unknown</code> is
 a gap rather than a change, except under <code dir="auto">--strict</code>, where an unidentifiable input always counts as a
 mismatch. A config (or category) present in one report only, or skipped in one, shows <code dir="auto">n/a</code> for the
@@ -955,32 +940,32 @@ question set are within noise; read them with the confidence caveats above.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="comparing-the-passage-stages-rerank-and-query-expansion">Comparing the passage stages (rerank and query expansion)</h2><a class="sl-anchor-link" href="#comparing-the-passage-stages-rerank-and-query-expansion"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Comparing the passage stages (rerank and query expansion)”</span></a></div>
 <p>Four opt-in configurations measure the optional stages of <code dir="auto">knowledge_search_passages</code>
 (<a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/0796-passage-rerank-and-query-expansion.md">ADR-0796</a>); each is switchable and measured on its own:</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Config</th><th>Stages</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages-rerank</code></td><td>rerank only</td></tr><tr><td><code dir="auto">lcg-passages-expand</code></td><td>query expansion only</td></tr><tr><td><code dir="auto">lcg-passages-belief-rerank</code></td><td>rerank over a belief-aware first stage (<code dir="auto">belief_aware: true</code> with <code dir="auto">rerank: true</code>)</td></tr><tr><td><code dir="auto">lcg-passages-expand-rerank</code></td><td>expansion, RRF fusion, then rerank</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Config</th>
+<th>Stages</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages-rerank</code></td>
+<td>rerank only</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-expand</code></td>
+<td>query expansion only</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief-rerank</code></td>
+<td>rerank over a belief-aware first stage (<code dir="auto">belief_aware: true</code> with <code dir="auto">rerank: true</code>)</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-expand-rerank</code></td>
+<td>expansion, RRF fusion, then rerank</td>
+</tr>
+</tbody>
+</table>
 <p>Since #806 <code dir="auto">lcg-passages</code> is the shipped belief-aware default, while <code dir="auto">lcg-passages-rerank</code>, <code dir="auto">-expand</code> and
 <code dir="auto">-expand-rerank</code> pin a raw cosine first stage (<code dir="auto">belief_aware: false</code>); <code dir="auto">lcg-passages-raw</code> is the matching
 un-staged baseline and <code dir="auto">lcg-passages-belief-rerank</code> is the stage over the belief-aware first stage. The
@@ -1078,28 +1063,28 @@ the report will say so.</p>
 <p>Graph-shaped questions are answered from a graph extracted under an ontology, and graph-quality
 tools (<code dir="auto">graph-integrity</code>, <code dir="auto">graph-qa</code>) read an ingested workspace. <code dir="auto">lcg-eval retrieval</code> does both:</p>
 <div class="expressive-code"><figure class="frame is-terminal not-content"><figcaption class="header"><span class="title"></span><span class="sr-only">Terminal window</span></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#82AAFF;--1:#3B61B0">target/release/lcg-eval</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">retrieval</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--corpus</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">crates/eval/fixtures/retrieval-v2</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--ontology</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">crates/eval/fixtures/retrieval-v2/ontology-v3.1.yaml</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--keep-workspace</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">~/lcg-ws/v2-onto31</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--embedder-uds</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">&#x3C;socket></span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--record-cassette</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">~/lcg-ws/v2-onto31.cassette.jsonl</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="target/release/lcg-eval retrieval --corpus crates/eval/fixtures/retrieval-v2 \  --ontology crates/eval/fixtures/retrieval-v2/ontology-v3.1.yaml \  --keep-workspace ~/lcg-ws/v2-onto31 \  --embedder-uds <socket> --record-cassette ~/lcg-ws/v2-onto31.cassette.jsonl"><div></div></button></div></figure></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Flag</th><th>Meaning</th></tr></thead><tbody><tr><td><code dir="auto">--ontology &#x3C;FILE></code></td><td>Every extraction call is constrained by this ontology. It is written into the workspace as <code dir="auto">.lcg/ontology.yaml</code>, which is where the service reads it.</td></tr><tr><td><code dir="auto">--ontology-mode open|strict</code></td><td>The mode applied to the ontology (default <code dir="auto">strict</code>, as in the extraction eval). It needs <code dir="auto">--ontology</code>. The mode is part of the ontology hash.</td></tr><tr><td><code dir="auto">--keep-workspace &#x3C;DIR></code></td><td>After the run, the service is shut down gracefully (<code dir="auto">knowledge_close</code>) and the ingested workspace (DB, WAL, ontology) is moved to <code dir="auto">DIR</code>, with an <code dir="auto">lcg-eval-workspace.json</code> manifest. <code dir="auto">DIR</code> must not exist or must be empty. It takes one <code dir="auto">--embedding-profile</code> at most, and needs at least one <code dir="auto">lcg-*</code> config in <code dir="auto">--configs</code> (a qmd-only run ingests nothing into LCG). Without the flag the temporary workspace is removed, as before.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">--ontology &#x3C;FILE></code></td>
+<td>Every extraction call is constrained by this ontology. It is written into the workspace as <code dir="auto">.lcg/ontology.yaml</code>, which is where the service reads it.</td>
+</tr>
+<tr>
+<td><code dir="auto">--ontology-mode open|strict</code></td>
+<td>The mode applied to the ontology (default <code dir="auto">strict</code>, as in the extraction eval). It needs <code dir="auto">--ontology</code>. The mode is part of the ontology hash.</td>
+</tr>
+<tr>
+<td><code dir="auto">--keep-workspace &#x3C;DIR></code></td>
+<td>After the run, the service is shut down gracefully (<code dir="auto">knowledge_close</code>) and the ingested workspace (DB, WAL, ontology) is moved to <code dir="auto">DIR</code>, with an <code dir="auto">lcg-eval-workspace.json</code> manifest. <code dir="auto">DIR</code> must not exist or must be empty. It takes one <code dir="auto">--embedding-profile</code> at most, and needs at least one <code dir="auto">lcg-*</code> config in <code dir="auto">--configs</code> (a qmd-only run ingests nothing into LCG). Without the flag the temporary workspace is removed, as before.</td>
+</tr>
+</tbody>
+</table>
 <p><strong>The ontology hash.</strong> The report records the ontology’s hash and mode in its Reproduction block
 and in <code dir="auto">meta.ontology_hash</code> / <code dir="auto">meta.ontology_mode</code>. It is <code dir="auto">lcg_core::ontology::content_hash</code>, the
 hash LCG already computes; a run without an ontology records <code dir="auto">none</code>. The value is the one the
@@ -1128,32 +1113,32 @@ embedder would make the stored vectors incomparable and the numbers silently mea
 <div class="sl-heading-wrapper level-h2"><h2 id="model-provider-judge-planner-reader">Model provider (judge, planner, reader)</h2><a class="sl-anchor-link" href="#model-provider-judge-planner-reader"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Model provider (judge, planner, reader)”</span></a></div>
 <p>The retrieval judge, the extraction judge and graph-qa’s planner and reader all call an
 Anthropic-compatible Messages endpoint. They resolve it the way the service does (ADR-0346):</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Setting</th><th>Meaning</th></tr></thead><tbody><tr><td><code dir="auto">--anthropic-base-url &#x3C;URL></code> / <code dir="auto">ANTHROPIC_BASE_URL</code></td><td>Base URL; <code dir="auto">/v1/messages</code> is appended. Use this for the local subscription bridge or a gateway.</td></tr><tr><td><code dir="auto">--anthropic-endpoint &#x3C;URL></code> / <code dir="auto">LCG_ANTHROPIC_ENDPOINT</code></td><td>The full endpoint, used verbatim.</td></tr><tr><td><code dir="auto">ANTHROPIC_API_KEY</code></td><td>Sent as <code dir="auto">x-api-key</code>.</td></tr><tr><td><code dir="auto">ANTHROPIC_AUTH_TOKEN</code></td><td>Sent as <code dir="auto">Authorization: Bearer</code> when a base URL or endpoint is configured.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">--anthropic-base-url &#x3C;URL></code> / <code dir="auto">ANTHROPIC_BASE_URL</code></td>
+<td>Base URL; <code dir="auto">/v1/messages</code> is appended. Use this for the local subscription bridge or a gateway.</td>
+</tr>
+<tr>
+<td><code dir="auto">--anthropic-endpoint &#x3C;URL></code> / <code dir="auto">LCG_ANTHROPIC_ENDPOINT</code></td>
+<td>The full endpoint, used verbatim.</td>
+</tr>
+<tr>
+<td><code dir="auto">ANTHROPIC_API_KEY</code></td>
+<td>Sent as <code dir="auto">x-api-key</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">ANTHROPIC_AUTH_TOKEN</code></td>
+<td>Sent as <code dir="auto">Authorization: Bearer</code> when a base URL or endpoint is configured.</td>
+</tr>
+</tbody>
+</table>
 <p>Any one of these enables the judge, so a bridge that needs no credential needs no dummy key. The
 flags are on <code dir="auto">retrieval</code> and <code dir="auto">graph-qa</code>; the extraction eval reads the environment variables.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="graph-question-answering-graph-qa-821">Graph question answering (<code dir="auto">graph-qa</code>, #821)</h2><a class="sl-anchor-link" href="#graph-question-answering-graph-qa-821"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Graph question answering (graph-qa, #821)”</span></a></div>
@@ -1188,27 +1173,27 @@ introduced two project owners the skeleton does not contain, both in <code dir="
 that reads the corpus correctly returns them, and gold derived from the skeleton alone would score
 that as a precision loss. <code dir="auto">crates/eval/fixtures/retrieval-v2/prose-facts.json</code> records such facts
 (<code dir="auto">entity</code>, <code dir="auto">attribute</code>, <code dir="auto">value</code>, <code dir="auto">notes</code>, <code dir="auto">status</code>) and <code dir="auto">retrieval-gen</code> reads it:</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th><code dir="auto">status</code></th><th>Meaning</th><th>Effect</th></tr></thead><tbody><tr><td><code dir="auto">stated</code></td><td>The prose states it unambiguously.</td><td>Treated as a skeleton fact when deriving <code dir="auto">answers</code> for the list (<code dir="auto">owned-by</code>), join (<code dir="auto">projects-by-owner-city</code>) and inverse (<code dir="auto">projects-of-reports</code>) questions.</td></tr><tr><td><code dir="auto">ambiguous</code></td><td>The wording supports it but does not settle it.</td><td>Added to the question’s <code dir="auto">optional_answers</code>, not <code dir="auto">answers</code>.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th><code dir="auto">status</code></th>
+<th>Meaning</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">stated</code></td>
+<td>The prose states it unambiguously.</td>
+<td>Treated as a skeleton fact when deriving <code dir="auto">answers</code> for the list (<code dir="auto">owned-by</code>), join (<code dir="auto">projects-by-owner-city</code>) and inverse (<code dir="auto">projects-of-reports</code>) questions.</td>
+</tr>
+<tr>
+<td><code dir="auto">ambiguous</code></td>
+<td>The wording supports it but does not settle it.</td>
+<td>Added to the question’s <code dir="auto">optional_answers</code>, not <code dir="auto">answers</code>.</td>
+</tr>
+</tbody>
+</table>
 <p>The initial entries are <em>Telemetry clean-up</em> (Owner: Marcus Haddad, <code dir="auto">stated</code>: “will continue with
 Marcus Haddad as owner”) and <em>Routing handover</em> (Owner: Priya Varga, <code dir="auto">ambiguous</code>: “led by”). They
 change <code dir="auto">answers</code> on g072, g109 and i014 and <code dir="auto">optional_answers</code> on i013, and nothing else. <code dir="auto">hops</code> stay
@@ -1241,87 +1226,87 @@ MT19937) so the E13 set matches the probe exactly.</p>
 <div class="expressive-code"><figure class="frame is-terminal not-content"><figcaption class="header"><span class="title"></span><span class="sr-only">Terminal window</span></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#82AAFF;--1:#3B61B0">target/release/lcg-eval</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">graph-qa</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--workspace</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">~/lcg-ws/v2-onto31</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--embedder-uds</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">&#x3C;socket></span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--plans</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">crates/eval/fixtures/retrieval-v2/e13-v5-plans.json</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">\</span></div></div><div class="ec-line"><div class="code"><span class="indent">  </span><span style="--0:#82AAFF;--1:#3B61B0">--runners</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">passages,passages-belief-rerank,walk,route</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--out</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">/tmp/graph-qa</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="target/release/lcg-eval graph-qa --workspace ~/lcg-ws/v2-onto31 --embedder-uds <socket> \  --plans crates/eval/fixtures/retrieval-v2/e13-v5-plans.json \  --runners passages,passages-belief-rerank,walk,route --out /tmp/graph-qa"><div></div></button></div></figure></div>
 <p>The workspace is <strong>copied</strong> to a temporary directory and the service runs on the copy. The
 workspace itself, including its WAL, is never modified.</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead><tbody><tr><td><code dir="auto">--workspace &#x3C;DIR></code></td><td>required</td><td>An ingested workspace (for example from <code dir="auto">retrieval --keep-workspace</code>). A free-form workspace is allowed; the report records which kind it is.</td></tr><tr><td><code dir="auto">--corpus &#x3C;DIR></code></td><td><code dir="auto">crates/eval/fixtures/retrieval-v2</code></td><td>The fixture; <code dir="auto">qmd</code> reads its notes.</td></tr><tr><td><code dir="auto">--questions &#x3C;FILE></code></td><td><code dir="auto">&#x3C;corpus>/graph-questions.jsonl</code></td><td>The question set.</td></tr><tr><td><code dir="auto">--runners &#x3C;LIST></code></td><td><code dir="auto">passages,walk,route</code></td><td>Any of <code dir="auto">passages</code>, <code dir="auto">passages-belief-rerank</code>, <code dir="auto">qmd</code>, <code dir="auto">walk</code>, <code dir="auto">route</code>.</td></tr><tr><td><code dir="auto">--plans &#x3C;FILE></code></td><td>none</td><td>Recorded plans, used instead of planner calls for the questions they cover.</td></tr><tr><td><code dir="auto">--plans-only</code></td><td>off</td><td>Never call the planner. A question with no recorded plan fails the run before any reader call (exit 4).</td></tr><tr><td><code dir="auto">--allow-reader-errors</code></td><td>off</td><td>Report a runner whose reader replies fail to parse more than 10% of the time as a warning instead of failing the run (exit 1).</td></tr><tr><td><code dir="auto">--planner-model</code>, <code dir="auto">--reader-model</code></td><td><code dir="auto">claude-haiku-4-5-20251001</code></td><td>Through the provider configuration above.</td></tr><tr><td><code dir="auto">--llm-cache &#x3C;FILE></code></td><td><code dir="auto">graph-qa-llm-cache.jsonl</code></td><td>The response cache.</td></tr><tr><td><code dir="auto">--embedder-http</code>/<code dir="auto">--embedder-uds</code>, <code dir="auto">--embedding-profile</code>, <code dir="auto">--reranker-http</code>/<code dir="auto">--reranker-uds</code>, <code dir="auto">--service-bin</code></td><td></td><td>As for <code dir="auto">retrieval</code>; the embedder must be the ingest embedder (exit 3 otherwise, unless <code dir="auto">--allow-embedder-mismatch</code>). <code dir="auto">--embedding-profile</code> defaults to the one recorded in the workspace manifest, and a different one is refused (exit 3).</td></tr><tr><td><code dir="auto">--qmd-bin</code>, <code dir="auto">--qmd-index</code></td><td><code dir="auto">qmd</code>, <code dir="auto">lcg-eval-&#x3C;corpus>-&#x3C;hash8></code></td><td>For the <code dir="auto">qmd</code> runner.</td></tr><tr><td><code dir="auto">--k</code>, <code dir="auto">--concurrency</code></td><td>10, 6</td><td>Passages per question; parallel model calls.</td></tr><tr><td><code dir="auto">--bootstrap-seed</code>, <code dir="auto">--bootstrap-resamples</code></td><td>788, 10000</td><td>Paired bootstrap, as in <code dir="auto">retrieval</code> (ADR-0788).</td></tr><tr><td><code dir="auto">--out &#x3C;DIR></code></td><td>none</td><td>Writes <code dir="auto">graph-qa.md</code> and <code dir="auto">graph-qa.json</code>.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">--workspace &#x3C;DIR></code></td>
+<td>required</td>
+<td>An ingested workspace (for example from <code dir="auto">retrieval --keep-workspace</code>). A free-form workspace is allowed; the report records which kind it is.</td>
+</tr>
+<tr>
+<td><code dir="auto">--corpus &#x3C;DIR></code></td>
+<td><code dir="auto">crates/eval/fixtures/retrieval-v2</code></td>
+<td>The fixture; <code dir="auto">qmd</code> reads its notes.</td>
+</tr>
+<tr>
+<td><code dir="auto">--questions &#x3C;FILE></code></td>
+<td><code dir="auto">&#x3C;corpus>/graph-questions.jsonl</code></td>
+<td>The question set.</td>
+</tr>
+<tr>
+<td><code dir="auto">--runners &#x3C;LIST></code></td>
+<td><code dir="auto">passages,walk,route</code></td>
+<td>Any of <code dir="auto">passages</code>, <code dir="auto">passages-belief-rerank</code>, <code dir="auto">qmd</code>, <code dir="auto">walk</code>, <code dir="auto">route</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">--plans &#x3C;FILE></code></td>
+<td>none</td>
+<td>Recorded plans, used instead of planner calls for the questions they cover.</td>
+</tr>
+<tr>
+<td><code dir="auto">--plans-only</code></td>
+<td>off</td>
+<td>Never call the planner. A question with no recorded plan fails the run before any reader call (exit 4).</td>
+</tr>
+<tr>
+<td><code dir="auto">--allow-reader-errors</code></td>
+<td>off</td>
+<td>Report a runner whose reader replies fail to parse more than 10% of the time as a warning instead of failing the run (exit 1).</td>
+</tr>
+<tr>
+<td><code dir="auto">--planner-model</code>, <code dir="auto">--reader-model</code></td>
+<td><code dir="auto">claude-haiku-4-5-20251001</code></td>
+<td>Through the provider configuration above.</td>
+</tr>
+<tr>
+<td><code dir="auto">--llm-cache &#x3C;FILE></code></td>
+<td><code dir="auto">graph-qa-llm-cache.jsonl</code></td>
+<td>The response cache.</td>
+</tr>
+<tr>
+<td><code dir="auto">--embedder-http</code>/<code dir="auto">--embedder-uds</code>, <code dir="auto">--embedding-profile</code>, <code dir="auto">--reranker-http</code>/<code dir="auto">--reranker-uds</code>, <code dir="auto">--service-bin</code></td>
+<td></td>
+<td>As for <code dir="auto">retrieval</code>; the embedder must be the ingest embedder (exit 3 otherwise, unless <code dir="auto">--allow-embedder-mismatch</code>). <code dir="auto">--embedding-profile</code> defaults to the one recorded in the workspace manifest, and a different one is refused (exit 3).</td>
+</tr>
+<tr>
+<td><code dir="auto">--qmd-bin</code>, <code dir="auto">--qmd-index</code></td>
+<td><code dir="auto">qmd</code>, <code dir="auto">lcg-eval-&#x3C;corpus>-&#x3C;hash8></code></td>
+<td>For the <code dir="auto">qmd</code> runner.</td>
+</tr>
+<tr>
+<td><code dir="auto">--k</code>, <code dir="auto">--concurrency</code></td>
+<td>10, 6</td>
+<td>Passages per question; parallel model calls.</td>
+</tr>
+<tr>
+<td><code dir="auto">--bootstrap-seed</code>, <code dir="auto">--bootstrap-resamples</code></td>
+<td>788, 10000</td>
+<td>Paired bootstrap, as in <code dir="auto">retrieval</code> (ADR-0788).</td>
+</tr>
+<tr>
+<td><code dir="auto">--out &#x3C;DIR></code></td>
+<td>none</td>
+<td>Writes <code dir="auto">graph-qa.md</code> and <code dir="auto">graph-qa.json</code>.</td>
+</tr>
+</tbody>
+</table>
 <p>Exit codes:</p>
 <ul>
 <li>0: the run succeeded.</li>
@@ -1335,36 +1320,36 @@ the parse-error count per runner. <code dir="auto">--allow-reader-errors</code> 
 <li>4: questions without a plan, and no planner may be called. With no model provider configured, a planner response already in <code dir="auto">--llm-cache</code> still counts as a plan, so a fully cached rerun works offline; only questions with no recorded or cached plan are uncovered.</li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="runners">Runners</h3><a class="sl-anchor-link" href="#runners"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Runners”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Runner</th><th>Context given to the reader</th></tr></thead><tbody><tr><td><code dir="auto">passages</code></td><td>The shipped default <code dir="auto">knowledge_search_passages</code>, top k, as <code dir="auto">Passages from the notes:</code> followed by <code dir="auto">[note, date]</code> blocks.</td></tr><tr><td><code dir="auto">passages-belief-rerank</code></td><td>The same, reranked over a belief-aware first stage. It needs a reranker, and a stage that did not apply fails the run rather than being scored as first-stage results.</td></tr><tr><td><code dir="auto">qmd</code></td><td>The whole note for each qmd hit (E13 step 3). It is skipped with a notice when qmd cannot run, as <code dir="auto">retrieval</code> does.</td></tr><tr><td><code dir="auto">walk</code></td><td>An LLM planner sees only the question and the workspace’s <code dir="auto">knowledge_get_ontology</code> menu (no family, no gold). It returns <code dir="auto">{route, start, hops: [{types, phrase, direction}], list, history, answer_type}</code>. The plan runs through <code dir="auto">knowledge_walk</code>, mapped as follows: <code dir="auto">types</code> → <code dir="auto">relation_types</code>, mode history / list / single, <code dir="auto">direction_mode: soft</code>, and <code dir="auto">query</code> set to the question. The reader gets <code dir="auto">Facts from the knowledge graph:</code> followed by the walk’s <code dir="auto">facts_text</code>, or <code dir="auto">(none found)</code>.</td></tr><tr><td><code dir="auto">route</code></td><td>The planner’s route for each question: <code dir="auto">passages</code> context when it routes to passages, otherwise the walk’s context. This is E13’s “route v5”.</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Runner</th>
+<th>Context given to the reader</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">passages</code></td>
+<td>The shipped default <code dir="auto">knowledge_search_passages</code>, top k, as <code dir="auto">Passages from the notes:</code> followed by <code dir="auto">[note, date]</code> blocks.</td>
+</tr>
+<tr>
+<td><code dir="auto">passages-belief-rerank</code></td>
+<td>The same, reranked over a belief-aware first stage. It needs a reranker, and a stage that did not apply fails the run rather than being scored as first-stage results.</td>
+</tr>
+<tr>
+<td><code dir="auto">qmd</code></td>
+<td>The whole note for each qmd hit (E13 step 3). It is skipped with a notice when qmd cannot run, as <code dir="auto">retrieval</code> does.</td>
+</tr>
+<tr>
+<td><code dir="auto">walk</code></td>
+<td>An LLM planner sees only the question and the workspace’s <code dir="auto">knowledge_get_ontology</code> menu (no family, no gold). It returns <code dir="auto">{route, start, hops: [{types, phrase, direction}], list, history, answer_type}</code>. The plan runs through <code dir="auto">knowledge_walk</code>, mapped as follows: <code dir="auto">types</code> → <code dir="auto">relation_types</code>, mode history / list / single, <code dir="auto">direction_mode: soft</code>, and <code dir="auto">query</code> set to the question. The reader gets <code dir="auto">Facts from the knowledge graph:</code> followed by the walk’s <code dir="auto">facts_text</code>, or <code dir="auto">(none found)</code>.</td>
+</tr>
+<tr>
+<td><code dir="auto">route</code></td>
+<td>The planner’s route for each question: <code dir="auto">passages</code> context when it routes to passages, otherwise the walk’s context. This is E13’s “route v5”.</td>
+</tr>
+</tbody>
+</table>
 <p>One plan per question serves both <code dir="auto">walk</code> and <code dir="auto">route</code>. A plan is a <strong>plan error</strong> in these cases:</p>
 <ul>
 <li>it does not parse;</li>
@@ -1472,4 +1457,4 @@ scored 0.964 on E13 and 0.968 on E13/test.</li>
 blending have since landed as opt-in configurations (#796, above). An explain trace is follow-up
 work. Context assembly baselines (#734), document mode (#733) and retrieval
 restricted to primary sources (#752) are separate. Design record:
-<a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/0754-retrieval-eval-architecture.md">ADR-0754</a>.</p></div><footer class="sl-flex astro-li2vjuw6"><div class="meta sl-flex astro-li2vjuw6"><a href="https://github.com/liminisapp/liminis-context-graph/edit/main/docs/retrieval-quality-evaluation.md" class="sl-flex print:hidden astro-puwp67qq"><svg aria-hidden="true" class="astro-puwp67qq astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.2em;"><path d="M22 7.24a1 1 0 0 0-.29-.71l-4.24-4.24a1 1 0 0 0-1.1-.22 1 1 0 0 0-.32.22l-2.83 2.83L2.29 16.05a1 1 0 0 0-.29.71V21a1 1 0 0 0 1 1h4.24a1 1 0 0 0 .76-.29l10.87-10.93L21.71 8c.1-.1.17-.2.22-.33a1 1 0 0 0 0-.24v-.14l.07-.05ZM6.83 20H4v-2.83l9.93-9.93 2.83 2.83L6.83 20ZM18.17 8.66l-2.83-2.83 1.42-1.41 2.82 2.82-1.41 1.42Z"/></svg>Edit page</a></div><div class="pagination-links print:hidden astro-2un4dhw6" dir="ltr"><a href="/liminis-context-graph/extraction-quality-evaluation/" rel="prev" class="astro-2un4dhw6"><svg aria-hidden="true" class="astro-2un4dhw6 astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span class="astro-2un4dhw6">Previous<br class="astro-2un4dhw6"><span class="link-title astro-2un4dhw6">Extraction-Quality Evaluation</span></span></a><a href="/liminis-context-graph/graph-integrity-evaluation/" rel="next" class="astro-2un4dhw6"><svg aria-hidden="true" class="astro-2un4dhw6 astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span class="astro-2un4dhw6">Next<br class="astro-2un4dhw6"><span class="link-title astro-2un4dhw6">Graph-Integrity Evaluation</span></span></a></div></footer><p class="lcg-version astro-jo6i4kqk">Documents <code class="astro-jo6i4kqk">liminis-context-graph</code> v0.25.0.<span id="version-switcher" class="astro-jo6i4kqk"></span></p><script type="module">fetch(`/liminis-context-graph/versions.json`).then(e=>e.ok?e.json():null).then(e=>{if(!e||!Array.isArray(e.versions)||e.versions.length===0)return;let t=document.getElementById(`version-switcher`);if(!t)return;let n=document.createElement(`select`);n.setAttribute(`aria-label`,`Switch documented version`);let r=e.versions.filter(e=>!e.includes(`-`)),i=r.length>0?r[0]:e.versions[0],a=document.createElement(`option`);a.value=`/liminis-context-graph/`,a.textContent=`latest (v${i})`,n.appendChild(a);for(let t of e.versions){let e=document.createElement(`option`);e.value=`/liminis-context-graph/v${t}/`,e.textContent=`v${t}`,window.location.pathname.startsWith(e.value)&&(e.selected=!0),n.appendChild(e)}n.addEventListener(`change`,()=>{window.location.href=n.value}),t.appendChild(n)}).catch(()=>{});</script></div></div></main></div></div></div></div></body></html>
+<a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/0754-retrieval-eval-architecture.md">ADR-0754</a>.</p></div><footer class="sl-flex" data-astro-cid-7ud5jk6c><div class="meta sl-flex" data-astro-cid-7ud5jk6c><a href="https://github.com/liminisapp/liminis-context-graph/edit/main/docs/retrieval-quality-evaluation.md" class="sl-flex print:hidden" data-astro-cid-xwjpscgd><svg data-astro-cid-xwjpscgd="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.2em;" data-astro-cid-dja2iuue><path d="M22 7.24a1 1 0 0 0-.29-.71l-4.24-4.24a1 1 0 0 0-1.1-.22 1 1 0 0 0-.32.22l-2.83 2.83L2.29 16.05a1 1 0 0 0-.29.71V21a1 1 0 0 0 1 1h4.24a1 1 0 0 0 .76-.29l10.87-10.93L21.71 8c.1-.1.17-.2.22-.33a1 1 0 0 0 0-.24v-.14l.07-.05ZM6.83 20H4v-2.83l9.93-9.93 2.83 2.83L6.83 20ZM18.17 8.66l-2.83-2.83 1.42-1.41 2.82 2.82-1.41 1.42Z"/></svg>Edit page</a></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-rwt5z5h4><a href="/liminis-context-graph/extraction-quality-evaluation/" rel="prev" data-astro-cid-rwt5z5h4><svg data-astro-cid-rwt5z5h4="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-dja2iuue><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span data-astro-cid-rwt5z5h4>Previous<br data-astro-cid-rwt5z5h4><span class="link-title" data-astro-cid-rwt5z5h4>Extraction-Quality Evaluation</span></span></a><a href="/liminis-context-graph/graph-integrity-evaluation/" rel="next" data-astro-cid-rwt5z5h4><svg data-astro-cid-rwt5z5h4="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-dja2iuue><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span data-astro-cid-rwt5z5h4>Next<br data-astro-cid-rwt5z5h4><span class="link-title" data-astro-cid-rwt5z5h4>Graph-Integrity Evaluation</span></span></a></div></footer><p class="lcg-version" data-astro-cid-jo6i4kqk>Documents <code data-astro-cid-jo6i4kqk>liminis-context-graph</code> v0.26.0.<span id="version-switcher" data-astro-cid-jo6i4kqk></span></p><script type="module">fetch(`/liminis-context-graph/versions.json`).then(e=>e.ok?e.json():null).then(e=>{if(!e||!Array.isArray(e.versions)||e.versions.length===0)return;let t=document.getElementById(`version-switcher`);if(!t)return;let n=document.createElement(`select`);n.setAttribute(`aria-label`,`Switch documented version`);let r=e.versions.filter(e=>!e.includes(`-`)),i=r.length>0?r[0]:e.versions[0],a=document.createElement(`option`);a.value=`/liminis-context-graph/`,a.textContent=`latest (v${i})`,n.appendChild(a);for(let t of e.versions){let e=document.createElement(`option`);e.value=`/liminis-context-graph/v${t}/`,e.textContent=`v${t}`,window.location.pathname.startsWith(e.value)&&(e.selected=!0),n.appendChild(e)}n.addEventListener(`change`,()=>{window.location.href=n.value}),t.appendChild(n)}).catch(()=>{});</script></div></div></main></div></div></div></div></body></html>

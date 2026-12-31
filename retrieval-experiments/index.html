@@ -1,30 +1,13 @@
-<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar class="astro-fukyquvz"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Retrieval Experiments | liminis-context-graph</title><link rel="canonical" href="https://docs.liminis.app/liminis-context-graph/retrieval-experiments/"/><link rel="sitemap" href="/liminis-context-graph/sitemap-index.xml"/><link rel="shortcut icon" href="/liminis-context-graph/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.4.5"/><meta name="generator" content="Starlight v0.42.8"/><meta property="og:title" content="Retrieval Experiments"/><meta property="og:type" content="article"/><meta property="og:url" content="https://docs.liminis.app/liminis-context-graph/retrieval-experiments/"/><meta property="og:locale" content="en"/><meta property="og:description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><meta property="og:site_name" content="liminis-context-graph"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><script>
-	window.StarlightThemeProvider = (() => {
+<!DOCTYPE html><html lang="en" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-oor4geux><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Retrieval Experiments | liminis-context-graph</title><link rel="canonical" href="https://docs.liminis.app/liminis-context-graph/retrieval-experiments/"/><link rel="sitemap" href="/liminis-context-graph/sitemap-index.xml"/><link rel="shortcut icon" href="/liminis-context-graph/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.6"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="Retrieval Experiments"/><meta property="og:type" content="article"/><meta property="og:url" content="https://docs.liminis.app/liminis-context-graph/retrieval-experiments/"/><meta property="og:locale" content="en"/><meta property="og:description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><meta property="og:site_name" content="liminis-context-graph"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="A local-first context graph engine. One Rust binary that turns a stream of text into a queryable graph of entities, relationships, and episodes."/><script>
+	(() => {
 		const storedTheme =
 			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
 		const theme =
 			storedTheme ||
 			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
-		return {
-			updatePickers(theme = storedTheme || 'auto') {
-				document.querySelectorAll('starlight-theme-select').forEach((picker) => {
-					const select = picker.querySelector('select');
-					if (select) select.value = theme;
-					/** @type {HTMLTemplateElement | null} */
-					const tmpl = document.querySelector(`#theme-icons`);
-					const newIcon = tmpl && tmpl.content.querySelector('.' + theme);
-					if (newIcon) {
-						const oldIcon = picker.querySelector('svg.label-icon');
-						if (oldIcon) {
-							oldIcon.replaceChildren(...newIcon.cloneNode(true).childNodes);
-						}
-					}
-				});
-			},
-		};
 	})();
-</script><template id="theme-icons"><svg aria-hidden="true" class="light astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg aria-hidden="true" class="dark astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg aria-hidden="true" class="auto astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></template><link rel="stylesheet" href="/liminis-context-graph/_astro/print.ehPL0gv-.css" media="print"><link rel="stylesheet" href="/liminis-context-graph/_astro/common.B52tZYWF.css"><script type="module" src="/liminis-context-graph/_astro/page.cNngjUgL.js"></script></head><body class="astro-fukyquvz"><a class="sl-skip-link astro-q5liodmp" href="#_top">Skip to content</a><div class="page sl-flex astro-njfv6ihu"><header class="header astro-njfv6ihu"><div class="header astro-ywwums27"><div class="title-wrapper sl-flex astro-ywwums27"><a href="/liminis-context-graph/" class="site-title sl-flex astro-hdkc3bqx"><span class="astro-hdkc3bqx" translate="no">liminis-context-graph</span></a></div><div class="sl-flex print:hidden astro-ywwums27"><site-search class="astro-ywwums27 astro-5aflyiwm" data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" class="astro-5aflyiwm"><svg aria-hidden="true" class="astro-5aflyiwm astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block astro-5aflyiwm" aria-hidden="true">Search</span><kbd class="sl-hidden md:sl-flex astro-5aflyiwm" style="display: none;"><kbd class="astro-5aflyiwm">Ctrl</kbd><kbd class="astro-5aflyiwm">K</kbd></kbd></button><dialog style="padding:0" aria-label="Search" class="astro-5aflyiwm"><div class="dialog-frame sl-flex astro-5aflyiwm"><button data-close-modal class="sl-flex md:sl-hidden astro-5aflyiwm">Cancel</button><div class="search-container astro-5aflyiwm"><div id="starlight__search" class="astro-5aflyiwm"></div></div></div></dialog></site-search><script>
+</script><link rel="stylesheet" href="/liminis-context-graph/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/liminis-context-graph/_astro/common.BDHtcgGZ.css"><script type="module" src="/liminis-context-graph/_astro/page.Bqi_3Aqh.js"></script></head><body data-astro-cid-oor4geux><a class="sl-skip-link" href="#_top" data-astro-cid-pk7rawy7>Skip to content</a><div class="page sl-flex" data-astro-cid-jvshvrgn><header class="header" data-astro-cid-jvshvrgn><div class="header" data-astro-cid-b54ibhwl><div class="title-wrapper sl-flex" data-astro-cid-b54ibhwl><a href="/liminis-context-graph/" class="site-title sl-flex" data-astro-cid-l5agrlu4><span translate="no" data-astro-cid-l5agrlu4>liminis-context-graph</span></a></div><div class="sl-flex print:hidden" data-astro-cid-b54ibhwl><site-search data-translations="{&quot;placeholder&quot;:&quot;Search&quot;}" data-astro-cid-yd5vngpp="true"><button data-open-modal disabled aria-label="Search" aria-keyshortcuts="Control+K" data-astro-cid-yd5vngpp><svg data-astro-cid-yd5vngpp="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-yd5vngpp>Search</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-yd5vngpp><kbd data-astro-cid-yd5vngpp>Ctrl</kbd><kbd data-astro-cid-yd5vngpp>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Search" data-astro-cid-yd5vngpp><div class="dialog-frame sl-flex" data-astro-cid-yd5vngpp><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-yd5vngpp>Cancel</button><div class="search-container" data-astro-cid-yd5vngpp><div id="starlight__search" data-astro-cid-yd5vngpp></div></div></div></dialog></site-search><script>
 	(() => {
 		const openBtn = document.querySelector('button[data-open-modal]');
 		const shortcut = openBtn?.querySelector('kbd');
@@ -36,9 +19,10 @@
 		}
 		shortcut.style.display = '';
 	})();
-</script><script type="module" src="/liminis-context-graph/_astro/Search.astro_astro_type_script_index_0_lang.BgrXaG1M.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group astro-ywwums27"><div class="sl-flex social-icons astro-ywwums27"><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex astro-5xq5qeho"><span class="sr-only astro-5xq5qeho">GitHub</span><svg aria-hidden="true" class="astro-5xq5qeho astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select><label style="--sl-select-width: 6.25em" class="astro-6qubd2ms"><span class="sr-only astro-6qubd2ms">Select theme</span><svg aria-hidden="true" class="icon label-icon astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg><select autocomplete="off" class="astro-6qubd2ms"><option value="dark" class="astro-6qubd2ms">Dark</option><option value="light" class="astro-6qubd2ms">Light</option><option value="auto" selected class="astro-6qubd2ms">Auto</option></select><svg aria-hidden="true" class="icon caret astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>
-	StarlightThemeProvider.updatePickers();
-</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e));function r(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}var i=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function a(e){StarlightThemeProvider.updatePickers(e),document.documentElement.dataset.theme=e===`auto`?i():e,r(e)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&a(`auto`)});var o=class extends HTMLElement{constructor(){super(),a(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&a(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,o);</script><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden astro-njfv6ihu" aria-label="Main"><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden astro-ihv5aybq"><svg aria-hidden="true" class="open-menu astro-ihv5aybq astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg aria-hidden="true" class="close-menu astro-ihv5aybq astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only astro-ihv5aybq">Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane astro-njfv6ihu"><div class="sidebar-content sl-flex astro-njfv6ihu"><sl-sidebar-state-persist data-hash="16j33br" class="astro-fx7qtsym"><script aria-hidden="true">
+</script><script type="module" src="/liminis-context-graph/_astro/Search.astro_astro_type_script_index_0_lang.za24ktYS.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group" data-astro-cid-b54ibhwl><div class="sl-flex social-icons" data-astro-cid-b54ibhwl><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex" data-astro-cid-o6ltyuwo><span class="sr-only" data-astro-cid-o6ltyuwo>GitHub</span><svg data-astro-cid-o6ltyuwo="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-pretj4d6="true"><label style="--sl-select-width: 6.25em" data-astro-cid-brubhlyw><span class="sr-only" data-astro-cid-brubhlyw>Select theme</span><span class="icon label-icon" data-astro-cid-brubhlyw><svg class="sl-theme-icon-dark" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-brubhlyw><option value="dark" data-astro-cid-brubhlyw>Dark</option><option value="light" data-astro-cid-brubhlyw>Light</option><option value="auto" selected data-astro-cid-brubhlyw>Auto</option></select><svg class="icon caret" data-astro-cid-brubhlyw="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Main" data-astro-cid-jvshvrgn><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-cvhimoli><svg class="open-menu" data-astro-cid-cvhimoli="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-cvhimoli="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-cvhimoli>Menu</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-jvshvrgn="true"><div class="sidebar-content sl-flex" data-astro-cid-jvshvrgn><sl-sidebar-state-persist data-hash="16j33br" data-astro-cid-g7a7ps2w="true"><script aria-hidden="true">
 		(() => {
 			try {
 				if (!matchMedia('(min-width: 50em)').matches) return;
@@ -61,16 +45,17 @@
 				);
 			} catch {}
 		})();
-	</script><ul class="top-level astro-u2gumobk"><li class="astro-u2gumobk"><a href="/liminis-context-graph/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Overview</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/getting-started/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Getting Started</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/integrator-guide/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Integrator Guide</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/configuration/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Configuration</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/embedding-options/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Embedding Options</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/ipc-mcp-reference/" class="large astro-u2gumobk"><span class="astro-u2gumobk">IPC &amp; MCP Reference</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/telemetry/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Telemetry</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/ontology/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Ontology</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/operations/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Operations</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/testing-and-evaluation/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Testing &amp; Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/test-providers/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Test Providers</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/eval-full-corpus-runbook/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Full-Corpus Benchmark Runbook</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/extraction-quality-evaluation/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Extraction-Quality Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/retrieval-quality-evaluation/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Retrieval-Quality Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/graph-integrity-evaluation/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Graph-Integrity Evaluation</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/retrieval-experiments/" aria-current="page" class="large astro-u2gumobk"><span class="astro-u2gumobk">Retrieval Experiments</span></a></li><li class="astro-u2gumobk"><a href="/liminis-context-graph/release-process/" class="large astro-u2gumobk"><span class="astro-u2gumobk">Release Process</span></a></li><li class="astro-u2gumobk"><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/index.md" class="large astro-u2gumobk" target="_blank" rel="noopener"><span class="astro-u2gumobk">Decision records</span><span class="sl-badge note small  astro-u2gumobk astro-umvtzzz4">GitHub</span></a></li></ul><script aria-hidden="true">
+	</script><ul class="top-level" data-astro-cid-xu57q72b><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Overview</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/getting-started/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Getting Started</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/integrator-guide/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Integrator Guide</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/configuration/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Configuration</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/embedding-options/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Embedding Options</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/ipc-mcp-reference/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>IPC &amp; MCP Reference</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/telemetry/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Telemetry</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/ontology/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Ontology</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/operations/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Operations</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/testing-and-evaluation/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Testing &amp; Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/test-providers/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Test Providers</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/eval-full-corpus-runbook/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Full-Corpus Benchmark Runbook</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/extraction-quality-evaluation/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Extraction-Quality Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/retrieval-quality-evaluation/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Retrieval-Quality Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/graph-integrity-evaluation/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Graph-Integrity Evaluation</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/retrieval-experiments/" aria-current="page" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Retrieval Experiments</span></a></li><li data-astro-cid-xu57q72b><a href="/liminis-context-graph/release-process/" class="large" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Release Process</span></a></li><li data-astro-cid-xu57q72b><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/index.md" class="large" target="_blank" rel="noopener" data-astro-cid-xu57q72b><span data-astro-cid-xu57q72b>Decision records</span><span class="sl-badge note small" data-astro-cid-xu57q72b="true" data-astro-cid-mimva7by>GitHub</span></a></li></ul><script aria-hidden="true">
 		(() => {
 			const scroller = document.getElementById('starlight__sidebar');
 			if (!window._starlightScrollRestore || !scroller) return;
 			scroller.scrollTop = window._starlightScrollRestore;
 			delete window._starlightScrollRestore;
 		})();
-	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex astro-h6srokaj"><div class="social-icons astro-h6srokaj"><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex astro-5xq5qeho"><span class="sr-only astro-5xq5qeho">GitHub</span><svg aria-hidden="true" class="astro-5xq5qeho astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select><label style="--sl-select-width: 6.25em" class="astro-6qubd2ms"><span class="sr-only astro-6qubd2ms">Select theme</span><svg aria-hidden="true" class="icon label-icon astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg><select autocomplete="off" class="astro-6qubd2ms"><option value="dark" class="astro-6qubd2ms">Dark</option><option value="light" class="astro-6qubd2ms">Light</option><option value="auto" selected class="astro-6qubd2ms">Auto</option></select><svg aria-hidden="true" class="icon caret astro-6qubd2ms astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;"><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>
-	StarlightThemeProvider.updatePickers();
-</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame astro-njfv6ihu"><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex astro-3345ic74"><aside class="right-sidebar-container print:hidden astro-3345ic74"><div class="right-sidebar astro-3345ic74"><div class="lg:sl-hidden astro-t7rani4u"><mobile-starlight-toc data-min-h="2" data-max-h="3" class="astro-f27wupty"><nav aria-labelledby="starlight__on-this-page--mobile" class="astro-f27wupty"><details id="starlight__mobile-toc" class="astro-f27wupty"><summary id="starlight__on-this-page--mobile" class="sl-flex astro-f27wupty"><span class="toggle sl-flex astro-f27wupty">On this page<svg aria-hidden="true" class="caret astro-f27wupty astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;"><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current astro-f27wupty"></span></summary><div class="dropdown astro-f27wupty"><ul class="isMobile astro-y7fviyz6" style="--depth: 0;"><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#_top" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Overview</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#standard-setup-unless-an-entry-says-otherwise" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Standard setup (unless an entry says otherwise)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#current-standing" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Current standing</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#retrieval-v2-ndcg10" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Retrieval: v2 nDCG@10</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#graph-question-answering" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Graph question answering</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#graph-integrity" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Graph integrity</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#experiments" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Experiments</span></a><ul class="isMobile astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Graph-QA scorer v2 (#915): one-to-one, whole-token answer matching</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e17-ontology-extraction-re-measured-with-the-ontology-loaded-main--4555d308-816-823-824-881-live-haiku-45-v2-extraction-ontology-v31-strict-2026-11-22-the-graph-fixes-work-typed-walk-089-route-096" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E17: ontology extraction re-measured with the ontology loaded (main @ 4555d308: #816, #823, #824, #881; live Haiku 4.5 v2 extraction, ontology v3.1 strict, 2026-11-22). The graph fixes work; typed walk 0.89, route 0.96</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e16-summary-units-in-the-service-850-pr-866--c064669c-on-main-1b1444c6-live-haiku-45-v2-extraction-2026-11-2122-rejected-closed-2026-11-22" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E16: summary units in the service (#850, PR #866 @ c064669c on main 1b1444c6, live Haiku 4.5 v2 extraction, 2026-11-21/22). Rejected; closed 2026-11-22</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e15-score-separation-and-lexical-leg-semantics-863-probe-on-branch-fabrikissue-863--e9d5177f-v2-2026-11-21-measured-no-product-change" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E15: score separation and lexical-leg semantics (#863, probe on branch fabrik/issue-863 @ e9d5177f, v2, 2026-11-21). Measured, no product change</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e14-llm-note-summaries-as-extra-retrieval-units-offline-probe-main--86f135dc-service-v2-2026-11-21-promising-for-paraphrase-borderline-overall" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E14: LLM note summaries as extra retrieval units (offline probe, main @ 86f135dc service, v2, 2026-11-21). Promising for paraphrase, borderline overall</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e13-graph-multi-hop-probes-and-an-ontology-815-local-probe-on-main--19759906-v2-promising-not-shipped" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E13: graph multi-hop probes and an ontology (#815, local probe on main @ 19759906, v2). Promising, not shipped</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e12-graph-search-plus-rerank-797-pr-801--672c6de3-rejected-closed-2026-11-20" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E12: graph search plus rerank (#797, PR #801 @ 672c6de3). Rejected, closed 2026-11-20</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e11-graph-search-before-rerank-797-pr-801--a3a1e155-not-distinguishable" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E11: graph search before rerank (#797, PR #801 @ a3a1e155). Not distinguishable</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e10-mxbai-reranker-shipped-796-pr-800--2471ad5d-accepted-merged-2026-11-20-as-d3f1477c" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E10: mxbai reranker shipped (#796, PR #800 @ 2471ad5d). Accepted, merged 2026-11-20 as d3f1477c</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e9-belief-aware-passage-ranking-as-the-default-806-pr-807--723bbb9f-accepted-merged-2026-11-19" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E9: belief-aware passage ranking as the default (#806, PR #807 @ 723bbb9f). Accepted, merged 2026-11-19</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e8-mxbai-blend-and-candidate-count-sweep-core-ml-in-the-pr-800-sidecar--da2c2078-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E8: mxbai blend and candidate-count sweep (Core ML in the PR #800 sidecar @ da2c2078, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e7-reranker-model-probe-full-corpus-paraphrase-questions-transformersmps" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E7: reranker model probe (full corpus, paraphrase questions, transformers/MPS)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e6-bge-reranker-base-rerank-and-foundation-models-expansion-pr-800--5d3760fb-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E6: bge-reranker-base rerank and Foundation Models expansion (PR #800 @ 5d3760fb, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e5-caller-query-variants-802-pr-805-shipped-opt-in-docs-only-merged-2026-11-20" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E5: caller query variants (#802, PR #805). Shipped opt-in, docs only, merged 2026-11-20</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e4-graph-search-seed-gate-797-pr-801--d7078ccd--e002f128-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E4: graph search, seed gate (#797, PR #801 @ d7078ccd / e002f128, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e3-hybrid-and-belief-aware-passages-789-pr-798-v2-merged" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E3: hybrid and belief-aware passages (#789, PR #798, v2). Merged</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e2-bge-query-instruction-embedding-profile-bge-v15-against-none-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E2: BGE query instruction (embedding profile bge-v1.5 against none, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e1-baselines-on-v2-corpus-v2-built-2026-11-18-judged" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E1: baselines on v2 (corpus v2 built 2026-11-18, judged)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#open-threads" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Open threads</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/liminis-context-graph/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C3fM4Kra.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block astro-t7rani4u"><div class="sl-container astro-t7rani4u"><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul class="astro-y7fviyz6" style="--depth: 0;"><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#_top" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Overview</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#standard-setup-unless-an-entry-says-otherwise" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Standard setup (unless an entry says otherwise)</span></a></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#current-standing" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Current standing</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#retrieval-v2-ndcg10" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Retrieval: v2 nDCG@10</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#graph-question-answering" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Graph question answering</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#graph-integrity" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Graph integrity</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#experiments" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Experiments</span></a><ul class="astro-y7fviyz6" style="--depth: 1;"><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">Graph-QA scorer v2 (#915): one-to-one, whole-token answer matching</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e17-ontology-extraction-re-measured-with-the-ontology-loaded-main--4555d308-816-823-824-881-live-haiku-45-v2-extraction-ontology-v31-strict-2026-11-22-the-graph-fixes-work-typed-walk-089-route-096" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E17: ontology extraction re-measured with the ontology loaded (main @ 4555d308: #816, #823, #824, #881; live Haiku 4.5 v2 extraction, ontology v3.1 strict, 2026-11-22). The graph fixes work; typed walk 0.89, route 0.96</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e16-summary-units-in-the-service-850-pr-866--c064669c-on-main-1b1444c6-live-haiku-45-v2-extraction-2026-11-2122-rejected-closed-2026-11-22" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E16: summary units in the service (#850, PR #866 @ c064669c on main 1b1444c6, live Haiku 4.5 v2 extraction, 2026-11-21/22). Rejected; closed 2026-11-22</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e15-score-separation-and-lexical-leg-semantics-863-probe-on-branch-fabrikissue-863--e9d5177f-v2-2026-11-21-measured-no-product-change" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E15: score separation and lexical-leg semantics (#863, probe on branch fabrik/issue-863 @ e9d5177f, v2, 2026-11-21). Measured, no product change</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e14-llm-note-summaries-as-extra-retrieval-units-offline-probe-main--86f135dc-service-v2-2026-11-21-promising-for-paraphrase-borderline-overall" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E14: LLM note summaries as extra retrieval units (offline probe, main @ 86f135dc service, v2, 2026-11-21). Promising for paraphrase, borderline overall</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e13-graph-multi-hop-probes-and-an-ontology-815-local-probe-on-main--19759906-v2-promising-not-shipped" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E13: graph multi-hop probes and an ontology (#815, local probe on main @ 19759906, v2). Promising, not shipped</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e12-graph-search-plus-rerank-797-pr-801--672c6de3-rejected-closed-2026-11-20" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E12: graph search plus rerank (#797, PR #801 @ 672c6de3). Rejected, closed 2026-11-20</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e11-graph-search-before-rerank-797-pr-801--a3a1e155-not-distinguishable" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E11: graph search before rerank (#797, PR #801 @ a3a1e155). Not distinguishable</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e10-mxbai-reranker-shipped-796-pr-800--2471ad5d-accepted-merged-2026-11-20-as-d3f1477c" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E10: mxbai reranker shipped (#796, PR #800 @ 2471ad5d). Accepted, merged 2026-11-20 as d3f1477c</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e9-belief-aware-passage-ranking-as-the-default-806-pr-807--723bbb9f-accepted-merged-2026-11-19" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E9: belief-aware passage ranking as the default (#806, PR #807 @ 723bbb9f). Accepted, merged 2026-11-19</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e8-mxbai-blend-and-candidate-count-sweep-core-ml-in-the-pr-800-sidecar--da2c2078-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E8: mxbai blend and candidate-count sweep (Core ML in the PR #800 sidecar @ da2c2078, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e7-reranker-model-probe-full-corpus-paraphrase-questions-transformersmps" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E7: reranker model probe (full corpus, paraphrase questions, transformers/MPS)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e6-bge-reranker-base-rerank-and-foundation-models-expansion-pr-800--5d3760fb-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E6: bge-reranker-base rerank and Foundation Models expansion (PR #800 @ 5d3760fb, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e5-caller-query-variants-802-pr-805-shipped-opt-in-docs-only-merged-2026-11-20" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E5: caller query variants (#802, PR #805). Shipped opt-in, docs only, merged 2026-11-20</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e4-graph-search-seed-gate-797-pr-801--d7078ccd--e002f128-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E4: graph search, seed gate (#797, PR #801 @ d7078ccd / e002f128, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e3-hybrid-and-belief-aware-passages-789-pr-798-v2-merged" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E3: hybrid and belief-aware passages (#789, PR #798, v2). Merged</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e2-bge-query-instruction-embedding-profile-bge-v15-against-none-v2" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E2: BGE query instruction (embedding profile bge-v1.5 against none, v2)</span></a></li><li style="--depth: 1;" class="astro-y7fviyz6"><a href="#e1-baselines-on-v2-corpus-v2-built-2026-11-18-judged" style="--depth: 1;" class="astro-y7fviyz6"><span style="--depth: 1;" class="astro-y7fviyz6">E1: baselines on v2 (corpus v2 built 2026-11-18, judged)</span></a></li></ul></li><li style="--depth: 0;" class="astro-y7fviyz6"><a href="#open-threads" style="--depth: 0;" class="astro-y7fviyz6"><span style="--depth: 0;" class="astro-y7fviyz6">Open threads</span></a></li></ul></nav></starlight-toc><script type="module" src="/liminis-context-graph/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane astro-3345ic74"><main data-pagefind-body class="astro-fukyquvz" lang="en" dir="ltr"><div class="content-panel astro-bhs5emkk"><div class="sl-container astro-bhs5emkk"><h1 id="_top" class="astro-iubplflu">Retrieval Experiments</h1></div></div><div class="content-panel astro-bhs5emkk"><div class="sl-container astro-bhs5emkk"><div class="sl-markdown-content"><p>This page is the record of retrieval and graph experiments on this engine: what was tried, what it scored, and what was decided. It holds three kinds of result:</p>
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex" data-astro-cid-73ebixu7><div class="social-icons" data-astro-cid-73ebixu7><a href="https://github.com/liminisapp/liminis-context-graph" rel="me" class="sl-flex" data-astro-cid-o6ltyuwo><span class="sr-only" data-astro-cid-o6ltyuwo>GitHub</span><svg data-astro-cid-o6ltyuwo="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-pretj4d6="true"><label style="--sl-select-width: 6.25em" data-astro-cid-brubhlyw><span class="sr-only" data-astro-cid-brubhlyw>Select theme</span><span class="icon label-icon" data-astro-cid-brubhlyw><svg class="sl-theme-icon-dark" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-pretj4d6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-brubhlyw><option value="dark" data-astro-cid-brubhlyw>Dark</option><option value="light" data-astro-cid-brubhlyw>Light</option><option value="auto" selected data-astro-cid-brubhlyw>Auto</option></select><svg class="icon caret" data-astro-cid-brubhlyw="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-dja2iuue><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-jvshvrgn><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-ju4ghw6r><aside class="right-sidebar-container print:hidden" data-astro-cid-ju4ghw6r><div class="right-sidebar" data-astro-cid-ju4ghw6r><div class="lg:sl-hidden" data-astro-cid-5o4xivb4><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-jdqggixf="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-jdqggixf><details id="starlight__mobile-toc" data-astro-cid-jdqggixf><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-jdqggixf><span class="toggle sl-flex" data-astro-cid-jdqggixf>On this page<svg class="caret" data-astro-cid-jdqggixf="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-dja2iuue><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-jdqggixf></span></summary><div class="dropdown" data-astro-cid-jdqggixf><ul class="isMobile" style="--depth: 0;" data-astro-cid-3ocpclp4><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#_top" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#standard-setup-unless-an-entry-says-otherwise" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Standard setup (unless an entry says otherwise)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#current-standing" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Current standing</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#retrieval-v2-ndcg10" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Retrieval: v2 nDCG@10</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#graph-question-answering" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Graph question answering</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#graph-integrity" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Graph integrity</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#experiments" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Experiments</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Graph-QA scorer v2 (#915): one-to-one, whole-token answer matching</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e17-ontology-extraction-re-measured-with-the-ontology-loaded-main--4555d308-816-823-824-881-live-haiku-45-v2-extraction-ontology-v31-strict-2026-11-22-the-graph-fixes-work-typed-walk-089-route-096" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E17: ontology extraction re-measured with the ontology loaded (main @ 4555d308: #816, #823, #824, #881; live Haiku 4.5 v2 extraction, ontology v3.1 strict, 2026-11-22). The graph fixes work; typed walk 0.89, route 0.96</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e16-summary-units-in-the-service-850-pr-866--c064669c-on-main-1b1444c6-live-haiku-45-v2-extraction-2026-11-2122-rejected-closed-2026-11-22" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E16: summary units in the service (#850, PR #866 @ c064669c on main 1b1444c6, live Haiku 4.5 v2 extraction, 2026-11-21/22). Rejected; closed 2026-11-22</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e15-score-separation-and-lexical-leg-semantics-863-probe-on-branch-fabrikissue-863--e9d5177f-v2-2026-11-21-measured-no-product-change" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E15: score separation and lexical-leg semantics (#863, probe on branch fabrik/issue-863 @ e9d5177f, v2, 2026-11-21). Measured, no product change</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e14-llm-note-summaries-as-extra-retrieval-units-offline-probe-main--86f135dc-service-v2-2026-11-21-promising-for-paraphrase-borderline-overall" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E14: LLM note summaries as extra retrieval units (offline probe, main @ 86f135dc service, v2, 2026-11-21). Promising for paraphrase, borderline overall</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e13-graph-multi-hop-probes-and-an-ontology-815-local-probe-on-main--19759906-v2-promising-not-shipped" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E13: graph multi-hop probes and an ontology (#815, local probe on main @ 19759906, v2). Promising, not shipped</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e12-graph-search-plus-rerank-797-pr-801--672c6de3-rejected-closed-2026-11-20" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E12: graph search plus rerank (#797, PR #801 @ 672c6de3). Rejected, closed 2026-11-20</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e11-graph-search-before-rerank-797-pr-801--a3a1e155-not-distinguishable" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E11: graph search before rerank (#797, PR #801 @ a3a1e155). Not distinguishable</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e10-mxbai-reranker-shipped-796-pr-800--2471ad5d-accepted-merged-2026-11-20-as-d3f1477c" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E10: mxbai reranker shipped (#796, PR #800 @ 2471ad5d). Accepted, merged 2026-11-20 as d3f1477c</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e9-belief-aware-passage-ranking-as-the-default-806-pr-807--723bbb9f-accepted-merged-2026-11-19" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E9: belief-aware passage ranking as the default (#806, PR #807 @ 723bbb9f). Accepted, merged 2026-11-19</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e8-mxbai-blend-and-candidate-count-sweep-core-ml-in-the-pr-800-sidecar--da2c2078-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E8: mxbai blend and candidate-count sweep (Core ML in the PR #800 sidecar @ da2c2078, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e7-reranker-model-probe-full-corpus-paraphrase-questions-transformersmps" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E7: reranker model probe (full corpus, paraphrase questions, transformers/MPS)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e6-bge-reranker-base-rerank-and-foundation-models-expansion-pr-800--5d3760fb-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E6: bge-reranker-base rerank and Foundation Models expansion (PR #800 @ 5d3760fb, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e5-caller-query-variants-802-pr-805-shipped-opt-in-docs-only-merged-2026-11-20" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E5: caller query variants (#802, PR #805). Shipped opt-in, docs only, merged 2026-11-20</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e4-graph-search-seed-gate-797-pr-801--d7078ccd--e002f128-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E4: graph search, seed gate (#797, PR #801 @ d7078ccd / e002f128, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e3-hybrid-and-belief-aware-passages-789-pr-798-v2-merged" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E3: hybrid and belief-aware passages (#789, PR #798, v2). Merged</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e2-bge-query-instruction-embedding-profile-bge-v15-against-none-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E2: BGE query instruction (embedding profile bge-v1.5 against none, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e1-baselines-on-v2-corpus-v2-built-2026-11-18-judged" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E1: baselines on v2 (corpus v2 built 2026-11-18, judged)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#open-threads" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Open threads</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/liminis-context-graph/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-5o4xivb4><div class="sl-container" data-astro-cid-5o4xivb4><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">On this page</h2><ul style="--depth: 0;" data-astro-cid-3ocpclp4><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#_top" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Overview</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#standard-setup-unless-an-entry-says-otherwise" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Standard setup (unless an entry says otherwise)</span></a></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#current-standing" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Current standing</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#retrieval-v2-ndcg10" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Retrieval: v2 nDCG@10</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#graph-question-answering" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Graph question answering</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#graph-integrity" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Graph integrity</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#experiments" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Experiments</span></a><ul style="--depth: 1;" data-astro-cid-3ocpclp4><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>Graph-QA scorer v2 (#915): one-to-one, whole-token answer matching</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e17-ontology-extraction-re-measured-with-the-ontology-loaded-main--4555d308-816-823-824-881-live-haiku-45-v2-extraction-ontology-v31-strict-2026-11-22-the-graph-fixes-work-typed-walk-089-route-096" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E17: ontology extraction re-measured with the ontology loaded (main @ 4555d308: #816, #823, #824, #881; live Haiku 4.5 v2 extraction, ontology v3.1 strict, 2026-11-22). The graph fixes work; typed walk 0.89, route 0.96</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e16-summary-units-in-the-service-850-pr-866--c064669c-on-main-1b1444c6-live-haiku-45-v2-extraction-2026-11-2122-rejected-closed-2026-11-22" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E16: summary units in the service (#850, PR #866 @ c064669c on main 1b1444c6, live Haiku 4.5 v2 extraction, 2026-11-21/22). Rejected; closed 2026-11-22</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e15-score-separation-and-lexical-leg-semantics-863-probe-on-branch-fabrikissue-863--e9d5177f-v2-2026-11-21-measured-no-product-change" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E15: score separation and lexical-leg semantics (#863, probe on branch fabrik/issue-863 @ e9d5177f, v2, 2026-11-21). Measured, no product change</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e14-llm-note-summaries-as-extra-retrieval-units-offline-probe-main--86f135dc-service-v2-2026-11-21-promising-for-paraphrase-borderline-overall" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E14: LLM note summaries as extra retrieval units (offline probe, main @ 86f135dc service, v2, 2026-11-21). Promising for paraphrase, borderline overall</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e13-graph-multi-hop-probes-and-an-ontology-815-local-probe-on-main--19759906-v2-promising-not-shipped" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E13: graph multi-hop probes and an ontology (#815, local probe on main @ 19759906, v2). Promising, not shipped</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e12-graph-search-plus-rerank-797-pr-801--672c6de3-rejected-closed-2026-11-20" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E12: graph search plus rerank (#797, PR #801 @ 672c6de3). Rejected, closed 2026-11-20</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e11-graph-search-before-rerank-797-pr-801--a3a1e155-not-distinguishable" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E11: graph search before rerank (#797, PR #801 @ a3a1e155). Not distinguishable</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e10-mxbai-reranker-shipped-796-pr-800--2471ad5d-accepted-merged-2026-11-20-as-d3f1477c" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E10: mxbai reranker shipped (#796, PR #800 @ 2471ad5d). Accepted, merged 2026-11-20 as d3f1477c</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e9-belief-aware-passage-ranking-as-the-default-806-pr-807--723bbb9f-accepted-merged-2026-11-19" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E9: belief-aware passage ranking as the default (#806, PR #807 @ 723bbb9f). Accepted, merged 2026-11-19</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e8-mxbai-blend-and-candidate-count-sweep-core-ml-in-the-pr-800-sidecar--da2c2078-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E8: mxbai blend and candidate-count sweep (Core ML in the PR #800 sidecar @ da2c2078, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e7-reranker-model-probe-full-corpus-paraphrase-questions-transformersmps" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E7: reranker model probe (full corpus, paraphrase questions, transformers/MPS)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e6-bge-reranker-base-rerank-and-foundation-models-expansion-pr-800--5d3760fb-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E6: bge-reranker-base rerank and Foundation Models expansion (PR #800 @ 5d3760fb, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e5-caller-query-variants-802-pr-805-shipped-opt-in-docs-only-merged-2026-11-20" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E5: caller query variants (#802, PR #805). Shipped opt-in, docs only, merged 2026-11-20</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e4-graph-search-seed-gate-797-pr-801--d7078ccd--e002f128-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E4: graph search, seed gate (#797, PR #801 @ d7078ccd / e002f128, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e3-hybrid-and-belief-aware-passages-789-pr-798-v2-merged" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E3: hybrid and belief-aware passages (#789, PR #798, v2). Merged</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e2-bge-query-instruction-embedding-profile-bge-v15-against-none-v2" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E2: BGE query instruction (embedding profile bge-v1.5 against none, v2)</span></a></li><li style="--depth: 1;" data-astro-cid-3ocpclp4><a href="#e1-baselines-on-v2-corpus-v2-built-2026-11-18-judged" style="--depth: 1;" data-astro-cid-3ocpclp4><span style="--depth: 1;" data-astro-cid-3ocpclp4>E1: baselines on v2 (corpus v2 built 2026-11-18, judged)</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-3ocpclp4><a href="#open-threads" style="--depth: 0;" data-astro-cid-3ocpclp4><span style="--depth: 0;" data-astro-cid-3ocpclp4>Open threads</span></a></li></ul></nav></starlight-toc><script type="module" src="/liminis-context-graph/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-ju4ghw6r><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-oor4geux><div class="content-panel" data-astro-cid-fftzqqp4><div class="sl-container" data-astro-cid-fftzqqp4><h1 id="_top" data-astro-cid-rzoyrl6p>Retrieval Experiments</h1></div></div><div class="content-panel" data-astro-cid-fftzqqp4><div class="sl-container" data-astro-cid-fftzqqp4><div class="sl-markdown-content"><p>This page is the record of retrieval and graph experiments on this engine: what was tried, what it scored, and what was decided. It holds three kinds of result:</p>
 <ul>
 <li>passage and fact retrieval, scored as nDCG@10 by <code dir="auto">lcg-eval retrieval</code>;</li>
 <li>graph question answering, scored as answer accuracy by <code dir="auto">lcg-eval graph-qa</code>;</li>
@@ -143,32 +128,32 @@
 <li><strong>Build:</strong> lbug 0.22.3 rather than the pinned 0.21.2 (see E17’s build caveat).</li>
 <li><strong>Cost:</strong> not recorded.</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>overall</th><th>by category (only these were recorded)</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code> (default, belief-aware)</td><td>0.653</td><td>—</td></tr><tr><td><code dir="auto">lcg-passages-belief-rerank</code> (opt-in)</td><td>0.757</td><td>—</td></tr><tr><td><code dir="auto">lcg-entities-facts</code></td><td>0.515</td><td>direct 0.774, answer 0.667, passage 0.734</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>overall</th>
+<th>by category (only these were recorded)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code> (default, belief-aware)</td>
+<td>0.653</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief-rerank</code> (opt-in)</td>
+<td>0.757</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-entities-facts</code></td>
+<td>0.515</td>
+<td>direct 0.774, answer 0.667, passage 0.734</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><code dir="auto">lcg-entities-facts</code> against <code dir="auto">lcg-passages-belief-rerank</code>: −0.242 [−0.291, −0.194].</li>
 <li>E10 recorded 0.759 for <code dir="auto">lcg-passages-belief-rerank</code> on the free-form graph. E17 records the passage configs as unchanged, because passage search doesn’t use edges. The records don’t explain the 0.002 difference.</li>
@@ -179,78 +164,78 @@
 <li><strong>Setup:</strong> the standard setup above: replayed Haiku 4.5 cassette, free-form graph, BGE base v1.5.</li>
 <li><strong>Cost:</strong> not recorded.</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>v2 nDCG@10</th><th>overall</th><th>direct</th><th>paraphrase</th><th>temporal</th><th>answer</th><th>multi-hop</th><th>passage</th><th>p50</th></tr></thead><tbody><tr><td>qmd</td><td>0.507</td><td>0.639</td><td>0.347</td><td>0.529</td><td>0.700</td><td>0.473</td><td>0.353</td><td>1.8 s</td></tr><tr><td>qmd-rerank</td><td>0.476</td><td>0.623</td><td><strong>0.475</strong></td><td>0.335</td><td>0.573</td><td>0.430</td><td>0.422</td><td>3.5 s</td></tr><tr><td><code dir="auto">lcg-passages-raw</code> (pre-<a href="https://github.com/liminisapp/liminis-context-graph/issues/806">#806</a> default)</td><td>0.574</td><td>0.768</td><td>0.281</td><td>0.619</td><td>0.779</td><td>0.673</td><td>0.343</td><td>24 ms</td></tr><tr><td><code dir="auto">lcg-passages</code> (default, belief-aware)</td><td>0.653</td><td>0.826</td><td>0.328</td><td>0.745</td><td>0.918</td><td>0.758</td><td>0.361</td><td>25 ms</td></tr><tr><td><strong><code dir="auto">lcg-passages-belief-rerank</code></strong> (opt-in)</td><td><strong>0.759</strong></td><td>0.910</td><td>0.328</td><td><strong>0.800</strong></td><td><strong>0.942</strong></td><td>0.740</td><td><strong>0.913</strong></td><td>1.9 s</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>v2 nDCG@10</th>
+<th>overall</th>
+<th>direct</th>
+<th>paraphrase</th>
+<th>temporal</th>
+<th>answer</th>
+<th>multi-hop</th>
+<th>passage</th>
+<th>p50</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>qmd</td>
+<td>0.507</td>
+<td>0.639</td>
+<td>0.347</td>
+<td>0.529</td>
+<td>0.700</td>
+<td>0.473</td>
+<td>0.353</td>
+<td>1.8 s</td>
+</tr>
+<tr>
+<td>qmd-rerank</td>
+<td>0.476</td>
+<td>0.623</td>
+<td><strong>0.475</strong></td>
+<td>0.335</td>
+<td>0.573</td>
+<td>0.430</td>
+<td>0.422</td>
+<td>3.5 s</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-raw</code> (pre-<a href="https://github.com/liminisapp/liminis-context-graph/issues/806">#806</a> default)</td>
+<td>0.574</td>
+<td>0.768</td>
+<td>0.281</td>
+<td>0.619</td>
+<td>0.779</td>
+<td>0.673</td>
+<td>0.343</td>
+<td>24 ms</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages</code> (default, belief-aware)</td>
+<td>0.653</td>
+<td>0.826</td>
+<td>0.328</td>
+<td>0.745</td>
+<td>0.918</td>
+<td>0.758</td>
+<td>0.361</td>
+<td>25 ms</td>
+</tr>
+<tr>
+<td><strong><code dir="auto">lcg-passages-belief-rerank</code></strong> (opt-in)</td>
+<td><strong>0.759</strong></td>
+<td>0.910</td>
+<td>0.328</td>
+<td><strong>0.800</strong></td>
+<td><strong>0.942</strong></td>
+<td>0.740</td>
+<td><strong>0.913</strong></td>
+<td>1.9 s</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>v1:</strong> the default scores 0.894 and belief plus rerank 0.935. The qmd row on v1 (0.834 / 0.836) is from the Ollama-embedder era, so it doesn’t compare directly.</li>
 <li><strong>Per-question oracle on v2:</strong> 0.814. The remaining gap is mostly <strong>paraphrase</strong>, where qmd-rerank still leads (0.475 against 0.328).</li>
@@ -262,36 +247,36 @@
 <li><strong>Models:</strong> live Haiku planner and reader, with 0 reader parse errors.</li>
 <li><strong>Cost:</strong> not recorded.</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>runner</th><th>e13 (129)</th><th>e13 test half</th><th>all (144)</th></tr></thead><tbody><tr><td><code dir="auto">passages</code></td><td>0.339</td><td>0.349</td><td>0.359</td></tr><tr><td><code dir="auto">walk</code></td><td><strong>0.886</strong></td><td>0.903</td><td>0.896</td></tr><tr><td><code dir="auto">route</code></td><td><strong>0.964</strong></td><td>0.968</td><td>0.965</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>runner</th>
+<th>e13 (129)</th>
+<th>e13 test half</th>
+<th>all (144)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">passages</code></td>
+<td>0.339</td>
+<td>0.349</td>
+<td>0.359</td>
+</tr>
+<tr>
+<td><code dir="auto">walk</code></td>
+<td><strong>0.886</strong></td>
+<td>0.903</td>
+<td>0.896</td>
+</tr>
+<tr>
+<td><code dir="auto">route</code></td>
+<td><strong>0.964</strong></td>
+<td>0.968</td>
+<td>0.965</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Route against walk:</strong> +0.078 [+0.031, +0.124].</li>
 <li><strong>E13 reference:</strong> route v5 scored 0.915 (E13) and 0.940 (E13 test) in the probe.</li>
@@ -299,102 +284,102 @@
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="graph-integrity">Graph integrity</h3><a class="sl-anchor-link" href="#graph-integrity"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “Graph integrity”</span></a></div>
 <p>Each run ingested all 408 v2 notes under a strict ontology and was scored against the v2 skeleton. E17 and 0.24.0 used <code dir="auto">ontology-v3.1.yaml</code>; the 0.22.1 notes say only “strict ontology”. A cell reads <em>not recorded</em> where the source gives no figure.</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>metric</th><th>E17</th><th><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.22.1.md#what-was-verified">0.22.1 release check</a></th><th><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.24.0.md#what-was-verified">0.24.0 release check</a></th></tr></thead><tbody><tr><td>date</td><td>2026-11-22</td><td>2026-12-01</td><td>2026-12-03</td></tr><tr><td>build</td><td>main <code dir="auto">4555d308</code> (lbug 0.22.3, see E17)</td><td>0.22.1</td><td>0.24.0</td></tr><tr><td>extraction model</td><td>Haiku 4.5, live</td><td>Haiku 5.5, live</td><td><code dir="auto">claude-haiku-4-5</code>, live</td></tr><tr><td>ingest</td><td>serial (about one of 6 bridge slots busy)</td><td>LLM dedup judge on; path not recorded</td><td>ordered path, N = 4; LLM dedup judge on</td></tr><tr><td>skeleton entities typed as expected</td><td>47/48</td><td>not recorded</td><td>not recorded</td></tr><tr><td>skeleton entities, none split</td><td>not recorded</td><td>not recorded</td><td>48/48</td></tr><tr><td>skeleton links typed as expected</td><td>60/60</td><td>60/60</td><td>60/60</td></tr><tr><td>skeleton links directed correctly</td><td>60/60</td><td>60/60</td><td>60/60</td></tr><tr><td>value facts stated on the right entity</td><td>392/440</td><td>406/440 (0.22.0: 399/440)</td><td>not recorded</td></tr><tr><td>value facts misattached to another entity</td><td>0/440</td><td>not recorded</td><td>0</td></tr><tr><td>exact-name duplicates</td><td>not recorded</td><td>not recorded</td><td>0</td></tr><tr><td>junk note-ID nodes</td><td>0</td><td>not recorded</td><td>not recorded</td></tr><tr><td>graph size</td><td>1,189 nodes / 3,113 edges</td><td>not recorded</td><td>1,562 entities / 3,190 edges</td></tr><tr><td>cost</td><td>not recorded</td><td>consolidation $0.15, dedup judge $0.016</td><td>not recorded</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>metric</th>
+<th>E17</th>
+<th><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.22.1.md#what-was-verified">0.22.1 release check</a></th>
+<th><a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/releases/0.24.0.md#what-was-verified">0.24.0 release check</a></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>date</td>
+<td>2026-11-22</td>
+<td>2026-12-01</td>
+<td>2026-12-03</td>
+</tr>
+<tr>
+<td>build</td>
+<td>main <code dir="auto">4555d308</code> (lbug 0.22.3, see E17)</td>
+<td>0.22.1</td>
+<td>0.24.0</td>
+</tr>
+<tr>
+<td>extraction model</td>
+<td>Haiku 4.5, live</td>
+<td>Haiku 5.5, live</td>
+<td><code dir="auto">claude-haiku-4-5</code>, live</td>
+</tr>
+<tr>
+<td>ingest</td>
+<td>serial (about one of 6 bridge slots busy)</td>
+<td>LLM dedup judge on; path not recorded</td>
+<td>ordered path, N = 4; LLM dedup judge on</td>
+</tr>
+<tr>
+<td>skeleton entities typed as expected</td>
+<td>47/48</td>
+<td>not recorded</td>
+<td>not recorded</td>
+</tr>
+<tr>
+<td>skeleton entities, none split</td>
+<td>not recorded</td>
+<td>not recorded</td>
+<td>48/48</td>
+</tr>
+<tr>
+<td>skeleton links typed as expected</td>
+<td>60/60</td>
+<td>60/60</td>
+<td>60/60</td>
+</tr>
+<tr>
+<td>skeleton links directed correctly</td>
+<td>60/60</td>
+<td>60/60</td>
+<td>60/60</td>
+</tr>
+<tr>
+<td>value facts stated on the right entity</td>
+<td>392/440</td>
+<td>406/440 (0.22.0: 399/440)</td>
+<td>not recorded</td>
+</tr>
+<tr>
+<td>value facts misattached to another entity</td>
+<td>0/440</td>
+<td>not recorded</td>
+<td>0</td>
+</tr>
+<tr>
+<td>exact-name duplicates</td>
+<td>not recorded</td>
+<td>not recorded</td>
+<td>0</td>
+</tr>
+<tr>
+<td>junk note-ID nodes</td>
+<td>0</td>
+<td>not recorded</td>
+<td>not recorded</td>
+</tr>
+<tr>
+<td>graph size</td>
+<td>1,189 nodes / 3,113 edges</td>
+<td>not recorded</td>
+<td>1,562 entities / 3,190 edges</td>
+</tr>
+<tr>
+<td>cost</td>
+<td>not recorded</td>
+<td>consolidation $0.15, dedup judge $0.016</td>
+<td>not recorded</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>0.24.0 speed:</strong> N = 4 ingested all 408 notes in 2,591 s. N = 1 took 6,665 s for 400 of them before a transient network error stopped it.</li>
 <li><strong>0.24.0 graph check:</strong> a replay of its cassette through the ordered path at N = 1 and N = 8 gave the same graph fingerprint, with 0 cassette misses.</li>
@@ -419,61 +404,61 @@
 </li>
 <li>
 <p><strong>Recorded runs: re-scored under v2, unchanged.</strong> Run offline with this PR’s <code dir="auto">lcg-eval graph-qa --rescore</code> at <code dir="auto">8f9cadc7</code> on the kept <code dir="auto">report.json</code> files. The “old” column reproduces each report’s recorded v1 means, so the comparison is like for like. Counts and metrics only.</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>Recorded report</th><th>runner</th><th>all (144) old → new</th><th>set (55) old → new</th><th>questions changed</th></tr></thead><tbody><tr><td>E17 (2026-11-22, ontology strict, Haiku 4.5, plan v5)</td><td><code dir="auto">route</code></td><td>0.965 → 0.965</td><td>0.945 → 0.945</td><td>0</td></tr><tr><td></td><td><code dir="auto">walk</code></td><td>0.896 → 0.896</td><td>0.945 → 0.945</td><td>0</td></tr><tr><td></td><td><code dir="auto">passages</code></td><td>0.359 → 0.359</td><td>0.485 → 0.485</td><td>0</td></tr><tr><td>g110 walk (2026-11-23)</td><td><code dir="auto">route</code> / <code dir="auto">walk</code> / <code dir="auto">passages</code></td><td>0.972 / 0.903 / 0.359, unchanged</td><td>0.963 / 0.963 / 0.485, unchanged</td><td>0</td></tr><tr><td>graph-gold v6 (2026-11-23)</td><td><code dir="auto">route</code> / <code dir="auto">walk</code> / <code dir="auto">passages</code></td><td>0.977 / 0.907 / 0.359, unchanged</td><td>0.957 / 0.957 / 0.485, unchanged</td><td>0</td></tr><tr><td>PR #913 validate (2026-11-24)</td><td><code dir="auto">route</code> / <code dir="auto">walk</code> / <code dir="auto">passages</code></td><td>0.972 / 0.903 / 0.359, unchanged</td><td>0.963 / 0.963 / 0.485, unchanged</td><td>0</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>Recorded report</th>
+<th>runner</th>
+<th>all (144) old → new</th>
+<th>set (55) old → new</th>
+<th>questions changed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E17 (2026-11-22, ontology strict, Haiku 4.5, plan v5)</td>
+<td><code dir="auto">route</code></td>
+<td>0.965 → 0.965</td>
+<td>0.945 → 0.945</td>
+<td>0</td>
+</tr>
+<tr>
+<td></td>
+<td><code dir="auto">walk</code></td>
+<td>0.896 → 0.896</td>
+<td>0.945 → 0.945</td>
+<td>0</td>
+</tr>
+<tr>
+<td></td>
+<td><code dir="auto">passages</code></td>
+<td>0.359 → 0.359</td>
+<td>0.485 → 0.485</td>
+<td>0</td>
+</tr>
+<tr>
+<td>g110 walk (2026-11-23)</td>
+<td><code dir="auto">route</code> / <code dir="auto">walk</code> / <code dir="auto">passages</code></td>
+<td>0.972 / 0.903 / 0.359, unchanged</td>
+<td>0.963 / 0.963 / 0.485, unchanged</td>
+<td>0</td>
+</tr>
+<tr>
+<td>graph-gold v6 (2026-11-23)</td>
+<td><code dir="auto">route</code> / <code dir="auto">walk</code> / <code dir="auto">passages</code></td>
+<td>0.977 / 0.907 / 0.359, unchanged</td>
+<td>0.957 / 0.957 / 0.485, unchanged</td>
+<td>0</td>
+</tr>
+<tr>
+<td>PR #913 validate (2026-11-24)</td>
+<td><code dir="auto">route</code> / <code dir="auto">walk</code> / <code dir="auto">passages</code></td>
+<td>0.972 / 0.903 / 0.359, unchanged</td>
+<td>0.963 / 0.963 / 0.485, unchanged</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
 </li>
 <li>
 <p><strong>Conclusion:</strong> scorer v2 changes no score in any recorded <code dir="auto">lcg-eval graph-qa</code> run (0 questions changed in each). The readers returned full names, so the v1 inflation was possible but did not occur. E17 and later graph-qa figures therefore hold under v2.</p>
@@ -493,105 +478,105 @@
 <li><strong>Build caveat:</strong> the E16 and E17 binaries were built from outside the repo, so the <code dir="auto">LBUG_VERSION</code> pin in <code dir="auto">.cargo/config.toml</code> didn’t apply. They linked lbug’s floating <code dir="auto">latest</code> native bundle (v0.22.3) instead of 0.21.2. The Rust code is main @ <code dir="auto">4555d308</code>, but the workspace’s storage format (version 49) can’t be read by a correctly pinned build. Passage scores match earlier runs (<code dir="auto">lcg-passages</code> 0.653 in both). Run <code dir="auto">cargo</code> from inside the checkout.</li>
 <li><strong>Graph integrity</strong> (<code dir="auto">lcg-eval graph-integrity --unstated-breakdown</code>) against the E13 ontology graph. Both use the same ontology; E13 predates #816, #823 and #824.</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>metric</th><th>E13</th><th>E17</th></tr></thead><tbody><tr><td>graph</td><td>1,202 nodes / 2,620 edges</td><td>1,189 / 3,113</td></tr><tr><td>skeleton entities typed as expected</td><td>47/48</td><td>47/48</td></tr><tr><td>links with the expected relation type</td><td>59/60</td><td><strong>60/60</strong></td></tr><tr><td>links in the correct direction (of typed)</td><td>44/59</td><td><strong>60/60</strong></td></tr><tr><td>value facts stated on the right entity</td><td>293/440</td><td><strong>392/440</strong></td></tr><tr><td>value facts misattached to another entity (#823)</td><td>27/440</td><td><strong>0/440</strong></td></tr><tr><td>junk note-ID nodes (#824)</td><td>13</td><td><strong>0</strong></td></tr><tr><td>signature fit / reversed / neither</td><td>433 / 115 / 344</td><td>509 / <strong>5</strong> / 369</td></tr><tr><td><code dir="auto">signature_mismatch</code> marks (#816)</td><td>—</td><td>148</td></tr><tr><td><code dir="auto">UNCLASSIFIED</code> edges</td><td>74</td><td>184</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>metric</th>
+<th>E13</th>
+<th>E17</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>graph</td>
+<td>1,202 nodes / 2,620 edges</td>
+<td>1,189 / 3,113</td>
+</tr>
+<tr>
+<td>skeleton entities typed as expected</td>
+<td>47/48</td>
+<td>47/48</td>
+</tr>
+<tr>
+<td>links with the expected relation type</td>
+<td>59/60</td>
+<td><strong>60/60</strong></td>
+</tr>
+<tr>
+<td>links in the correct direction (of typed)</td>
+<td>44/59</td>
+<td><strong>60/60</strong></td>
+</tr>
+<tr>
+<td>value facts stated on the right entity</td>
+<td>293/440</td>
+<td><strong>392/440</strong></td>
+</tr>
+<tr>
+<td>value facts misattached to another entity (#823)</td>
+<td>27/440</td>
+<td><strong>0/440</strong></td>
+</tr>
+<tr>
+<td>junk note-ID nodes (#824)</td>
+<td>13</td>
+<td><strong>0</strong></td>
+</tr>
+<tr>
+<td>signature fit / reversed / neither</td>
+<td>433 / 115 / 344</td>
+<td>509 / <strong>5</strong> / 369</td>
+</tr>
+<tr>
+<td><code dir="auto">signature_mismatch</code> marks (#816)</td>
+<td>—</td>
+<td>148</td>
+</tr>
+<tr>
+<td><code dir="auto">UNCLASSIFIED</code> edges</td>
+<td>74</td>
+<td>184</td>
+</tr>
+</tbody>
+</table>
 <p>Of the 48 value facts still not stated: 34 are on another entity, 5 are only in the node summary, 9 are absent (E13: 48 / 77 / 22 of 147).</p>
 <ul>
 <li><strong>Graph question answering</strong> (<code dir="auto">lcg-eval graph-qa</code>, 144 questions: the 129 E13 questions plus 15 inverse; live Haiku planner and reader; 0 reader parse errors; recorded under scorer v1, <strong>re-scored under scorer v2, unchanged</strong>, see <a href="#graph-qa-scorer-v2-915-one-to-one-whole-token-answer-matching">Graph-QA scorer v2</a>):</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>runner</th><th>e13 (129)</th><th>e13 test half</th><th>all (144)</th><th>E13 (e13)</th></tr></thead><tbody><tr><td>passages</td><td>0.339</td><td>0.349</td><td>0.359</td><td>0.349</td></tr><tr><td>walk</td><td><strong>0.886</strong></td><td>0.903</td><td>0.896</td><td>0.822</td></tr><tr><td>route</td><td><strong>0.964</strong></td><td>0.968</td><td>0.965</td><td>0.907</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>runner</th>
+<th>e13 (129)</th>
+<th>e13 test half</th>
+<th>all (144)</th>
+<th>E13 (e13)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>passages</td>
+<td>0.339</td>
+<td>0.349</td>
+<td>0.359</td>
+<td>0.349</td>
+</tr>
+<tr>
+<td>walk</td>
+<td><strong>0.886</strong></td>
+<td>0.903</td>
+<td>0.896</td>
+<td>0.822</td>
+</tr>
+<tr>
+<td>route</td>
+<td><strong>0.964</strong></td>
+<td>0.968</td>
+<td>0.965</td>
+<td>0.907</td>
+</tr>
+</tbody>
+</table>
 <p>By shape, route scores chain-2 0.979, chain-3 1.000, list 0.989, join 0.833, history 0.917 and inverse 0.977. Route differs from walk only on history questions, which it mostly sends to passages. Route minus walk is +0.078 [+0.031, +0.124].</p>
 <ul>
 <li><strong>Retrieval (v2 nDCG@10):</strong> passage configs are unchanged, because passage search doesn’t use edges: <code dir="auto">lcg-passages</code> 0.653, belief+rerank 0.757. <code dir="auto">lcg-entities-facts</code> rises from 0.377 on the free-form graph (E16) to <strong>0.515</strong>: direct 0.774, answer 0.667, passage 0.734. It is still below belief+rerank (−0.242 [−0.291, −0.194]).</li>
@@ -608,54 +593,54 @@
 <ul>
 <li><strong>Setup:</strong> <code dir="auto">lcg-passages-belief-rerank</code> against <code dir="auto">lcg-passages-belief-rerank-summaries</code> (branch-only, not on <code dir="auto">main</code>: PR #866 was closed unmerged), paired on the same graph. Because of #881 the service extracted free-form, not under the ontology. Passage and summary retrieval are scored on note text and don’t use edges, so the comparison stands. The run’s graph numbers don’t measure #823 or #824; E17 does.</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>category</th><th>Δ nDCG@10 (summaries − baseline)</th><th>95% interval</th><th>bar</th><th></th></tr></thead><tbody><tr><td>overall (210)</td><td>+0.004</td><td>[−0.015, +0.025]</td><td>lower bound > −0.01</td><td>fail</td></tr><tr><td>paraphrase (40)</td><td>+0.044</td><td>[−0.039, +0.135]</td><td>≥ +0.05, interval excludes 0</td><td>fail</td></tr><tr><td>temporal (40)</td><td>−0.013</td><td>[−0.026, −0.003]</td><td>≥ −0.01</td><td>fail</td></tr><tr><td>multi-hop (30)</td><td>−0.022</td><td>[−0.047, −0.001]</td><td>≥ −0.01</td><td>fail</td></tr><tr><td>direct (40)</td><td>−0.013</td><td>[−0.040, +0.008]</td><td>—</td><td>noise</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>category</th>
+<th>Δ nDCG@10 (summaries − baseline)</th>
+<th>95% interval</th>
+<th>bar</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>overall (210)</td>
+<td>+0.004</td>
+<td>[−0.015, +0.025]</td>
+<td>lower bound > −0.01</td>
+<td>fail</td>
+</tr>
+<tr>
+<td>paraphrase (40)</td>
+<td>+0.044</td>
+<td>[−0.039, +0.135]</td>
+<td>≥ +0.05, interval excludes 0</td>
+<td>fail</td>
+</tr>
+<tr>
+<td>temporal (40)</td>
+<td>−0.013</td>
+<td>[−0.026, −0.003]</td>
+<td>≥ −0.01</td>
+<td>fail</td>
+</tr>
+<tr>
+<td>multi-hop (30)</td>
+<td>−0.022</td>
+<td>[−0.047, −0.001]</td>
+<td>≥ −0.01</td>
+<td>fail</td>
+</tr>
+<tr>
+<td>direct (40)</td>
+<td>−0.013</td>
+<td>[−0.040, +0.008]</td>
+<td>—</td>
+<td>noise</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Learned:</strong> the service implementation keeps about half of the E14 probe’s paraphrase gain (+0.044 against +0.084), and summary units crowd out dated or linking passages on temporal and multi-hop questions.</li>
 <li><strong>Decision:</strong> #850 and PR #866 closed unmerged.</li>
@@ -674,83 +659,83 @@
 </li>
 <li><strong>Top-1 vector cosine</strong> (hybrid’s best vector cosine is within 0.003):</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>set</th><th>n</th><th>min</th><th>p10</th><th>median</th><th>p90</th><th>max</th></tr></thead><tbody><tr><td>answerable</td><td>140</td><td>0.475</td><td>0.554</td><td>0.668</td><td>0.790</td><td>0.867</td></tr><tr><td>hard-negative</td><td>34</td><td>0.582</td><td>0.616</td><td>0.690</td><td>0.732</td><td>0.764</td></tr><tr><td>off-topic</td><td>34</td><td>0.407</td><td>0.429</td><td>0.469</td><td>0.567</td><td>0.601</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>set</th>
+<th>n</th>
+<th>min</th>
+<th>p10</th>
+<th>median</th>
+<th>p90</th>
+<th>max</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>answerable</td>
+<td>140</td>
+<td>0.475</td>
+<td>0.554</td>
+<td>0.668</td>
+<td>0.790</td>
+<td>0.867</td>
+</tr>
+<tr>
+<td>hard-negative</td>
+<td>34</td>
+<td>0.582</td>
+<td>0.616</td>
+<td>0.690</td>
+<td>0.732</td>
+<td>0.764</td>
+</tr>
+<tr>
+<td>off-topic</td>
+<td>34</td>
+<td>0.407</td>
+<td>0.429</td>
+<td>0.469</td>
+<td>0.567</td>
+<td>0.601</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Separation from the answerable set (AUC):</strong> off-topic 0.961, hard negatives 0.441 (cosine); fused hybrid score 0.947 and 0.410. Fused hybrid <code dir="auto">score</code> saturates at 1.4/60 = 0.0233 (answerable median 0.0230, off-topic median 0.0167), a rank-only value.</li>
 <li><strong>Under the 0.5 floor:</strong></li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th></th><th>vector</th><th>hybrid</th></tr></thead><tbody><tr><td>answerable queries returning a top-1</td><td>139/140</td><td>140/140</td></tr><tr><td>hard-negative queries returning hits</td><td>34/34</td><td>34/34</td></tr><tr><td>off-topic queries returning hits</td><td>13/34</td><td>25/34</td></tr><tr><td>lexical-only hits on off-topic queries</td><td>n/a</td><td>115</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>vector</th>
+<th>hybrid</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>answerable queries returning a top-1</td>
+<td>139/140</td>
+<td>140/140</td>
+</tr>
+<tr>
+<td>hard-negative queries returning hits</td>
+<td>34/34</td>
+<td>34/34</td>
+</tr>
+<tr>
+<td>off-topic queries returning hits</td>
+<td>13/34</td>
+<td>25/34</td>
+</tr>
+<tr>
+<td>lexical-only hits on off-topic queries</td>
+<td>n/a</td>
+<td>115</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li>Hybrid’s extra hits are BM25 matches for unrelated-domain queries, tagged <code dir="auto">similarity == null</code> with a fused score of about 0.0067. On answerable queries, the 140 lexical-only hits that survive the floor contain 6 relevant notes (4%); the 1,260 vector-backed hits contain 139 (11%).</li>
 <li>The best single cosine threshold is 0.548 (keeps 91.4% of answerable, admits 11.8% of off-topic). No threshold separates the hard negatives.</li>
@@ -779,82 +764,82 @@
 </ul>
 </li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>v2 nDCG@10</th><th>overall</th><th>direct</th><th>paraphrase</th><th>temporal</th><th>answer</th><th>multi-hop</th><th>passage</th></tr></thead><tbody><tr><td>(a) passages, belief + rerank</td><td>0.758</td><td>0.910</td><td>0.328</td><td>0.800</td><td>0.935</td><td>0.740</td><td>0.913</td></tr><tr><td>(b) summaries only, dense</td><td>0.540</td><td>0.716</td><td>0.346</td><td>0.580</td><td>0.747</td><td>0.621</td><td>0.223</td></tr><tr><td>(c) RRF(a, b)</td><td>0.677</td><td>0.855</td><td>0.366</td><td>0.707</td><td>0.878</td><td>0.721</td><td>0.568</td></tr><tr><td>(d0) a’s passages re-scored by mxbai alone (control)</td><td>0.710</td><td>0.863</td><td>0.397</td><td>0.716</td><td>0.784</td><td>0.596</td><td>0.954</td></tr><tr><td>(d) mxbai over a’s passages + top-10 summaries</td><td>0.731</td><td>0.862</td><td><strong>0.526</strong></td><td>0.682</td><td>0.784</td><td>0.616</td><td>0.954</td></tr><tr><td>(d2) a’s order, summary notes inserted by rerank score</td><td><strong>0.771</strong></td><td>0.914</td><td>0.412</td><td>0.800</td><td>0.935</td><td>0.717</td><td>0.913</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>v2 nDCG@10</th>
+<th>overall</th>
+<th>direct</th>
+<th>paraphrase</th>
+<th>temporal</th>
+<th>answer</th>
+<th>multi-hop</th>
+<th>passage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(a) passages, belief + rerank</td>
+<td>0.758</td>
+<td>0.910</td>
+<td>0.328</td>
+<td>0.800</td>
+<td>0.935</td>
+<td>0.740</td>
+<td>0.913</td>
+</tr>
+<tr>
+<td>(b) summaries only, dense</td>
+<td>0.540</td>
+<td>0.716</td>
+<td>0.346</td>
+<td>0.580</td>
+<td>0.747</td>
+<td>0.621</td>
+<td>0.223</td>
+</tr>
+<tr>
+<td>(c) RRF(a, b)</td>
+<td>0.677</td>
+<td>0.855</td>
+<td>0.366</td>
+<td>0.707</td>
+<td>0.878</td>
+<td>0.721</td>
+<td>0.568</td>
+</tr>
+<tr>
+<td>(d0) a’s passages re-scored by mxbai alone (control)</td>
+<td>0.710</td>
+<td>0.863</td>
+<td>0.397</td>
+<td>0.716</td>
+<td>0.784</td>
+<td>0.596</td>
+<td>0.954</td>
+</tr>
+<tr>
+<td>(d) mxbai over a’s passages + top-10 summaries</td>
+<td>0.731</td>
+<td>0.862</td>
+<td><strong>0.526</strong></td>
+<td>0.682</td>
+<td>0.784</td>
+<td>0.616</td>
+<td>0.954</td>
+</tr>
+<tr>
+<td>(d2) a’s order, summary notes inserted by rerank score</td>
+<td><strong>0.771</strong></td>
+<td>0.914</td>
+<td>0.412</td>
+<td>0.800</td>
+<td>0.935</td>
+<td>0.717</td>
+<td>0.913</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Result:</strong>
 <ul>
@@ -914,82 +899,82 @@
 </ul>
 </li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>runner (graph)</th><th>chain-2 (48)</th><th>chain-3 (24)</th><th>list (31)</th><th>join (14)</th><th>history (12)</th><th><strong>all (129)</strong></th><th>answer found</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code> top 10</td><td>9</td><td>0</td><td>20</td><td>0</td><td><strong>12</strong></td><td>41</td><td>n/a</td></tr><tr><td>flat facts top 10 (typed graph)</td><td>5</td><td>0</td><td>28</td><td>0</td><td>10</td><td>43</td><td>50</td></tr><tr><td>walk, untyped (free-form)</td><td>17</td><td>3</td><td>28</td><td>12</td><td>9</td><td>69</td><td>93</td></tr><tr><td>walk, typed + fallback (free-form)</td><td>18</td><td>4</td><td>24</td><td>4</td><td>1</td><td>51</td><td>97</td></tr><tr><td>walk, untyped (typed graph)</td><td>22</td><td>9</td><td>26</td><td>11</td><td>11</td><td>79</td><td>95</td></tr><tr><td><strong>walk, typed (typed graph)</strong></td><td><strong>35</strong></td><td><strong>19</strong></td><td><strong>29</strong></td><td>12</td><td>9</td><td><strong>104</strong></td><td><strong>119</strong></td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>runner (graph)</th>
+<th>chain-2 (48)</th>
+<th>chain-3 (24)</th>
+<th>list (31)</th>
+<th>join (14)</th>
+<th>history (12)</th>
+<th><strong>all (129)</strong></th>
+<th>answer found</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code> top 10</td>
+<td>9</td>
+<td>0</td>
+<td>20</td>
+<td>0</td>
+<td><strong>12</strong></td>
+<td>41</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>flat facts top 10 (typed graph)</td>
+<td>5</td>
+<td>0</td>
+<td>28</td>
+<td>0</td>
+<td>10</td>
+<td>43</td>
+<td>50</td>
+</tr>
+<tr>
+<td>walk, untyped (free-form)</td>
+<td>17</td>
+<td>3</td>
+<td>28</td>
+<td>12</td>
+<td>9</td>
+<td>69</td>
+<td>93</td>
+</tr>
+<tr>
+<td>walk, typed + fallback (free-form)</td>
+<td>18</td>
+<td>4</td>
+<td>24</td>
+<td>4</td>
+<td>1</td>
+<td>51</td>
+<td>97</td>
+</tr>
+<tr>
+<td>walk, untyped (typed graph)</td>
+<td>22</td>
+<td>9</td>
+<td>26</td>
+<td>11</td>
+<td>11</td>
+<td>79</td>
+<td>95</td>
+</tr>
+<tr>
+<td><strong>walk, typed (typed graph)</strong></td>
+<td><strong>35</strong></td>
+<td><strong>19</strong></td>
+<td><strong>29</strong></td>
+<td>12</td>
+<td>9</td>
+<td><strong>104</strong></td>
+<td><strong>119</strong></td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Learned:</strong>
 <ul>
@@ -1014,72 +999,72 @@
 </ul>
 </li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>runner (mean score)</th><th>chain-2</th><th>chain-3</th><th>list</th><th>join</th><th>history</th><th><strong>all</strong></th><th>vs passages (95% CI)</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code> top 10</td><td>0.19</td><td>0.00</td><td>0.72</td><td>0.05</td><td><strong>1.00</strong></td><td>0.34</td><td>n/a</td></tr><tr><td>walk, oracle path (typed graph)</td><td>0.90</td><td>0.92</td><td>0.77</td><td>0.62</td><td>0.50</td><td>0.80</td><td>+0.46 [+0.35, +0.57]</td></tr><tr><td>walk, planned path (typed graph)</td><td>0.90</td><td>0.88</td><td>0.77</td><td>0.60</td><td>0.17</td><td>0.76</td><td>+0.42 [+0.30, +0.54]</td></tr><tr><td><strong>route, planned (typed graph)</strong></td><td>0.90</td><td>0.88</td><td>0.77</td><td>0.60</td><td><strong>1.00</strong></td><td><strong>0.84</strong></td><td><strong>+0.50 [+0.40, +0.60]</strong></td></tr><tr><td>route, planned (free-form graph)</td><td>0.71</td><td>0.62</td><td>0.92</td><td>0.55</td><td>0.83</td><td>0.74</td><td>+0.40 [+0.29, +0.50]</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>runner (mean score)</th>
+<th>chain-2</th>
+<th>chain-3</th>
+<th>list</th>
+<th>join</th>
+<th>history</th>
+<th><strong>all</strong></th>
+<th>vs passages (95% CI)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code> top 10</td>
+<td>0.19</td>
+<td>0.00</td>
+<td>0.72</td>
+<td>0.05</td>
+<td><strong>1.00</strong></td>
+<td>0.34</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>walk, oracle path (typed graph)</td>
+<td>0.90</td>
+<td>0.92</td>
+<td>0.77</td>
+<td>0.62</td>
+<td>0.50</td>
+<td>0.80</td>
+<td>+0.46 [+0.35, +0.57]</td>
+</tr>
+<tr>
+<td>walk, planned path (typed graph)</td>
+<td>0.90</td>
+<td>0.88</td>
+<td>0.77</td>
+<td>0.60</td>
+<td>0.17</td>
+<td>0.76</td>
+<td>+0.42 [+0.30, +0.54]</td>
+</tr>
+<tr>
+<td><strong>route, planned (typed graph)</strong></td>
+<td>0.90</td>
+<td>0.88</td>
+<td>0.77</td>
+<td>0.60</td>
+<td><strong>1.00</strong></td>
+<td><strong>0.84</strong></td>
+<td><strong>+0.50 [+0.40, +0.60]</strong></td>
+</tr>
+<tr>
+<td>route, planned (free-form graph)</td>
+<td>0.71</td>
+<td>0.62</td>
+<td>0.92</td>
+<td>0.55</td>
+<td>0.83</td>
+<td>0.74</td>
+<td>+0.40 [+0.29, +0.50]</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Planning costs little.</strong> The planned path comes within 0.04 of the oracle path. All 119 graph starts resolved to a node, and the planner sent 10 of 12 history questions to passages.</li>
 <li><strong>The ontology matters for the final answer.</strong> Typed against free-form, route-planned scores +0.10 [+0.02, +0.18] (22 wins, 12 losses); walk-oracle +0.08 [+0.01, +0.15]. The gain is in chains (0.90/0.88 against 0.71/0.62). The free-form graph does better on lists (0.92 against 0.77).</li>
@@ -1106,75 +1091,75 @@
 </ul>
 </li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>runner (mean score)</th><th>chain-2</th><th>chain-3</th><th>list</th><th>join</th><th>history</th><th><strong>all</strong></th></tr></thead><tbody><tr><td><code dir="auto">qmd</code></td><td>0.19</td><td>0.00</td><td>0.72</td><td>0.24</td><td>0.67</td><td>0.33</td></tr><tr><td><code dir="auto">qmd-rerank</code></td><td>0.17</td><td>0.00</td><td>0.89</td><td>0.15</td><td>0.08</td><td>0.30</td></tr><tr><td><code dir="auto">lcg-passages</code></td><td>0.19</td><td>0.00</td><td>0.72</td><td>0.05</td><td><strong>1.00</strong></td><td>0.34</td></tr><tr><td><code dir="auto">lcg-passages-belief-rerank</code></td><td>0.21</td><td>0.00</td><td>0.88</td><td>0.00</td><td>0.92</td><td>0.37</td></tr><tr><td><strong>route, planned (typed graph + <code dir="auto">lcg-passages</code>)</strong></td><td>0.90</td><td>0.88</td><td>0.77</td><td>0.60</td><td><strong>1.00</strong></td><td><strong>0.84</strong></td></tr><tr><td>route, planned (typed graph + belief-rerank)</td><td>0.90</td><td>0.88</td><td>0.77</td><td>0.60</td><td>0.92</td><td>0.83</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>runner (mean score)</th>
+<th>chain-2</th>
+<th>chain-3</th>
+<th>list</th>
+<th>join</th>
+<th>history</th>
+<th><strong>all</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">qmd</code></td>
+<td>0.19</td>
+<td>0.00</td>
+<td>0.72</td>
+<td>0.24</td>
+<td>0.67</td>
+<td>0.33</td>
+</tr>
+<tr>
+<td><code dir="auto">qmd-rerank</code></td>
+<td>0.17</td>
+<td>0.00</td>
+<td>0.89</td>
+<td>0.15</td>
+<td>0.08</td>
+<td>0.30</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages</code></td>
+<td>0.19</td>
+<td>0.00</td>
+<td>0.72</td>
+<td>0.05</td>
+<td><strong>1.00</strong></td>
+<td>0.34</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief-rerank</code></td>
+<td>0.21</td>
+<td>0.00</td>
+<td>0.88</td>
+<td>0.00</td>
+<td>0.92</td>
+<td>0.37</td>
+</tr>
+<tr>
+<td><strong>route, planned (typed graph + <code dir="auto">lcg-passages</code>)</strong></td>
+<td>0.90</td>
+<td>0.88</td>
+<td>0.77</td>
+<td>0.60</td>
+<td><strong>1.00</strong></td>
+<td><strong>0.84</strong></td>
+</tr>
+<tr>
+<td>route, planned (typed graph + belief-rerank)</td>
+<td>0.90</td>
+<td>0.88</td>
+<td>0.77</td>
+<td>0.60</td>
+<td>0.92</td>
+<td>0.83</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>The best chunk search scores 0.30–0.37 on graph-shaped questions.</strong> None of the four passage or qmd configs answers a 3-hop question (0/24).</li>
 <li><strong>Routed LCG beats qmd by a wide margin:</strong> +0.51 [+0.41, +0.61] against <code dir="auto">qmd</code> and +0.53 [+0.43, +0.63] against <code dir="auto">qmd-rerank</code>.</li>
@@ -1188,56 +1173,56 @@
 </ul>
 </li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>runner (mean score)</th><th>chain-2</th><th>chain-3</th><th>list</th><th>join</th><th>history</th><th><strong>all</strong></th><th>dev</th><th><strong>test</strong></th></tr></thead><tbody><tr><td>route, planned (step 2)</td><td>0.90</td><td>0.88</td><td>0.77</td><td>0.60</td><td>1.00</td><td>0.84</td><td>0.80</td><td>0.89</td></tr><tr><td>route, planned v4 (v2 plans, typed context, no direction)</td><td>0.92</td><td>0.88</td><td>0.94</td><td>0.86</td><td>0.92</td><td>0.91</td><td>0.89</td><td>0.92</td></tr><tr><td><strong>route, planned v5</strong></td><td>0.88</td><td>0.96</td><td><strong>0.94</strong></td><td><strong>0.86</strong></td><td>1.00</td><td><strong>0.91</strong></td><td>0.89</td><td><strong>0.94</strong></td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>runner (mean score)</th>
+<th>chain-2</th>
+<th>chain-3</th>
+<th>list</th>
+<th>join</th>
+<th>history</th>
+<th><strong>all</strong></th>
+<th>dev</th>
+<th><strong>test</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>route, planned (step 2)</td>
+<td>0.90</td>
+<td>0.88</td>
+<td>0.77</td>
+<td>0.60</td>
+<td>1.00</td>
+<td>0.84</td>
+<td>0.80</td>
+<td>0.89</td>
+</tr>
+<tr>
+<td>route, planned v4 (v2 plans, typed context, no direction)</td>
+<td>0.92</td>
+<td>0.88</td>
+<td>0.94</td>
+<td>0.86</td>
+<td>0.92</td>
+<td>0.91</td>
+<td>0.89</td>
+<td>0.92</td>
+</tr>
+<tr>
+<td><strong>route, planned v5</strong></td>
+<td>0.88</td>
+<td>0.96</td>
+<td><strong>0.94</strong></td>
+<td><strong>0.86</strong></td>
+<td>1.00</td>
+<td><strong>0.91</strong></td>
+<td>0.89</td>
+<td><strong>0.94</strong></td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>v5 against step 2:</strong> +0.075 [+0.027, +0.127] on all 129 questions. On the test half it is +0.052 [-0.016, +0.127], which is positive but not separable at n = 62.</li>
 <li><strong>v5 against the baselines:</strong> +0.59 [+0.49, +0.68] against <code dir="auto">qmd</code>, +0.62 against <code dir="auto">qmd-rerank</code> and +0.54 against <code dir="auto">lcg-passages-belief-rerank</code>. On the test half: +0.63, +0.67 and +0.59.</li>
@@ -1275,75 +1260,75 @@
 </ul>
 </li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>runner (mean score)</th><th>chain-2</th><th>chain-3</th><th>list</th><th>join</th><th>history</th><th><strong>all</strong></th></tr></thead><tbody><tr><td>v3 (hard direction), old graph</td><td>0.85</td><td>0.96</td><td>0.90</td><td>0.55</td><td>1.00</td><td>0.86</td></tr><tr><td>v3, swap-only repair</td><td>0.85</td><td>0.96</td><td>0.94</td><td>0.80</td><td>1.00</td><td>0.90</td></tr><tr><td>v5 (soft direction), old graph</td><td>0.88</td><td>0.96</td><td>0.94</td><td>0.86</td><td>1.00</td><td><strong>0.91</strong></td></tr><tr><td>v5, swap-only repair</td><td>0.88</td><td>0.96</td><td>0.94</td><td>0.80</td><td>1.00</td><td>0.91</td></tr><tr><td>v5, full repair (v3.1 menu)</td><td>0.83</td><td>0.96</td><td>0.94</td><td>0.80</td><td>1.00</td><td>0.89</td></tr><tr><td>v5, full repair (v3.2 menu)</td><td>0.79</td><td>0.92</td><td>0.89</td><td>0.77</td><td>1.00</td><td>0.87</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>runner (mean score)</th>
+<th>chain-2</th>
+<th>chain-3</th>
+<th>list</th>
+<th>join</th>
+<th>history</th>
+<th><strong>all</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>v3 (hard direction), old graph</td>
+<td>0.85</td>
+<td>0.96</td>
+<td>0.90</td>
+<td>0.55</td>
+<td>1.00</td>
+<td>0.86</td>
+</tr>
+<tr>
+<td>v3, swap-only repair</td>
+<td>0.85</td>
+<td>0.96</td>
+<td>0.94</td>
+<td>0.80</td>
+<td>1.00</td>
+<td>0.90</td>
+</tr>
+<tr>
+<td>v5 (soft direction), old graph</td>
+<td>0.88</td>
+<td>0.96</td>
+<td>0.94</td>
+<td>0.86</td>
+<td>1.00</td>
+<td><strong>0.91</strong></td>
+</tr>
+<tr>
+<td>v5, swap-only repair</td>
+<td>0.88</td>
+<td>0.96</td>
+<td>0.94</td>
+<td>0.80</td>
+<td>1.00</td>
+<td>0.91</td>
+</tr>
+<tr>
+<td>v5, full repair (v3.1 menu)</td>
+<td>0.83</td>
+<td>0.96</td>
+<td>0.94</td>
+<td>0.80</td>
+<td>1.00</td>
+<td>0.89</td>
+</tr>
+<tr>
+<td>v5, full repair (v3.2 menu)</td>
+<td>0.79</td>
+<td>0.92</td>
+<td>0.89</td>
+<td>0.77</td>
+<td>1.00</td>
+<td>0.87</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Hard direction now works.</strong> On the swap-only graph, v3 gains +0.036 [+0.012, +0.067] over the old graph, which was its whole deficit to v5.</li>
 <li><strong>No net gain over v5.</strong> v5 against v5 swap-only: -0.006 [-0.023, +0.005]. The soft bonus had already absorbed most of the reversal damage, and this question set has almost no question whose answer turns on direction (inverse lookups such as “who reports to X”).</li>
@@ -1358,60 +1343,60 @@
 </li>
 <li><strong>Graph integrity baseline against the skeleton (no LLM).</strong> Filed as <a href="https://github.com/liminisapp/liminis-context-graph/issues/819">#819</a>, <code dir="auto">lcg-eval graph-integrity</code>.</li>
 </ul>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th></th><th>free-form</th><th>ontology v3.1</th><th>v3.1 + repair</th></tr></thead><tbody><tr><td>skeleton entities typed correctly</td><td>35/48</td><td>47/48</td><td>47/48</td></tr><tr><td>true links present (any edge)</td><td>72/72</td><td>72/72</td><td>72/72</td></tr><tr><td>true links with expected relation type</td><td>35/72</td><td>71/72</td><td>71/72</td></tr><tr><td>typed true links, direction correct</td><td>35/35</td><td>56/71</td><td><strong>71/71</strong></td></tr><tr><td>value facts stated on the right entity</td><td>259/428</td><td>290/428</td><td>290/428</td></tr><tr><td>value facts pinned to an unrelated entity</td><td>2</td><td>29 (12 with no correct copy)</td><td>29</td></tr><tr><td>note-ID junk nodes</td><td>2</td><td>13</td><td>13</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>free-form</th>
+<th>ontology v3.1</th>
+<th>v3.1 + repair</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>skeleton entities typed correctly</td>
+<td>35/48</td>
+<td>47/48</td>
+<td>47/48</td>
+</tr>
+<tr>
+<td>true links present (any edge)</td>
+<td>72/72</td>
+<td>72/72</td>
+<td>72/72</td>
+</tr>
+<tr>
+<td>true links with expected relation type</td>
+<td>35/72</td>
+<td>71/72</td>
+<td>71/72</td>
+</tr>
+<tr>
+<td>typed true links, direction correct</td>
+<td>35/35</td>
+<td>56/71</td>
+<td><strong>71/71</strong></td>
+</tr>
+<tr>
+<td>value facts stated on the right entity</td>
+<td>259/428</td>
+<td>290/428</td>
+<td>290/428</td>
+</tr>
+<tr>
+<td>value facts pinned to an unrelated entity</td>
+<td>2</td>
+<td>29 (12 with no correct copy)</td>
+<td>29</td>
+</tr>
+<tr>
+<td>note-ID junk nodes</td>
+<td>2</td>
+<td>13</td>
+<td>13</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Free-form graphs never reverse,</strong> because the model names the relation as the sentence reads. They just aren’t typed: 35/72.</li>
 <li><strong>Two new extraction problems:</strong>
@@ -1434,47 +1419,47 @@
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e12-graph-search-plus-rerank-797-pr-801--672c6de3-rejected-closed-2026-11-20">E12: graph search plus rerank (<a href="https://github.com/liminisapp/liminis-context-graph/issues/797">#797</a>, PR <a href="https://github.com/liminisapp/liminis-context-graph/issues/801">#801</a> @ <code dir="auto">672c6de3</code>). Rejected, closed 2026-11-20</h3><a class="sl-anchor-link" href="#e12-graph-search-plus-rerank-797-pr-801--672c6de3-rejected-closed-2026-11-20"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E12: graph search plus rerank (#797, PR #801 @ 672c6de3). Rejected, closed 2026-11-20”</span></a></div>
 <p>The <code dir="auto">lcg-graph*</code> config ids in E4, E11 and E12 are branch-only, not on <code dir="auto">main</code>. They exist only on PR #801’s branch <code dir="auto">fabrik/issue-797</code>, which was closed unmerged.</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>v2</th><th>v1</th><th>paraphrase (v2)</th><th>temporal (v2)</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages-belief-rerank</code></td><td><strong>0.757</strong></td><td><strong>0.935</strong></td><td>0.328</td><td>0.793</td></tr><tr><td><code dir="auto">lcg-graph-rerank</code></td><td>0.745</td><td>0.890</td><td>0.235</td><td>0.789</td></tr><tr><td><code dir="auto">lcg-graph-seeds-rerank</code></td><td>0.718</td><td>0.819</td><td>0.156</td><td>0.800</td></tr><tr><td><code dir="auto">lcg-graph</code> (no rerank)</td><td>0.664</td><td>0.867</td><td>0.214</td><td>0.806</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>v2</th>
+<th>v1</th>
+<th>paraphrase (v2)</th>
+<th>temporal (v2)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages-belief-rerank</code></td>
+<td><strong>0.757</strong></td>
+<td><strong>0.935</strong></td>
+<td>0.328</td>
+<td>0.793</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-graph-rerank</code></td>
+<td>0.745</td>
+<td>0.890</td>
+<td>0.235</td>
+<td>0.789</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-graph-seeds-rerank</code></td>
+<td>0.718</td>
+<td>0.819</td>
+<td>0.156</td>
+<td>0.800</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-graph</code> (no rerank)</td>
+<td>0.664</td>
+<td>0.867</td>
+<td>0.214</td>
+<td>0.806</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Result:</strong> graph plus rerank against passages plus rerank is −0.012 [−0.040, +0.015] on v2, and −0.045 [−0.109, +0.011] on v1. It met no part of the bar.</li>
 <li><strong>Learned:</strong>
@@ -1494,42 +1479,42 @@
 <li><strong>Decision:</strong> hold until rerank lands (that became E12).</li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e10-mxbai-reranker-shipped-796-pr-800--2471ad5d-accepted-merged-2026-11-20-as-d3f1477c">E10: mxbai reranker shipped (<a href="https://github.com/liminisapp/liminis-context-graph/issues/796">#796</a>, PR <a href="https://github.com/liminisapp/liminis-context-graph/issues/800">#800</a> @ <code dir="auto">2471ad5d</code>). Accepted, merged 2026-11-20 as <code dir="auto">d3f1477c</code></h3><a class="sl-anchor-link" href="#e10-mxbai-reranker-shipped-796-pr-800--2471ad5d-accepted-merged-2026-11-20-as-d3f1477c"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E10: mxbai reranker shipped (#796, PR #800 @ 2471ad5d). Accepted, merged 2026-11-20 as d3f1477c”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>v2</th><th>v1</th><th>temporal (v2)</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code> (raw then)</td><td>0.574</td><td>0.829</td><td>0.619</td></tr><tr><td><code dir="auto">lcg-passages-belief</code></td><td>0.653</td><td>0.894</td><td>0.745</td></tr><tr><td><code dir="auto">lcg-passages-rerank</code></td><td>0.707</td><td>0.938</td><td>0.777</td></tr><tr><td><code dir="auto">lcg-passages-belief-rerank</code></td><td><strong>0.759</strong></td><td>0.935</td><td>0.800</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>v2</th>
+<th>v1</th>
+<th>temporal (v2)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code> (raw then)</td>
+<td>0.574</td>
+<td>0.829</td>
+<td>0.619</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief</code></td>
+<td>0.653</td>
+<td>0.894</td>
+<td>0.745</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-rerank</code></td>
+<td>0.707</td>
+<td>0.938</td>
+<td>0.777</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief-rerank</code></td>
+<td><strong>0.759</strong></td>
+<td>0.935</td>
+<td>0.800</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Result:</strong>
 <ul>
@@ -1558,68 +1543,68 @@
 </li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e8-mxbai-blend-and-candidate-count-sweep-core-ml-in-the-pr-800-sidecar--da2c2078-v2">E8: mxbai blend and candidate-count sweep (Core ML in the PR <a href="https://github.com/liminisapp/liminis-context-graph/issues/800">#800</a> sidecar @ <code dir="auto">da2c2078</code>, v2)</h3><a class="sl-anchor-link" href="#e8-mxbai-blend-and-candidate-count-sweep-core-ml-in-the-pr-800-sidecar--da2c2078-v2"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E8: mxbai blend and candidate-count sweep (Core ML in the PR #800 sidecar @ da2c2078, v2)”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>setting</th><th>overall</th><th>paraphrase</th><th>temporal</th><th>multi-hop</th><th>passage</th></tr></thead><tbody><tr><td>baseline <code dir="auto">lcg-passages</code></td><td>0.574</td><td>0.281</td><td>0.619</td><td>0.673</td><td>0.343</td></tr><tr><td>cross-encoder only, N = 25</td><td>0.688</td><td>0.255</td><td><strong>0.932</strong></td><td>0.543</td><td>0.846</td></tr><tr><td>cross-encoder only, N = 50</td><td>0.692</td><td>0.201</td><td>0.904</td><td>0.534</td><td><strong>0.954</strong></td></tr><tr><td>blend 0.75 / 0.60 / 0.40, N = 50</td><td>0.649</td><td>0.283</td><td>0.742</td><td>0.678</td><td>0.613</td></tr><tr><td>blend 0.50 / 0.40 / 0.30, N = 50</td><td>0.703</td><td>0.291</td><td>0.746</td><td><strong>0.689</strong></td><td>0.923</td></tr><tr><td><strong>blend 0.30 / 0.20 / 0.10, N = 50</strong></td><td><strong>0.707</strong></td><td>0.290</td><td>0.777</td><td>0.666</td><td>0.925</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>setting</th>
+<th>overall</th>
+<th>paraphrase</th>
+<th>temporal</th>
+<th>multi-hop</th>
+<th>passage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>baseline <code dir="auto">lcg-passages</code></td>
+<td>0.574</td>
+<td>0.281</td>
+<td>0.619</td>
+<td>0.673</td>
+<td>0.343</td>
+</tr>
+<tr>
+<td>cross-encoder only, N = 25</td>
+<td>0.688</td>
+<td>0.255</td>
+<td><strong>0.932</strong></td>
+<td>0.543</td>
+<td>0.846</td>
+</tr>
+<tr>
+<td>cross-encoder only, N = 50</td>
+<td>0.692</td>
+<td>0.201</td>
+<td>0.904</td>
+<td>0.534</td>
+<td><strong>0.954</strong></td>
+</tr>
+<tr>
+<td>blend 0.75 / 0.60 / 0.40, N = 50</td>
+<td>0.649</td>
+<td>0.283</td>
+<td>0.742</td>
+<td>0.678</td>
+<td>0.613</td>
+</tr>
+<tr>
+<td>blend 0.50 / 0.40 / 0.30, N = 50</td>
+<td>0.703</td>
+<td>0.291</td>
+<td>0.746</td>
+<td><strong>0.689</strong></td>
+<td>0.923</td>
+</tr>
+<tr>
+<td><strong>blend 0.30 / 0.20 / 0.10, N = 50</strong></td>
+<td><strong>0.707</strong></td>
+<td>0.290</td>
+<td>0.777</td>
+<td>0.666</td>
+<td>0.925</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Learned:</strong>
 <ul>
@@ -1637,85 +1622,85 @@
 </li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e7-reranker-model-probe-full-corpus-paraphrase-questions-transformersmps">E7: reranker model probe (full corpus, paraphrase questions, transformers/MPS)</h3><a class="sl-anchor-link" href="#e7-reranker-model-probe-full-corpus-paraphrase-questions-transformersmps"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E7: reranker model probe (full corpus, paraphrase questions, transformers/MPS)”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>model</th><th>paraphrase top-1</th><th>top-10</th><th>median rank</th><th>note</th></tr></thead><tbody><tr><td>BAAI/bge-reranker-base</td><td>4</td><td>15</td><td>15</td><td>weak on paraphrase</td></tr><tr><td>ibm-granite reranker r2</td><td>5</td><td>24</td><td>9.5</td><td>worse on passage</td></tr><tr><td><strong>mixedbread mxbai-rerank-large-v1</strong></td><td><strong>15</strong></td><td><strong>35</strong></td><td><strong>2</strong></td><td>chosen (Apache 2.0, DeBERTa-v3, 435M)</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>model</th>
+<th>paraphrase top-1</th>
+<th>top-10</th>
+<th>median rank</th>
+<th>note</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BAAI/bge-reranker-base</td>
+<td>4</td>
+<td>15</td>
+<td>15</td>
+<td>weak on paraphrase</td>
+</tr>
+<tr>
+<td>ibm-granite reranker r2</td>
+<td>5</td>
+<td>24</td>
+<td>9.5</td>
+<td>worse on passage</td>
+</tr>
+<tr>
+<td><strong>mixedbread mxbai-rerank-large-v1</strong></td>
+<td><strong>15</strong></td>
+<td><strong>35</strong></td>
+<td><strong>2</strong></td>
+<td>chosen (Apache 2.0, DeBERTa-v3, 435M)</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Policy:</strong> no Qwen-family models, which excludes mxbai v2 because it is Qwen-based. BGE is the acceptable fallback.</li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e6-bge-reranker-base-rerank-and-foundation-models-expansion-pr-800--5d3760fb-v2">E6: bge-reranker-base rerank and Foundation Models expansion (PR <a href="https://github.com/liminisapp/liminis-context-graph/issues/800">#800</a> @ <code dir="auto">5d3760fb</code>, v2)</h3><a class="sl-anchor-link" href="#e6-bge-reranker-base-rerank-and-foundation-models-expansion-pr-800--5d3760fb-v2"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E6: bge-reranker-base rerank and Foundation Models expansion (PR #800 @ 5d3760fb, v2)”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>overall</th><th>paraphrase</th><th>temporal</th><th>passage</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code></td><td>0.574</td><td>0.281</td><td>0.619</td><td>0.343</td></tr><tr><td><code dir="auto">lcg-passages-rerank</code> (bge-reranker-base)</td><td>0.618</td><td>0.064</td><td>0.899</td><td>0.752</td></tr><tr><td><code dir="auto">lcg-passages-expand</code></td><td>0.545</td><td>0.213</td><td>0.563</td><td>0.374</td></tr><tr><td><code dir="auto">lcg-passages-expand-rerank</code></td><td>0.626</td><td>0.047</td><td>0.899</td><td>0.797</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>overall</th>
+<th>paraphrase</th>
+<th>temporal</th>
+<th>passage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code></td>
+<td>0.574</td>
+<td>0.281</td>
+<td>0.619</td>
+<td>0.343</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-rerank</code> (bge-reranker-base)</td>
+<td>0.618</td>
+<td>0.064</td>
+<td>0.899</td>
+<td>0.752</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-expand</code></td>
+<td>0.545</td>
+<td>0.213</td>
+<td>0.563</td>
+<td>0.374</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-expand-rerank</code></td>
+<td>0.626</td>
+<td>0.047</td>
+<td>0.899</td>
+<td>0.797</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Learned:</strong>
 <ul>
@@ -1726,47 +1711,47 @@
 </li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e5-caller-query-variants-802-pr-805-shipped-opt-in-docs-only-merged-2026-11-20">E5: caller query variants (<a href="https://github.com/liminisapp/liminis-context-graph/issues/802">#802</a>, PR <a href="https://github.com/liminisapp/liminis-context-graph/issues/805">#805</a>). Shipped opt-in, docs only, merged 2026-11-20</h3><a class="sl-anchor-link" href="#e5-caller-query-variants-802-pr-805-shipped-opt-in-docs-only-merged-2026-11-20"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E5: caller query variants (#802, PR #805). Shipped opt-in, docs only, merged 2026-11-20”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>v2 overall</th><th>paraphrase</th><th>multi-hop</th><th>passage</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages-belief</code></td><td>0.653</td><td>0.328</td><td><strong>0.757</strong></td><td>0.361</td></tr><tr><td><code dir="auto">lcg-passages-belief-variants</code> (<code dir="auto">87c85525</code>)</td><td>0.664</td><td><strong>0.357</strong></td><td>0.695</td><td>0.479</td></tr><tr><td><code dir="auto">lcg-passages-hybrid-belief</code></td><td>0.647</td><td>0.214</td><td>0.748</td><td>0.443</td></tr><tr><td><code dir="auto">lcg-passages-hybrid-belief-variants</code></td><td><strong>0.665</strong></td><td>0.296</td><td>0.689</td><td><strong>0.554</strong></td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>v2 overall</th>
+<th>paraphrase</th>
+<th>multi-hop</th>
+<th>passage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages-belief</code></td>
+<td>0.653</td>
+<td>0.328</td>
+<td><strong>0.757</strong></td>
+<td>0.361</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief-variants</code> (<code dir="auto">87c85525</code>)</td>
+<td>0.664</td>
+<td><strong>0.357</strong></td>
+<td>0.695</td>
+<td>0.479</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-hybrid-belief</code></td>
+<td>0.647</td>
+<td>0.214</td>
+<td>0.748</td>
+<td>0.443</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-hybrid-belief-variants</code></td>
+<td><strong>0.665</strong></td>
+<td>0.296</td>
+<td>0.689</td>
+<td><strong>0.554</strong></td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>History:</strong>
 <ul>
@@ -1786,57 +1771,57 @@
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e4-graph-search-seed-gate-797-pr-801--d7078ccd--e002f128-v2">E4: graph search, seed gate (<a href="https://github.com/liminisapp/liminis-context-graph/issues/797">#797</a>, PR <a href="https://github.com/liminisapp/liminis-context-graph/issues/801">#801</a> @ <code dir="auto">d7078ccd</code> / <code dir="auto">e002f128</code>, v2)</h3><a class="sl-anchor-link" href="#e4-graph-search-seed-gate-797-pr-801--d7078ccd--e002f128-v2"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E4: graph search, seed gate (#797, PR #801 @ d7078ccd / e002f128, v2)”</span></a></div>
 <p>The <code dir="auto">lcg-graph*</code> configs below are branch-only, not on <code dir="auto">main</code> (see E12).</p>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>overall</th><th>direct</th><th>paraphrase</th><th>temporal</th><th>passage</th><th>p50</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code> (no instruction)</td><td>0.568</td><td>0.756</td><td>0.150</td><td>0.628</td><td>0.477</td><td>25 ms</td></tr><tr><td><code dir="auto">lcg-graph-seeds</code></td><td>0.599</td><td>0.875</td><td><strong>0.000</strong></td><td>0.795</td><td>0.605</td><td>39 ms</td></tr><tr><td><code dir="auto">lcg-graph-expand</code></td><td>0.585</td><td>0.729</td><td>0.000</td><td>0.788</td><td>0.791</td><td>130 ms</td></tr><tr><td><code dir="auto">lcg-graph</code></td><td>0.648</td><td>0.861</td><td>0.078</td><td><strong>0.834</strong></td><td>0.613</td><td>140 ms</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>overall</th>
+<th>direct</th>
+<th>paraphrase</th>
+<th>temporal</th>
+<th>passage</th>
+<th>p50</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code> (no instruction)</td>
+<td>0.568</td>
+<td>0.756</td>
+<td>0.150</td>
+<td>0.628</td>
+<td>0.477</td>
+<td>25 ms</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-graph-seeds</code></td>
+<td>0.599</td>
+<td>0.875</td>
+<td><strong>0.000</strong></td>
+<td>0.795</td>
+<td>0.605</td>
+<td>39 ms</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-graph-expand</code></td>
+<td>0.585</td>
+<td>0.729</td>
+<td>0.000</td>
+<td>0.788</td>
+<td>0.791</td>
+<td>130 ms</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-graph</code></td>
+<td>0.648</td>
+<td>0.861</td>
+<td>0.078</td>
+<td><strong>0.834</strong></td>
+<td>0.613</td>
+<td>140 ms</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Learned:</strong>
 <ul>
@@ -1847,42 +1832,42 @@
 </li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e3-hybrid-and-belief-aware-passages-789-pr-798-v2-merged">E3: hybrid and belief-aware passages (<a href="https://github.com/liminisapp/liminis-context-graph/issues/789">#789</a>, PR <a href="https://github.com/liminisapp/liminis-context-graph/issues/798">#798</a>, v2). Merged</h3><a class="sl-anchor-link" href="#e3-hybrid-and-belief-aware-passages-789-pr-798-v2-merged"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E3: hybrid and belief-aware passages (#789, PR #798, v2). Merged”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>v2</th><th>v1</th><th>temporal (v2)</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code></td><td>0.568</td><td>0.789</td><td>0.628</td></tr><tr><td><code dir="auto">lcg-passages-hybrid</code></td><td>0.572</td><td>n/a</td><td>0.630</td></tr><tr><td><code dir="auto">lcg-passages-belief</code></td><td>0.649</td><td>n/a</td><td>0.802</td></tr><tr><td><code dir="auto">lcg-passages-hybrid-belief</code></td><td>0.652</td><td>n/a</td><td>0.802</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>v2</th>
+<th>v1</th>
+<th>temporal (v2)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code></td>
+<td>0.568</td>
+<td>0.789</td>
+<td>0.628</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-hybrid</code></td>
+<td>0.572</td>
+<td>n/a</td>
+<td>0.630</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-belief</code></td>
+<td>0.649</td>
+<td>n/a</td>
+<td>0.802</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-passages-hybrid-belief</code></td>
+<td>0.652</td>
+<td>n/a</td>
+<td>0.802</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Result:</strong>
 <ul>
@@ -1900,62 +1885,62 @@
 <li><strong>Decision:</strong> <code dir="auto">bge-v1.5</code> is the standard profile. The composite steer asked for both embeddings fused.</li>
 </ul>
 <div class="sl-heading-wrapper level-h3"><h3 id="e1-baselines-on-v2-corpus-v2-built-2026-11-18-judged">E1: baselines on v2 (corpus v2 built 2026-11-18, judged)</h3><a class="sl-anchor-link" href="#e1-baselines-on-v2-corpus-v2-built-2026-11-18-judged"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “E1: baselines on v2 (corpus v2 built 2026-11-18, judged)”</span></a></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<table><thead><tr><th>config</th><th>overall</th><th>direct</th><th>paraphrase</th><th>temporal</th><th>answer</th><th>multi-hop</th><th>passage</th></tr></thead><tbody><tr><td><code dir="auto">lcg-passages</code></td><td>0.568</td><td>0.756</td><td>0.150</td><td>0.628</td><td>0.789</td><td>0.662</td><td>0.477</td></tr><tr><td><code dir="auto">lcg-entities-facts</code></td><td>0.283</td><td>0.284</td><td>0.009</td><td>0.389</td><td>0.360</td><td>0.186</td><td>0.529</td></tr><tr><td>qmd</td><td>0.507</td><td>0.639</td><td>0.347</td><td>0.529</td><td>0.700</td><td>0.473</td><td>0.353</td></tr><tr><td>qmd-rerank</td><td>0.476</td><td>0.623</td><td>0.475</td><td>0.335</td><td>0.573</td><td>0.430</td><td>0.422</td></tr></tbody></table>
+<table>
+<thead>
+<tr>
+<th>config</th>
+<th>overall</th>
+<th>direct</th>
+<th>paraphrase</th>
+<th>temporal</th>
+<th>answer</th>
+<th>multi-hop</th>
+<th>passage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">lcg-passages</code></td>
+<td>0.568</td>
+<td>0.756</td>
+<td>0.150</td>
+<td>0.628</td>
+<td>0.789</td>
+<td>0.662</td>
+<td>0.477</td>
+</tr>
+<tr>
+<td><code dir="auto">lcg-entities-facts</code></td>
+<td>0.283</td>
+<td>0.284</td>
+<td>0.009</td>
+<td>0.389</td>
+<td>0.360</td>
+<td>0.186</td>
+<td>0.529</td>
+</tr>
+<tr>
+<td>qmd</td>
+<td>0.507</td>
+<td>0.639</td>
+<td>0.347</td>
+<td>0.529</td>
+<td>0.700</td>
+<td>0.473</td>
+<td>0.353</td>
+</tr>
+<tr>
+<td>qmd-rerank</td>
+<td>0.476</td>
+<td>0.623</td>
+<td>0.475</td>
+<td>0.335</td>
+<td>0.573</td>
+<td>0.430</td>
+<td>0.422</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li><strong>Learned:</strong>
 <ul>
@@ -1992,4 +1977,4 @@
 <li>Re-extraction no longer has to be serial. <code dir="auto">lcg-eval retrieval --ordered-ingest --ingest-concurrency N</code> (#1006, <a href="https://github.com/liminisapp/liminis-context-graph/blob/main/docs/adr/1006-ordered-extraction-pipeline.md">ADR-1006</a>) extracts N chunks at once but commits in manifest order, so it gives the N = 1 graph. The 0.24.0 release check is the timing record (see <a href="#current-standing">Current standing</a>).</li>
 </ul>
 </li>
-</ol></div><footer class="sl-flex astro-li2vjuw6"><div class="meta sl-flex astro-li2vjuw6"><a href="https://github.com/liminisapp/liminis-context-graph/edit/main/docs/retrieval-experiments.md" class="sl-flex print:hidden astro-puwp67qq"><svg aria-hidden="true" class="astro-puwp67qq astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.2em;"><path d="M22 7.24a1 1 0 0 0-.29-.71l-4.24-4.24a1 1 0 0 0-1.1-.22 1 1 0 0 0-.32.22l-2.83 2.83L2.29 16.05a1 1 0 0 0-.29.71V21a1 1 0 0 0 1 1h4.24a1 1 0 0 0 .76-.29l10.87-10.93L21.71 8c.1-.1.17-.2.22-.33a1 1 0 0 0 0-.24v-.14l.07-.05ZM6.83 20H4v-2.83l9.93-9.93 2.83 2.83L6.83 20ZM18.17 8.66l-2.83-2.83 1.42-1.41 2.82 2.82-1.41 1.42Z"/></svg>Edit page</a></div><div class="pagination-links print:hidden astro-2un4dhw6" dir="ltr"><a href="/liminis-context-graph/graph-integrity-evaluation/" rel="prev" class="astro-2un4dhw6"><svg aria-hidden="true" class="astro-2un4dhw6 astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span class="astro-2un4dhw6">Previous<br class="astro-2un4dhw6"><span class="link-title astro-2un4dhw6">Graph-Integrity Evaluation</span></span></a><a href="/liminis-context-graph/release-process/" rel="next" class="astro-2un4dhw6"><svg aria-hidden="true" class="astro-2un4dhw6 astro-ebsbxtiy" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;"><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span class="astro-2un4dhw6">Next<br class="astro-2un4dhw6"><span class="link-title astro-2un4dhw6">Release Process</span></span></a></div></footer><p class="lcg-version astro-jo6i4kqk">Documents <code class="astro-jo6i4kqk">liminis-context-graph</code> v0.25.0.<span id="version-switcher" class="astro-jo6i4kqk"></span></p><script type="module">fetch(`/liminis-context-graph/versions.json`).then(e=>e.ok?e.json():null).then(e=>{if(!e||!Array.isArray(e.versions)||e.versions.length===0)return;let t=document.getElementById(`version-switcher`);if(!t)return;let n=document.createElement(`select`);n.setAttribute(`aria-label`,`Switch documented version`);let r=e.versions.filter(e=>!e.includes(`-`)),i=r.length>0?r[0]:e.versions[0],a=document.createElement(`option`);a.value=`/liminis-context-graph/`,a.textContent=`latest (v${i})`,n.appendChild(a);for(let t of e.versions){let e=document.createElement(`option`);e.value=`/liminis-context-graph/v${t}/`,e.textContent=`v${t}`,window.location.pathname.startsWith(e.value)&&(e.selected=!0),n.appendChild(e)}n.addEventListener(`change`,()=>{window.location.href=n.value}),t.appendChild(n)}).catch(()=>{});</script></div></div></main></div></div></div></div></body></html>
+</ol></div><footer class="sl-flex" data-astro-cid-7ud5jk6c><div class="meta sl-flex" data-astro-cid-7ud5jk6c><a href="https://github.com/liminisapp/liminis-context-graph/edit/main/docs/retrieval-experiments.md" class="sl-flex print:hidden" data-astro-cid-xwjpscgd><svg data-astro-cid-xwjpscgd="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.2em;" data-astro-cid-dja2iuue><path d="M22 7.24a1 1 0 0 0-.29-.71l-4.24-4.24a1 1 0 0 0-1.1-.22 1 1 0 0 0-.32.22l-2.83 2.83L2.29 16.05a1 1 0 0 0-.29.71V21a1 1 0 0 0 1 1h4.24a1 1 0 0 0 .76-.29l10.87-10.93L21.71 8c.1-.1.17-.2.22-.33a1 1 0 0 0 0-.24v-.14l.07-.05ZM6.83 20H4v-2.83l9.93-9.93 2.83 2.83L6.83 20ZM18.17 8.66l-2.83-2.83 1.42-1.41 2.82 2.82-1.41 1.42Z"/></svg>Edit page</a></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-rwt5z5h4><a href="/liminis-context-graph/graph-integrity-evaluation/" rel="prev" data-astro-cid-rwt5z5h4><svg data-astro-cid-rwt5z5h4="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-dja2iuue><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span data-astro-cid-rwt5z5h4>Previous<br data-astro-cid-rwt5z5h4><span class="link-title" data-astro-cid-rwt5z5h4>Graph-Integrity Evaluation</span></span></a><a href="/liminis-context-graph/release-process/" rel="next" data-astro-cid-rwt5z5h4><svg data-astro-cid-rwt5z5h4="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-dja2iuue><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span data-astro-cid-rwt5z5h4>Next<br data-astro-cid-rwt5z5h4><span class="link-title" data-astro-cid-rwt5z5h4>Release Process</span></span></a></div></footer><p class="lcg-version" data-astro-cid-jo6i4kqk>Documents <code data-astro-cid-jo6i4kqk>liminis-context-graph</code> v0.26.0.<span id="version-switcher" data-astro-cid-jo6i4kqk></span></p><script type="module">fetch(`/liminis-context-graph/versions.json`).then(e=>e.ok?e.json():null).then(e=>{if(!e||!Array.isArray(e.versions)||e.versions.length===0)return;let t=document.getElementById(`version-switcher`);if(!t)return;let n=document.createElement(`select`);n.setAttribute(`aria-label`,`Switch documented version`);let r=e.versions.filter(e=>!e.includes(`-`)),i=r.length>0?r[0]:e.versions[0],a=document.createElement(`option`);a.value=`/liminis-context-graph/`,a.textContent=`latest (v${i})`,n.appendChild(a);for(let t of e.versions){let e=document.createElement(`option`);e.value=`/liminis-context-graph/v${t}/`,e.textContent=`v${t}`,window.location.pathname.startsWith(e.value)&&(e.selected=!0),n.appendChild(e)}n.addEventListener(`change`,()=>{window.location.href=n.value}),t.appendChild(n)}).catch(()=>{});</script></div></div></main></div></div></div></div></body></html>
