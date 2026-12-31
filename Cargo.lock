@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "lcg-core"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "arc-swap",
  "chrono",
@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "lcg-eval"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "chrono",
  "futures",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "lcg-service"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "getrandom 0.3.4",
  "jsonschema",

@@ -9,6 +9,133 @@ Pre-1.0 development; see `git log` for history before 0.1.0.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-31
+
+A minor release that moves to lbug 0.24.1, which fixes silent CHECKPOINT corruption on Windows
+(#719), and makes that upgrade safe after a crash. **The storage format changes one way (47 → 55):
+back up first.** `PROTOCOL_VERSION` stays 1. Full release notes:
+[`docs/releases/0.26.0.md`](docs/releases/0.26.0.md).
+
+### Upgrade notes
+
+- **lbug 0.21.2 → 0.24.1: the on-disk storage version goes from 47 to 55 (#930).** An existing
+  database opens under the new binary with no operator step; the rewrite to storage 55 happens at
+  its first checkpoint. **The change is one-way:** a database that the new build has checkpointed
+  cannot be opened by an older lcg, so take a backup (or keep the WAL) before upgrading if you may
+  need to roll back. The full-text indexes are rebuilt once on the first open (the lbug version
+  differs from the one that built them, ADR-0649). No IPC or MCP change; raw-socket clients are
+  unaffected.
+- **Databases already damaged on Windows are not repaired.** The upgrade prevents new corruption
+  from #719; a graph that was checkpointed on Windows under lbug 0.21.2 or earlier may already hold
+  wrongly collapsed STRING or INT8/UINT8 columns. To restore it from lcg's own WAL, back up, then
+  call `knowledge_rebuild_from_wal` with `{"group_id": "<id>", "force_clear": true}` once for **each**
+  group (admin scope). It clears the group first and restores only what that group's WAL still holds.
+
+- **Windows: a database at a non-ASCII path is now refused (#1080).** If the database's absolute
+  path contains any non-ASCII character (a user or workspace folder name, for example), lcg exits at
+  startup instead of opening it, including a database that opened before. No file is created, moved
+  or deleted. Move the workspace to an ASCII path, or move the database with all its companion files
+  to one and set `LCG_DB_PATH` to its new path. Setting `LCG_DB_PATH` without moving the files starts
+  an empty graph. macOS and Linux are not affected.
+
+- **Upgrading over a service that was killed or crashed is safe with the new lbug (#1087).** The
+  log such a service leaves names its own extension files, which lbug 0.24.1 would load while
+  replaying it; on Windows that ends the process at startup. lcg now makes lbug skip those records
+  before it opens the database, on every platform. Nothing else in the log is skipped, the old
+  extension files are left in place, and no operator step is needed. The first start logs one line
+  per skipped file. No IPC or MCP change; raw-socket clients are unaffected.
+
+- **A database that neither 0.25.0 nor lbug 0.24.1 could open now recovers by itself (#1088).** If
+  lcg 0.25.0 or earlier was killed in the last moments of a checkpoint, start the new version: it
+  moves the frozen log aside and opens the database with all its data. Do not delete `db.wal.checkpoint`
+  by hand first.
+
+### Fixed
+
+- **Windows: lbug's CHECKPOINT no longer silently corrupts STRING and INT8/UINT8 data (#719,
+  #930).** The new lbug includes the upstream fix (LadybugDB/ladybug#1593) for MSVC's vectorized
+  `std::minmax_element` returning a wrong min/max, which made CHECKPOINT store a column chunk as
+  CONSTANT. This removes #719 from Known issues. macOS and Linux were never affected.
+
+- **The Windows release build no longer needs `unzip` to fetch liblbug (#1083).** GitHub's Windows
+  runner stopped shipping `unzip` in Git Bash, which failed the release at the liblbug prefetch.
+  The fetch script now falls back to Windows' built-in `tar.exe`. No change to the released
+  binaries, or to macOS and Linux builds.
+
+- **A frozen lbug log without its shadow file is recovered, not fatal (#1088).** This is the
+  `Cannot recover committed checkpoint: shadow file … is missing` state. Startup,
+  `knowledge_recover_full` and `knowledge_recover`'s `drop_lbug_wal` move only the frozen log, to
+  `<db>.wal.checkpoint.set-aside-<timestamp>`, and keep and replay an active log.
+  `rebuild_from_workspace_wal` also works on this state, and sets the whole database aside.
+- **A failed rebuild no longer destroys the database (#1088).** The full rebuild (automatic and
+  `rebuild_from_workspace_wal`) and `restore_from_backup` used to delete or overwrite the database
+  before building a replacement. They now move it, with all of lbug's companion files, into
+  `<db>.set-aside-<timestamp>/` and put it back if the replacement fails, along with any log the
+  automatic recovery had just moved aside (the error names one it could not safely put back).
+  `knowledge_clear_all` now removes every companion file, so a leftover one cannot stop the new
+  database from opening.
+- **Startup recovery no longer re-applies relationship lines from the last episode (#1088).** The catch-up replay after a
+  recovery now starts just past the position the database records, not at the last episode (or, when
+  that episode is not in the log, at the beginning), which applied relationship lines a second time.
+  If the workspace log was reset since that position was recorded, the catch-up replays nothing and
+  the recorded position is left as it was. A recorded position that trails the data (a kill between a
+  write and its position update, or a database from before positions were recorded that has not been
+  written since) can still repeat the lines in between.
+- **`LCG_DB_PATH` with a leading `~` or with `..` is resolved at startup (#1088)**, the way the
+  storage engine reads it, so that recovery finds the database and its logs. A literal `~` directory
+  is no longer created in the working directory.
+- **A missing database file beside leftover logs is rebuilt from the workspace log (#1088)** instead
+  of being opened as an empty graph.
+- **`knowledge_recover` works on a healthy database (#1088).** It now closes the database before it
+  touches the files; before, `rebuild_from_workspace_wal` could delete the database and then fail to
+  reopen it.
+
+### Changed
+
+- **lbug is pinned to `=0.24.1`, the bundled extensions to `v0.24.0/` (#930).** lcg keeps lbug's
+  single-writer mode explicitly: multi-writer is now the engine default (LadybugDB/ladybug#1435),
+  and lcg serialises its own writes, so `enable_multi_writes` is pinned to `false` (ADR-0930). It
+  also pins `throw_on_wal_replay_failure`, `enable_checksums` and `auto_checkpoint` to `true`. A
+  damaged lbug WAL therefore still fails the open and enters recovery; left to the engine default,
+  some damage opens successfully with data silently missing. Startup also recognises lbug's new
+  `Corrupted WAL record` wording as recoverable. Raw-row conversion failures that used to panic
+  inside the lbug crate now surface as ordinary database errors.
+
+- **Windows: lcg refuses to open a database at a non-ASCII path, with a clear error (#1080,
+  [LadybugDB/ladybug#1553](https://github.com/LadybugDB/ladybug/issues/1553)).** lbug cannot
+  checkpoint such a database, so it used to fail late, after accepting writes. The service now exits
+  without entering degraded mode, and recovery, clear, migration and `lcg-eval` refuse the same
+  paths before touching a file. No IPC or MCP method changes; a raw-socket client of an affected
+  Windows workspace finds the service not running. See
+  [Operations](docs/operations.md#windows-non-ascii-database-paths-are-refused).
+
+- **Recovery keeps what it replaces, so it uses disk space (#1088).** Set-aside files and directories
+  are never removed automatically. Delete them once you have checked your data; see
+  [Operations](docs/operations.md#set-aside-files-what-recovery-keeps-and-what-you-may-delete).
+- **BREAKING for raw-socket clients: `knowledge_recover` no longer exits the service (#1088).** This
+  affects the Electron app and third-party integrators: a strategy that cannot move a file now returns `success: false`
+  and the service stays up, where `drop_lbug_wal` used to return `restart_required: true` and exit.
+  The field is still present and is always `false`.
+
+### Response schemas
+
+- **`knowledge_recover`: `restart_required` is documented as always `false` (#1088).** The shape is
+  unchanged.
+
+### Internal
+
+- **New `wal_auto_recovery` telemetry phase `files_set_aside` (#1088).**
+
+### Known issues
+
+- **Windows: a non-ASCII database path can break CHECKPOINT (#930,
+  [LadybugDB/ladybug#1553](https://github.com/LadybugDB/ladybug/issues/1553)).** If the database
+  path contains non-ASCII characters (a user or workspace folder name, for example), checkpoint
+  cleanup can fail with `No mapping for the Unicode character exists in the target multi-byte code
+  page`, and the database then refuses further writes until restart. The upstream report says
+  reopening can fail too. The bug is open upstream, so lcg now refuses to open a database at such a
+  path on Windows (#1080). macOS and Linux are not affected.
+
 ## [0.25.0] - 2026-12-15
 
 **A minor release that makes reads lean and pageable, and adds detached ingest jobs, a one-call entity context read and an opt-in loopback TCP listener.** It changes default reply shapes, so it is **BREAKING for raw-socket and MCP clients** in three places, each detectable by a feature string: edge reads drop endpoint mention lists and entity mention lists are capped (`lean_reads`, #1033), passage search leaves out superseded passages (`passages_exclude_superseded`, #1054), and read replies are capped at `LCG_RESPONSE_MAX_BYTES` with cursor paging on seven more reads (`read_paging`, #1034). Most of it comes from community requests (#1022, #1023, #925, #841, #834, #1052, #1053, #1017). No storage migration, lbug stays 0.21.2, and `PROTOCOL_VERSION` stays 1: as in 0.20.0 and 0.21.0, the breaking changes are announced through feature strings rather than a protocol bump. Full release notes: [`docs/releases/0.25.0.md`](docs/releases/0.25.0.md).
