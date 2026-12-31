@@ -15,6 +15,7 @@ Everything the service manages lives under `.lcg/` in the workspace:
 │   └── liminis/            # the default group's stream: *.jsonl, .checkpoints/, .wal-bounds.json,
 │                            #   .wal-generation.json, .wal-ontology.json (issue #446)
 ├── db/liminis.db           # LadybugDB files — a derived index, rebuildable from the WAL
+│                            #   (plus any files recovery set aside beside it, issue #1088)
 ├── ontology.yaml           # optional workspace-wide extraction vocabulary (yours to edit)
 ├── ontology/                # optional per-group extraction vocabulary (issue #446)
 │   └── <group_id>.yaml      #   one file per group_id, overrides ontology.yaml for that group
@@ -290,8 +291,51 @@ then reopens at the last good checkpoint, replays the WAL tail, and rebuilds ind
 intervention. Recovery progress is observable via the [`wal_auto_recovery` telemetry event](telemetry.md#wal_auto_recovery),
 whose `phase` field steps through `corruption_detected` → `checkpoint_drop_complete` →
 `cursor_derived` → `replay_complete` → `index_build_complete` → `recovery_complete` (or
-`fallback_triggered`, if automatic recovery gives up and manual intervention via
-`knowledge_recover`/`knowledge_recover_full` is needed).
+`fallback_triggered`, when the database cannot be reopened and is rebuilt from the WAL). A
+`files_set_aside` event accompanies every move of a database file. If recovery fails, the service
+stays in degraded mode for `knowledge_recover`/`knowledge_recover_full`.
+
+### A frozen log without its shadow file (upgrades from 0.25.0 and earlier)
+
+If lcg 0.25.0 or earlier was killed in the last moments of a checkpoint (for example while shutting
+down), it can leave `liminis.db.wal.checkpoint` with no `liminis.db.shadow`. The data is all there,
+but the current engine refuses to open it with
+`Cannot recover committed checkpoint: shadow file … is missing`. The service recovers from this by
+itself at startup: it moves **only** that frozen log to
+`liminis.db.wal.checkpoint.set-aside-<YYYYMMDD-HHMMSS>`, keeps and replays an active
+`liminis.db.wal`, opens the database, and runs the usual catch-up replay from the workspace WAL. It
+logs one line saying what it moved and where. `knowledge_recover {"strategy": "drop_lbug_wal"}` does
+the same for a degraded service. A frozen log in any other state still holds data the engine needs,
+and is left in place.
+
+If the database file itself is missing while its logs remain (0.25.0's failed
+`rebuild_from_workspace_wal` can leave that), the service does not open an empty database: it sets
+the leftover files aside and rebuilds every group from the workspace WAL.
+
+### Set-aside files: what recovery keeps, and what you may delete
+
+Recovery, rebuild and restore never delete a database file or a log
+([ADR-1088](adr/1088-set-database-files-aside-and-recover-a-frozen-log-without-its-shadow.md)). They
+move it, beside the database, to a name that never overwrites an earlier one:
+
+| Name | What it is | Left by |
+|---|---|---|
+| `liminis.db.wal.checkpoint.set-aside-<ts>` | the frozen log | startup recovery, `knowledge_recover_full`, `drop_lbug_wal` |
+| `liminis.db.wal.corrupt-<ts>` | a damaged active log | the same three |
+| `liminis.db.set-aside-<ts>/` | the whole old database: `liminis.db` and its companion files, under their original names | a full rebuild (automatic or `rebuild_from_workspace_wal`), `restore_from_backup` |
+
+A full rebuild that fails part-way puts the old files back and says so in its error. Nothing is
+moved while another process has the database open.
+
+**You may delete any of them** once the service is healthy and you have checked that your data is
+there; nothing reads them again. Until then they cost disk space, and a rebuild needs room for both
+the old and the new database. `knowledge_clear_all` erases the current database and its companion
+files, but not these.
+
+**To go back to a set-aside database**, stop the service, move the current `liminis.db` and every
+`liminis.db.*` companion file out of the way, then move the contents of the
+`liminis.db.set-aside-<ts>/` directory back into `db/` and start the service. A set-aside log
+belongs to the database it was moved from; do not put it back beside a newer one.
 
 **Readiness: a successful connect is not readiness.** Because the socket is bound before the
 database opens, a bare `connect()` to `.lcg/service.sock` can succeed while the service is still
@@ -617,7 +661,9 @@ A runtime recovery — any `knowledge_recover` strategy (`drop_lbug_wal`,
 `rebuild_from_workspace_wal`, `restore_from_backup`) or `knowledge_recover_full` — also leaves
 `indices_built` correctly `true` on success: `drop_lbug_wal`/`restore_from_backup` reopen an
 already-indexed checkpoint or backup, while `rebuild_from_workspace_wal`/`knowledge_recover_full`
-explicitly rebuild the indices before reporting success. Failure handling differs by strategy:
+explicitly rebuild the indices before reporting success. Every strategy first closes the live
+database, waiting up to 10 seconds for reads in flight (it reports failure rather than move files
+under them), and reopens it if the strategy fails. Failure handling differs by strategy:
 `rebuild_from_workspace_wal` and `knowledge_recover_full` invalidate indices as part of the
 attempt, so a failure that aborts before the rebuild completes leaves the flag `false` rather than
 reporting stale readiness; `drop_lbug_wal` and `restore_from_backup` never touch indices, so a

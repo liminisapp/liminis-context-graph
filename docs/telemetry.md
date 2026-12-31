@@ -353,15 +353,20 @@ and present only where the phase produces it.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `phase` | string | One of `"corruption_detected"`, `"checkpoint_drop_complete"`, `"cursor_derived"`, `"replay_complete"`, `"index_build_complete"`, `"recovery_complete"`, `"fallback_triggered"` |
+| `phase` | string | One of `"corruption_detected"`, `"checkpoint_drop_complete"`, `"cursor_derived"`, `"replay_complete"`, `"index_build_complete"`, `"recovery_complete"`, `"fallback_triggered"`, `"files_set_aside"` |
 | `from_seq` | u64 or absent | WAL sequence the replay resumed from |
 | `cursor_reason` | string or absent | How the resume cursor was derived |
 | `mutations_replayed` | u64 or absent | Mutations applied during recovery replay |
 | `elapsed_ms` | u64 or absent | Wall-clock time for the phase |
-| `fallback_reason` | string or absent | Why automatic recovery gave up, on `"fallback_triggered"` |
+| `fallback_reason` | string or absent | Why the database could not be reopened and is being rebuilt, on `"fallback_triggered"` |
 
-A stream ending in `"recovery_complete"` means the service healed itself; one ending in
-`"fallback_triggered"` means it needs manual intervention.
+A stream ending in `"recovery_complete"` means the service healed itself. `"fallback_triggered"`
+means it moved on to a full rebuild from the WAL; if no `"recovery_complete"` follows, it needs
+manual intervention.
+
+`"files_set_aside"` (issue #1088) is emitted whenever a database file or log is moved aside instead
+of deleted, including by `knowledge_recover`. It carries no paths: the service's log line says what
+was moved and where.
 
 Example:
 ```json

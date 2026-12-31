@@ -1,0 +1,78 @@
+# ADR-1088: Set Database Files Aside, Never Delete Them, and Recover a Frozen Log Without Its Shadow File
+
+**Status**: Accepted
+**Date**: 2026-12-31
+**Issue**: #1088
+**Amends**: [ADR-0027](0027-autonomous-wal-startup-recovery.md) (the "rename `.wal`, else full rebuild" steps)
+
+## Context
+
+lbug 0.21.2 (lcg 0.25.0 and earlier) finishes a checkpoint by deleting `<db>.shadow` **before**
+retiring the frozen log `<db>.wal.checkpoint`. A kill between the two leaves a frozen log with no
+shadow file. The data file is complete, but lbug 0.24.1 refuses to open it:
+`Cannot recover committed checkpoint: shadow file <db>.shadow is missing.` lbug 0.24.1 retires the
+frozen log first, so it does not create this state; it only inherits it, on upgrade.
+
+The recovery of ADR-0027 made this worse. It renamed the active `.wal` (which was not the problem),
+then deleted the database to rebuild it, and the rebuild failed too because the frozen log was still
+there. More generally, both full rebuilds deleted the database before knowing that a replacement
+could be built.
+
+## Decision
+
+### 1. Recovery and rebuild never delete the only copy
+
+- A single log is renamed to a new timestamped name: `<db>.wal.checkpoint.set-aside-<ts>` for a
+  frozen log, `<db>.wal.corrupt-<ts>` for a damaged active log.
+- A whole database (full rebuild, `restore_from_backup`) moves into a new directory
+  `<db>.set-aside-<ts>/`, keeping the file names: the database file, then every companion file
+  (`.wal`, `.wal.checkpoint`, `.shadow`, `.checkpoint.intent.lock`, `.checkpoint.apply.lock`,
+  `.pinned.tmp`, `.tmp`, `.lock`). If the replacement cannot be opened, replayed and indexed, what
+  it created is removed and the old files are moved back.
+- A name is reserved (`create_new` / `create_dir`) before anything moves to it, so nothing is
+  overwritten, and lcg never removes a set-aside file.
+- Nothing is moved while another process holds the database (`fcntl(F_GETLK)` on Unix). A failed
+  move ends the recovery with an error; it never falls through to a rebuild.
+- `knowledge_clear_all` is an explicit request to erase, and deletes the current database and its
+  companion files. Set-aside files stay.
+
+The database file moves **first**. An interrupted rebuild then leaves "no database file, logs
+present", which startup recognises, instead of a database that silently opens without its log.
+
+### 2. A frozen log without its shadow file is moved aside, and only that
+
+The state is recognised when all three hold: `Db::open` fails with lbug's
+`Cannot recover committed checkpoint: shadow file … is missing` wording,
+`<db>.wal.checkpoint` is a file, and `<db>.shadow` does not exist. lbug reaches that wording only
+after validating the frozen log and finding a committed checkpoint at its end. The frozen log is set
+aside and the database opened; an active `.wal` stays and is replayed. Any other frozen log is left
+to lbug. This applies at startup, in `knowledge_recover_full` and in `drop_lbug_wal`, followed at
+startup by the ADR-0026 catch-up replay.
+
+**The error text, not the log format, is what lcg matches.** Parsing the frozen log would copy
+lbug's frame layout and checksum into lcg, and drift with every engine bump. The fixture tests
+(written by the published 0.25.0) fail if a bump rewords the message.
+
+### 3. A missing database file is not an empty database
+
+`Db::open` creates a database that does not exist. If there is no database file but a `.wal`,
+`.wal.checkpoint` or `.shadow` is present (what 0.25.0's failed rebuild can leave), the service does
+not open it: it sets the leftovers aside and rebuilds every group from the workspace WAL.
+
+### 4. `knowledge_recover` closes its own database first
+
+lbug refuses a second open of a database the process already has open, and a closing `Db`
+checkpoints by path. Each strategy therefore takes the live `Db` out of service, waits up to 10 s for
+reads in flight, and closes it before moving a file. If a strategy fails, the database is reopened,
+or the service enters degraded mode. No strategy exits the process any more:
+`restart_required` is always `false`.
+
+## Consequences
+
+- Each rebuild or restore leaves a copy of the old database on disk until an operator deletes it.
+  This costs disk space, which is preferred over any risk of losing the only copy. A rebuild needs
+  room for both; if the disk fills, the rebuild fails and the old database is put back.
+- A rebuild killed part-way keeps every old file, but the next start may open the partial new
+  database. Detecting that is not part of this decision.
+- The lock probe is a no-op on Windows. There, moving a file another process holds open fails, and
+  because the database file moves first, nothing is moved.
