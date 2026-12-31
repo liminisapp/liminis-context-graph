@@ -34,8 +34,9 @@ back up first.** `PROTOCOL_VERSION` stays 1. Full release notes:
 - **Windows: a database at a non-ASCII path is now refused (#1080).** If the database's absolute
   path contains any non-ASCII character (a user or workspace folder name, for example), lcg exits at
   startup instead of opening it, including a database that opened before. No file is created, moved
-  or deleted. Move the workspace, or the database with its companion files, to an ASCII path, or set
-  `LCG_DB_PATH` to one. macOS and Linux are not affected.
+  or deleted. Move the workspace to an ASCII path, or move the database with all its companion files
+  to one and set `LCG_DB_PATH` to its new path. Setting `LCG_DB_PATH` without moving the files starts
+  an empty graph. macOS and Linux are not affected.
 
 - **Upgrading over a service that was killed or crashed is safe with the new lbug (#1087).** The
   log such a service leaves names its own extension files, which lbug 0.24.1 would load while
