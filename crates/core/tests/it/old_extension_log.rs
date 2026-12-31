@@ -194,16 +194,16 @@ fn reframe(log: &[u8], repoint: impl Fn(&str) -> String) -> Vec<u8> {
     out
 }
 
-struct Crashed {
+pub(crate) struct Crashed {
     _dir: TempDir,
-    db: PathBuf,
+    pub(crate) db: PathBuf,
     /// The distinct extension paths the log records, all of them existing stub files.
     old: Vec<String>,
 }
 
 impl Crashed {
     /// The crashed fixture, its extension paths moved under `<temp dir>/<root>`.
-    fn new(root: &str) -> Self {
+    pub(crate) fn new(root: &str) -> Self {
         let (dir, db) = extract_fixture("crashed.tar.gz");
         let wal = sidecar(&db, ".wal");
         let root = dir.path().join(root);
@@ -284,7 +284,7 @@ impl Crashed {
     }
 }
 
-fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sidecar(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
@@ -439,6 +439,45 @@ fn a_start_killed_after_the_log_was_replaced_is_completed_by_the_next() {
     let log = std::fs::read(&wal).unwrap();
     std::fs::write(&wal, reframe(&log, neutralised)).unwrap();
     crashed.assert_skipped(&run_child("open", &crashed.db));
+}
+
+/// An open that fails after lbug has replayed keeps the original log beside the database, and the
+/// next start loses nothing.
+#[test]
+fn a_failure_after_the_replay_keeps_the_original() {
+    let crashed = Crashed::new("opt/lcg");
+    let original = std::fs::read(sidecar(&crashed.db, ".wal")).unwrap();
+
+    // A bundle with no fts extension: lcg rejects it only once lbug has opened the database.
+    let bundle = TempDir::new().unwrap();
+    let version = include_str!("../../../../LBUG_EXTENSION_VERSION").trim();
+    for platform in ["osx_arm64", "linux_amd64", "linux_arm64", "win_amd64"] {
+        let vector = bundle
+            .path()
+            .join(".lbdb/extension")
+            .join(version)
+            .join(platform)
+            .join("vector");
+        std::fs::create_dir_all(&vector).unwrap();
+        std::fs::write(vector.join("libvector.lbug_extension"), STUB).unwrap();
+    }
+    let failed = child("open", &crashed.db)
+        .env("LCG_LBUG_HOME", bundle.path())
+        .output()
+        .unwrap();
+    assert!(!failed.status.success(), "{failed:?}");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("partial lbug extension bundle"), "{stderr}");
+    assert_eq!(
+        std::fs::read(sidecar(&crashed.db, ".wal.lcg-orig")).unwrap(),
+        original
+    );
+    // lbug checkpointed as the failed open dropped the database, so the backup must not be renamed
+    // back over a log: the operations guide says so.
+    assert!(!sidecar(&crashed.db, ".wal").exists());
+
+    run_child("open", &crashed.db);
+    assert_no_leftovers(&crashed.db);
 }
 
 /// The log of a database another process has open is never replaced.
