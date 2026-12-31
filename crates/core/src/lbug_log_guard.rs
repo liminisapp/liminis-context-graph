@@ -49,14 +49,11 @@ const TEMP_SUFFIX: &str = ".lcg-tmp";
 // ── Log format ───────────────────────────────────────────────────────────────
 
 fn checksum(buf: &[u8]) -> u64 {
-    let mut chunks = buf.chunks_exact(8);
+    let (words, tail) = buf.as_chunks::<8>();
     let mut result = 5381u64;
-    for chunk in &mut chunks {
-        let mut word = [0u8; 8];
-        word.copy_from_slice(chunk);
-        result ^= u64::from_le_bytes(word).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    for word in words {
+        result ^= u64::from_le_bytes(*word).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     }
-    let tail = chunks.remainder();
     if !tail.is_empty() {
         result ^= checksum_tail(tail);
     }
