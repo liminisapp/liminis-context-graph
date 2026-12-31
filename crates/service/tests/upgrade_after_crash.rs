@@ -370,9 +370,15 @@ fn a_killed_0_25_0_database_opens_without_loading_its_extensions() {
         .unwrap();
     let control_stderr = String::from_utf8_lossy(&output.stderr);
     if cfg!(windows) {
+        // A Windows exception status, such as 0xC0000374 (heap corruption) or 0xC0000005 (access
+        // violation). A child that merely failed to open the copy panics and exits with 101.
         assert!(
-            !output.status.success(),
-            "the control should crash loading the 0.21.0 extensions:\n{control_stderr}"
+            output
+                .status
+                .code()
+                .is_some_and(|code| code as u32 >= 0xC000_0000),
+            "the control should crash loading the 0.21.0 extensions, got {}:\n{control_stderr}",
+            output.status
         );
     } else {
         assert!(output.status.success(), "{output:?}");

@@ -30,12 +30,15 @@ name: Windows
 # - (issue #1087) a database left by a killed 0.25.0, its 0.21.0 extension DLLs still in place,
 #   opens with identical reads in 10 of 10 runs. A control in the same test shows that lbug alone
 #   crashes on it: loading those DLLs into the new engine corrupts the heap (ADR-1087).
+# - (issue #1087) lcg's `LockFileEx` lock conflicts with the one lbug holds, so the log of a
+#   database another process has open is never rewritten (one filtered lcg-core test).
 #
 # A second job, fetch-lbug-selftest (issue #1083), runs the liblbug prefetch self-test on
 # windows-2022, the release runner's image, where Git Bash may have no `unzip`. It builds nothing.
 #
 # lcg-core's suite also passes on Windows (verified on a real machine for #581) but is not run
-# here yet: it roughly doubles the job time, and it has no Windows-specific code paths.
+# here yet: it roughly doubles the job time. Only the tests of its Windows-specific code paths,
+# listed above, run here.
 
 on:
   pull_request:
@@ -217,6 +220,11 @@ jobs:
           LCG_REQUIRE_UPGRADE_TEST: "1"
           LCG_UPGRADE_ITERATIONS: "10"
         run: cargo test -p lcg-service --test upgrade_after_crash -- --nocapture
+
+      # Issue #1087: lbug alone holds the database in a child process, and lcg must fail to take
+      # the same lock. A wrong byte offset in lbug_log_guard would pass every step above.
+      - name: "#1087 log rewrite respects lbug's database lock (lcg-core)"
+        run: cargo test -p lcg-core --test it -- old_extension_log::a_locked_database_is_not_opened_and_its_log_is_left_alone --exact
 
       - name: Assert the service binary imports no OpenSSL DLL
         run: bash scripts/assert-openssl-linkage.sh target/debug/liminis-context-graph.exe
