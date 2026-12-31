@@ -13,7 +13,8 @@
 // Databases are opened with lcg's production lbug configuration.
 //
 // The #719 checks use ASCII database paths. On Windows a non-ASCII path breaks CHECKPOINT itself
-// (LadybugDB/ladybug#1553), a different bug, so that case has its own test, ignored there.
+// (LadybugDB/ladybug#1553), a different bug, so that case has its own test, ignored there. lcg
+// refuses such paths on Windows (issue #1080); the `refusal` module at the end checks that.
 //
 // Run alone: `cargo test -p lcg-core --test windows_checkpoint_719`.
 
@@ -265,7 +266,8 @@ fn issue_byte_pattern_survives_checkpoint_and_reopen() {
 /// A non-ASCII database path: create, write, CHECKPOINT, close, reopen, read back. On Windows,
 /// lbug 0.24.1 passes the frozen WAL's path through the ANSI code page during checkpoint cleanup,
 /// so CHECKPOINT fails with "No mapping for the Unicode character exists in the target multi-byte
-/// code page". Remove the `ignore` once lbug ships the upstream fix.
+/// code page". Remove the `ignore` once lbug ships the upstream fix, and remove
+/// `lcg_core::db_path_guard` (issue #1080) with the `refusal` module below at the same time.
 #[test]
 #[cfg_attr(
     windows,
@@ -299,4 +301,218 @@ fn non_ascii_database_path_survives_checkpoint_and_reopen() {
         "s: {:?}",
         rows[0][0]
     );
+}
+
+/// Issue #1080: lcg refuses a database path that lbug cannot handle on Windows, before anything
+/// is created, moved or deleted. Remove with `lcg_core::db_path_guard`.
+#[cfg(windows)]
+mod refusal {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use lcg_core::app_state::AppState;
+    use lcg_core::db::Db;
+    use lcg_core::embedding_cache::EmbedderContext;
+    use lcg_core::ipc::IpcRequest;
+    use lcg_core::telemetry::{NoopSink, TelemetrySink};
+    use lcg_core::{
+        handlers, EmbeddingCache, Error, MockExtractor, TestEmbedder, DEFAULT_GROUP_ID,
+    };
+    use serde_json::{json, Value};
+
+    const DIM: usize = 8;
+
+    fn assert_refusal(message: &str, db_path: &Path) {
+        assert!(message.contains("unsupported database path"), "{message}");
+        assert!(
+            message.contains(&db_path.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("only ASCII characters"), "{message}");
+        assert!(
+            message.contains("LadybugDB/ladybug/issues/1553"),
+            "{message}"
+        );
+    }
+
+    fn open_error(db_path: &Path) -> String {
+        match Db::open(db_path.to_str().unwrap()) {
+            Ok(_) => panic!("Db::open accepted {}", db_path.display()),
+            Err(e @ Error::UnsupportedDatabasePath { .. }) => e.to_string(),
+            Err(e) => panic!("unexpected error for {}: {e}", db_path.display()),
+        }
+    }
+
+    /// Every entry under `root`: relative path to bytes (empty for a directory).
+    fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.strip_prefix(root).unwrap().display().to_string();
+                if path.is_dir() {
+                    out.insert(name, Vec::new());
+                    walk(&path, root, out);
+                } else {
+                    out.insert(name, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    #[test]
+    fn open_is_refused_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for (folder, file) in [("データ", "t.db"), ("José", "t.db"), ("ascii", "café.db")] {
+            let root = dir.path().join(folder);
+            std::fs::create_dir(&root).unwrap();
+            let db_path = root.join(file);
+            assert_refusal(&open_error(&db_path), &db_path);
+            assert_eq!(snapshot(&root), BTreeMap::new(), "{folder}/{file}");
+        }
+    }
+
+    fn state(db: Option<Arc<Db>>, db_path: &Path, wal_root: &Path) -> Arc<AppState> {
+        let mut state = AppState::from_env(
+            Arc::new(NoopSink),
+            db,
+            None,
+            db_path.to_str().unwrap().to_string(),
+            Arc::new(TestEmbedder::new(DIM)),
+            "test".to_string(),
+            Arc::new(MockExtractor),
+            Arc::new(EmbeddingCache::new()),
+        );
+        state.wal_root = Some(wal_root.to_path_buf());
+        Arc::new(state)
+    }
+
+    async fn call(state: &Arc<AppState>, method: &str, params: Value) -> Value {
+        let req = IpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: json!(1),
+            method: method.to_string(),
+            params,
+        };
+        let response = handlers::dispatch(req, Arc::clone(state), None).await;
+        serde_json::to_value(response).unwrap()
+    }
+
+    #[tokio::test]
+    async fn recovery_and_clear_leave_existing_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("データ");
+        let wal_root = root.join("wal");
+        std::fs::create_dir_all(wal_root.join(DEFAULT_GROUP_ID)).unwrap();
+        std::fs::write(wal_root.join(DEFAULT_GROUP_ID).join("001.jsonl"), b"{}").unwrap();
+        for name in ["t.db", "t.db.wal", "t.db.lock", "t.db.pre-x-backup"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let db_path = root.join("t.db");
+        let before = snapshot(&root);
+
+        assert_refusal(&open_error(&db_path), &db_path);
+        assert_eq!(snapshot(&root), before, "Db::open");
+
+        let embedder_ctx = EmbedderContext {
+            embedder: Arc::new(TestEmbedder::new(DIM)),
+            model: "test".to_string(),
+            cache: Arc::new(EmbeddingCache::new()),
+        };
+        let sink: Arc<dyn TelemetrySink> = Arc::new(NoopSink);
+        match lcg_core::recovery::run_full_recovery_sequence(
+            db_path.to_str().unwrap(),
+            DEFAULT_GROUP_ID,
+            &wal_root,
+            DIM,
+            sink,
+            embedder_ctx,
+        ) {
+            Ok(_) => panic!("recovery accepted a refused path"),
+            Err(e) => assert_refusal(&e.to_string(), &db_path),
+        }
+        assert_eq!(snapshot(&root), before, "run_full_recovery_sequence");
+
+        let degraded = state(None, &db_path, &wal_root);
+        for strategy in [
+            "drop_lbug_wal",
+            "rebuild_from_workspace_wal",
+            "restore_from_backup",
+        ] {
+            let response = call(
+                &degraded,
+                "knowledge_recover",
+                json!({ "strategy": strategy }),
+            )
+            .await;
+            assert_refusal(
+                response["error"]["message"].as_str().unwrap_or_default(),
+                &db_path,
+            );
+            assert_eq!(snapshot(&root), before, "knowledge_recover {strategy}");
+        }
+        let response = call(&degraded, "knowledge_recover_full", json!({})).await;
+        assert_eq!(response["result"]["success"], false, "{response}");
+        assert_refusal(
+            response["result"]["error"].as_str().unwrap_or_default(),
+            &db_path,
+        );
+        assert_eq!(snapshot(&root), before, "knowledge_recover_full");
+
+        // `knowledge_clear_all` needs an open database, so give it an unrelated one at an ASCII
+        // path while `db_path` names the refused one.
+        let other = dir.path().join("other.db");
+        let open = Arc::new(Db::open(other.to_str().unwrap()).unwrap());
+        let healthy = state(Some(open), &db_path, &wal_root);
+        for preserve_wal in [true, false] {
+            let response = call(
+                &healthy,
+                "knowledge_clear_all",
+                json!({ "confirm": true, "preserve_wal": preserve_wal }),
+            )
+            .await;
+            assert_refusal(
+                response["error"]["message"].as_str().unwrap_or_default(),
+                &db_path,
+            );
+            assert_eq!(
+                snapshot(&root),
+                before,
+                "knowledge_clear_all {preserve_wal}"
+            );
+            assert!(
+                healthy.db.load_full().is_some(),
+                "the open handle was dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn ascii_path_with_a_space_is_unaffected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lcg 1080");
+        std::fs::create_dir(&root).unwrap();
+        let db_path = root.join("t.db");
+        let db_path = db_path.to_str().unwrap();
+
+        {
+            let db = Db::open(db_path).unwrap();
+            let conn = db.connect().unwrap();
+            conn.run_cypher("CREATE NODE TABLE P(id INT64, s STRING, PRIMARY KEY(id))")
+                .unwrap();
+            conn.run_cypher("CREATE (:P {id: 1, s: 'kept'})").unwrap();
+            conn.run_cypher("CHECKPOINT").unwrap();
+        }
+
+        let db = Db::open(db_path).unwrap();
+        let rows = db
+            .connect()
+            .unwrap()
+            .cypher_query("MATCH (p:P) RETURN p.s")
+            .unwrap();
+        assert_eq!(rows, vec![vec!["kept".to_string()]]);
+    }
 }
