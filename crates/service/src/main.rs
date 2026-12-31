@@ -2014,6 +2014,9 @@ async fn async_main(
     } else {
         db_path
     };
+    // Issue #1088: lbug expands `~` and `..` itself. Everything from here on, recovery's file
+    // moves above all, has to look where lbug looks.
+    let db_path = lcg_core::db_files::path_as_lbug_opens_it(&db_path);
 
     // Ensure DB parent directory exists (socket parent is created only in socket mode, below).
     if let Some(parent) = std::path::Path::new(&db_path).parent() {

@@ -21,6 +21,8 @@ use common::{binary_path, spawn_stub_embedder, ChildGuard, McpClient};
 struct Workspace {
     dir: TempDir,
     embedder_url: String,
+    /// Give the service `LCG_DB_PATH=~/t.db`, with the workspace as its home directory.
+    db_path_under_home: bool,
 }
 
 impl Workspace {
@@ -42,6 +44,7 @@ impl Workspace {
         Self {
             dir,
             embedder_url: format!("http://127.0.0.1:{port}/v1/embeddings"),
+            db_path_under_home: false,
         }
     }
 
@@ -59,6 +62,16 @@ impl Workspace {
             .args(["--embedder-http", &self.embedder_url])
             // Never dialled: no test here calls an extraction tool.
             .args(["--extractor-http", "http://127.0.0.1:1/v1/chat/completions"]);
+        if self.db_path_under_home {
+            // lbug's extensions are cached under the real home; keep looking there.
+            if std::env::var_os("LCG_LBUG_HOME").is_none() {
+                if let Some(home) = std::env::var_os("HOME") {
+                    cmd.env("LCG_LBUG_HOME", home);
+                }
+            }
+            cmd.env("HOME", self.dir.path())
+                .env("LCG_DB_PATH", "~/t.db");
+        }
         cmd
     }
 
@@ -197,6 +210,22 @@ fn startup_recovers_the_frozen_log_state_by_itself() {
         assert_eq!(ws.entity_names(), names(extra));
         assert_eq!(ws.relates_to_rows(), rows);
     }
+}
+
+/// lbug expands a leading `~` itself, so nothing expands it before the service sees it (a JSON
+/// client config, say). Recovery has to look for the database and its logs where lbug does.
+#[test]
+fn a_database_path_under_the_home_directory_is_recovered_in_place() {
+    let mut ws = Workspace::extract("frozen_checkpoint_db/frozen.tar.gz");
+    ws.db_path_under_home = true;
+
+    let (status, log) = ws.start();
+
+    assert_counts(&status, names(&[]).len() as u64, 3, &log);
+    assert_eq!(ws.set_aside(".wal.checkpoint.set-aside-").len(), 1, "{log}");
+    assert!(ws.set_aside(".set-aside-").is_empty(), "rebuilt: {log}");
+    assert_eq!(ws.relates_to_rows(), "9", "{log}");
+    assert!(!ws.dir.path().join("~").exists(), "a literal `~`: {log}");
 }
 
 /// FR-004: the catch-up replay from the workspace log still runs after the recovery.

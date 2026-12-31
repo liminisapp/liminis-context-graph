@@ -26,6 +26,9 @@
   the recorded position is left as it was. A recorded position that trails the data (a kill between a
   write and its position update, or a database from before positions were recorded that has not been
   written since) can still repeat the lines in between.
+- **`LCG_DB_PATH` with a leading `~` or with `..` is resolved at startup (#1088)**, the way the
+  storage engine reads it, so that recovery finds the database and its logs. A literal `~` directory
+  is no longer created in the working directory.
 - **A missing database file beside leftover logs is rebuilt from the workspace log (#1088)** instead
   of being opened as an empty graph.
 - **`knowledge_recover` works on a healthy database (#1088).** It now closes the database before it

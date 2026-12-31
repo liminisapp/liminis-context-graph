@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::Error;
 
@@ -49,6 +49,24 @@ const DATA_SUFFIXES: &[&str] = &[
     ".wal.lcg-orig",
     ".wal.checkpoint.lcg-orig",
 ];
+
+/// `db_path` spelled as lbug will open it. lbug expands a leading `~` and removes `..` lexically,
+/// so every file operation beside the database has to start from the result: with the raw spelling
+/// an existing database looks missing, and a rebuild replays the workspace log over it. A path with
+/// neither is returned unchanged.
+///
+/// Call once, where the path enters the process.
+pub fn path_as_lbug_opens_it(db_path: &str) -> String {
+    let differs = db_path.starts_with('~')
+        || Path::new(db_path)
+            .components()
+            .any(|c| c == Component::ParentDir);
+    differs
+        .then(|| crate::lbug_log_guard::resolve_db_path(db_path))
+        .flatten()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_else(|| db_path.to_string())
+}
 
 /// `<db_path><suffix>`.
 pub fn companion(db_path: &str, suffix: &str) -> PathBuf {
@@ -320,6 +338,26 @@ mod tests {
 
     fn read(path: &Path) -> String {
         fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn only_a_path_lbug_would_rewrite_is_rewritten() {
+        for unchanged in ["", ":memory:", ".lcg/db/liminis.db", "./t.db", "a~b/t.db"] {
+            assert_eq!(path_as_lbug_opens_it(unchanged), unchanged);
+        }
+        let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        let under_home = path_as_lbug_opens_it("~/x/t.db");
+        assert_eq!(
+            Path::new(&under_home),
+            Path::new(&home).join("x").join("t.db")
+        );
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let messy = dir.path().join("a").join("..").join("t.db");
+        assert_eq!(
+            Path::new(&path_as_lbug_opens_it(messy.to_str().unwrap())),
+            dir.path().join("t.db")
+        );
     }
 
     #[test]
