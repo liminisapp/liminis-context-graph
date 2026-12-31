@@ -15,6 +15,7 @@ mod embedder_auth;
 mod embedder_degraded_mcp;
 mod episode_origin_mcp;
 mod extractor_optional;
+mod frozen_log_recovery;
 mod knowledge_lint_mcp;
 mod lbug_tuning_env;
 mod mcp_attached;
