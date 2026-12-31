@@ -24,14 +24,6 @@ use lcg_core::rebuild_job::{JobStatus, RebuildJob};
 use lcg_core::{handlers, ipc::IpcRequest};
 use serde_json::{json, Value};
 
-/// Methods whose every reachable shape is exercised below are not listed. These shapes cannot be
-/// driven from an in-process test; their schemas were derived from the code instead.
-const UNEXERCISED: &[(&str, &str)] = &[(
-    "knowledge_recover (restart_required: true)",
-    "the handler calls std::process::exit(0) 100ms after replying, which would kill the test \
-     process; the shape is the same struct as the success case with restart_required flipped",
-)];
-
 const G: &str = "g1";
 
 fn assert_object(method: &str, result: &Value) {
@@ -1068,13 +1060,5 @@ async fn close() {
             set(&mut bad, "/status", json!(true));
             assert_invalid(Kind::Result, "knowledge_close", "boolean status", &bad);
         }
-    }
-}
-
-#[test]
-fn unexercised_shapes_are_documented() {
-    assert!(!UNEXERCISED.is_empty());
-    for (what, why) in UNEXERCISED {
-        assert!(!what.is_empty() && !why.is_empty());
     }
 }
