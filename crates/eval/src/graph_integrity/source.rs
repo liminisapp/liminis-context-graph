@@ -181,6 +181,26 @@ pub fn signatures_of(o: &Ontology) -> Vec<RelSig> {
         .collect()
 }
 
+/// A failure to open or read the database copy.
+fn unreadable(workspace: &Path, what: &str, e: &dyn fmt::Display) -> SourceError {
+    SourceError::Unreadable(format!(
+        "cannot {what} the database in {} (degraded or corrupt workspaces are not repaired by this command): {e}",
+        workspace.display()
+    ))
+}
+
+/// A failed open of the database copy. A refused path (issue #1080, Windows only) is the copy's
+/// path, not the workspace's, and nothing is damaged, so it gets its own wording.
+fn open_failure(workspace: &Path, e: &lcg_core::Error) -> SourceError {
+    match e {
+        lcg_core::Error::UnsupportedDatabasePath { .. } => SourceError::Unreadable(format!(
+            "{e} (this command opens a temporary copy of the database: set TMP to a folder with \
+             only ASCII characters)"
+        )),
+        _ => unreadable(workspace, "open", e),
+    }
+}
+
 /// Reads every node and edge of `group` from a copy of the workspace DB.
 pub fn read_graph(
     workspace: &Path,
@@ -195,18 +215,12 @@ pub fn read_graph(
     let copy = copy_db(&db_file, tmp.path()).map_err(|e| {
         SourceError::Unreadable(format!("cannot read database {}: {e}", db_file.display()))
     })?;
-    let unreadable = |what: &str, e: &dyn fmt::Display| {
-        SourceError::Unreadable(format!(
-            "cannot {what} the database in {} (degraded or corrupt workspaces are not repaired by this command): {e}",
-            workspace.display()
-        ))
-    };
-    let db = Db::open(&copy.to_string_lossy()).map_err(|e| unreadable("open", &e))?;
-    let conn = db.connect().map_err(|e| unreadable("open", &e))?;
+    let db = Db::open(&copy.to_string_lossy()).map_err(|e| open_failure(workspace, &e))?;
+    let conn = db.connect().map_err(|e| open_failure(workspace, &e))?;
     let gids = [group];
     let nodes = conn
         .get_entities_by_group_ids(Some(&gids))
-        .map_err(|e| unreadable("read nodes from", &e))?;
+        .map_err(|e| unreadable(workspace, "read nodes from", &e))?;
     if nodes.is_empty() {
         return Err(SourceError::EmptyGroup(format!(
             "no nodes in group {group:?} in {}",
@@ -215,7 +229,7 @@ pub fn read_graph(
     }
     let edges = conn
         .get_edges_by_group_ids(Some(&gids))
-        .map_err(|e| unreadable("read edges from", &e))?;
+        .map_err(|e| unreadable(workspace, "read edges from", &e))?;
     Ok(Graph {
         nodes,
         edges,
@@ -246,6 +260,25 @@ mod tests {
         let mut out = BTreeMap::new();
         walk(root, root, &mut out);
         out
+    }
+
+    #[test]
+    fn refused_database_path_is_not_reported_as_corruption() {
+        let refused = lcg_core::Error::UnsupportedDatabasePath {
+            path: "/tmp/José/liminis.db".to_string(),
+        };
+        let e = open_failure(Path::new("/w"), &refused);
+        assert_eq!(e.exit_code(), 3);
+        let msg = e.to_string();
+        assert!(msg.contains("/tmp/José/liminis.db"), "{msg}");
+        assert!(
+            msg.contains("temporary copy") && msg.contains("TMP"),
+            "{msg}"
+        );
+        assert!(!msg.contains("corrupt"), "{msg}");
+
+        let other = open_failure(Path::new("/w"), &lcg_core::Error::Config("boom".into()));
+        assert!(other.to_string().contains("degraded or corrupt"), "{other}");
     }
 
     #[test]
