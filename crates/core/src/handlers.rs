@@ -7940,9 +7940,10 @@ async fn recover_drop_lbug_wal(
         let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
         let corrupt_path = format!("{}.wal.corrupt-{}", db_path, ts);
 
+        let mut set_aside = false;
         if std::path::Path::new(&wal_path).exists() {
             match std::fs::rename(&wal_path, &corrupt_path) {
-                Ok(_) => {}
+                Ok(_) => set_aside = true,
                 Err(_) => {
                     // Can't rename (file locked?); must restart
                     return Ok(RecoverOutcome {
@@ -7966,7 +7967,12 @@ async fn recover_drop_lbug_wal(
             )));
         }
 
-        let db = Db::open(&db_path)?;
+        let db = Db::open(&db_path).inspect_err(|e| {
+            // Issue #1087: the frozen log could not be prepared; keep the active log in place.
+            if set_aside && matches!(e, Error::LogPreparation(_)) {
+                let _ = std::fs::rename(&corrupt_path, &wal_path);
+            }
+        })?;
         {
             let conn = db.connect()?;
             conn.init_schema(embedding_dim)?;

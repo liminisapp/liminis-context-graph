@@ -1287,6 +1287,7 @@ dependencies = [
  "hyper-util",
  "jsonschema",
  "lbug",
+ "libc",
  "num-traits",
  "regex",
  "regex-automata",

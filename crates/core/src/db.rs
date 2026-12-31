@@ -288,7 +288,10 @@ impl Db {
         // LadybugDB/ladybug#1553). Remove with `db_path_guard`.
         crate::db_path_guard::check_database_path(path)?;
         let _open_guard = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let inner = lbug::Database::new(path, tuning.system_config()).map_err(|e| {
+        // Issue #1087: lbug replays the log inside `Database::new`, loading whatever extension
+        // binaries it names, so records naming another version's must be neutralised first.
+        let logs = crate::lbug_log_guard::prepare(path)?;
+        let opened = lbug::Database::new(path, tuning.system_config()).map_err(|e| {
             if tuning.is_customized() {
                 // Embed the original message verbatim so substring-based classification of
                 // real corruption (`is_recoverable` in the service) is unaffected.
@@ -300,7 +303,14 @@ impl Db {
             } else {
                 Error::from(e)
             }
-        })?;
+        });
+        let inner = match opened {
+            Ok(inner) => inner,
+            Err(e) => {
+                logs.restore();
+                return Err(e);
+            }
+        };
         // Both INSTALL and LOAD EXTENSION are write transactions in lbug,
         // and both must run before any vector / FTS use. Extensions persist at
         // the Database level (not per-Connection), so we set them up once here
@@ -356,6 +366,7 @@ impl Db {
             let _ = setup_conn.query("LOAD EXTENSION fts")?;
         }
         drop(setup_conn);
+        logs.finish();
         Ok(Self {
             inner,
             lookup_key_status: LookupKeyStatus::default(),
