@@ -533,6 +533,8 @@ fn a_failed_rewrite_leaves_the_log_alone() {
     assert!(matches!(error, Error::LogPreparation(_)), "{error}");
     assert!(!is_recoverable_open_error(&error.to_string()), "{error}");
     assert_eq!(std::fs::read(&wal).unwrap(), log);
+    // The backup is staged in the temporary file, so it appears whole or not at all.
+    assert!(!sidecar(&crashed.db, ".wal.lcg-orig").exists());
 }
 
 /// Recovery must neither keep the active log set aside nor delete the database when it is the

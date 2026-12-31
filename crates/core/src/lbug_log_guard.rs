@@ -387,23 +387,22 @@ fn prepare_with(
 }
 
 /// Replaces `log` with `contents`, keeping the original at `<log>.lcg-orig`. The log is never
-/// written in place: being killed leaves either the whole original or the whole replacement.
+/// written in place: being killed leaves either the whole original or the whole replacement. The
+/// backup is renamed into place too, so it is never partial: an operator may rename it back.
 fn replace_log(
     log: &Path,
     contents: &[u8],
     sync: impl Fn(&Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let backup = with_suffix(log, BACKUP_SUFFIX);
-    fs::copy(log, &backup).map_err(|e| failure("back up the database log to", &backup, &e))?;
-    OpenOptions::new()
-        .write(true)
-        .open(&backup)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| failure("sync", &backup, &e))?;
-    sync(log)?;
-
     let temp = with_suffix(log, TEMP_SUFFIX);
     let _ = fs::remove_file(&temp);
+    fs::copy(log, &temp)
+        .and_then(|_| OpenOptions::new().write(true).open(&temp)?.sync_all())
+        .and_then(|()| fs::rename(&temp, &backup))
+        .map_err(|e| failure("back up the database log to", &backup, &e))?;
+    sync(log)?;
+
     // Copy first so the replacement keeps the log's permissions.
     fs::copy(log, &temp)
         .and_then(|_| {

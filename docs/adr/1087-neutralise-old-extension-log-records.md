@@ -44,10 +44,12 @@ as it already does when the old files have been removed.
   Unix, `LockFileEx` on the byte at `0x7FFFFFFF_FFFFFFFE` on Windows), rereads the logs, rewrites,
   and releases it. Without this, LCG could replace the log of a running 0.25.0. A held lock fails
   the open. The lock is taken only when a rewrite is needed.
-- **Never in place.** The log is copied to `<log>.lcg-orig`, the replacement is written to
-  `<log>.lcg-tmp`, synced and renamed over the log. Being killed leaves either the whole original or
-  the whole replacement, and the new build opens both. A filesystem that cannot sync a directory is
-  not an error, as for lbug's own `syncParentDirectory`.
+- **Never in place.** The log is copied to `<log>.lcg-tmp`, synced and renamed to
+  `<log>.lcg-orig`; the replacement is then written to `<log>.lcg-tmp`, synced and renamed over the
+  log. Being killed leaves either the whole original or the whole replacement, and the new build
+  opens both. A backup is complete or absent, so renaming one back cannot truncate a log. A
+  filesystem that cannot sync a directory is not an error, as for lbug's own
+  `syncParentDirectory`.
 - **Restore after a failed open.** If `Database::new` fails and the rewritten log is byte-identical
   to what was written, the original is renamed back. This keeps recovery's view unchanged, and keeps
   a rollback possible: lbug 0.21.2 does not catch a failed extension load, so it cannot open a
