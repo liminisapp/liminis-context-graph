@@ -269,7 +269,7 @@ fn a_missing_database_file_is_rebuilt_from_the_workspace_log() {
 fn standalone_mcp_startup_recovers_too() {
     let ws = Workspace::extract("frozen_checkpoint_db/frozen.tar.gz");
     let mut cmd = ws.command();
-    cmd.args(["--mcp-stdio", "--scope=admin"]);
+    cmd.args(["--mcp-stdio", "--scope=read"]);
     let mut client = McpClient::spawn(cmd);
     client.initialize();
 
