@@ -772,8 +772,17 @@ jobs:
           ts="$(date +%s)"
           find target/release -exec touch -h -d "@$ts" {} +
 
+      # Issue #1087 (ADR-1087): lcg-service's upgrade_after_crash test writes a database with the
+      # published 0.25.0, kills it, and opens it with this build.
+      - name: Fetch the 0.25.0 release (upgrade-after-crash test)
+        run: |
+          dir="$(bash scripts/fetch-previous-release.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/lcg-0.25.0")"
+          echo "LCG_OLD_RELEASE_DIR=$dir" >> "$GITHUB_ENV"
+
       - name: cargo test --release (restored build, via scripts/cargo-test-all.sh; captured for recompile-regression check)
         env:
+          # The upgrade-after-crash test fails rather than skips without the release above.
+          LCG_REQUIRE_UPGRADE_TEST: "1"
           # Greppable log; the guard below is colour-safe regardless.
           CARGO_TERM_COLOR: never
           LCG_LBUG_HOME: ${{ github.workspace }}/lbug-extension-bundle
