@@ -1910,9 +1910,32 @@ async fn async_main(
         }
     };
 
+    // deprecated: remove in Phase B (see #59)
+    let db_path = lcg_env_var("LCG_DB_PATH", "GRAPHITI_DB_PATH")
+        .unwrap_or_else(|_| ".lcg/db/liminis.db".to_string());
+
+    // Issue #1080 (LadybugDB/ladybug#1553): on Windows, refuse a non-ASCII database path here,
+    // before migration moves a file, before a directory is created or a socket bound, and before
+    // any degraded-mode path (FR-006). `Db::open` checks again. Migration validates its own
+    // hard-coded path, so that one is judged too when migration would open it. The
+    // post-migration rewrite of `db_path` below changes only ASCII parts.
+    // Remove with `lcg_core::db_path_guard`, and enable the ignored test
+    // `non_ascii_database_path_survives_checkpoint_and_reopen`.
+    let migration_target = migration::pending_validation_target(Path::new("."))
+        .map(|p| p.to_string_lossy().into_owned());
+    if let Err(e) = std::iter::once(&db_path)
+        .chain(&migration_target)
+        .try_for_each(|path| lcg_core::db_path_guard::check_database_path(path))
+    {
+        eprintln!("liminis-context-graph: FATAL {e}");
+        drop(telemetry_sink);
+        sink_drain_handle.await.ok();
+        return Err(e.to_string().into());
+    }
+
     // Structured workspace migration: .graphiti/ → .lcg/ with file-layout restructuring.
-    // Runs before path resolution so deprecated GRAPHITI_* env-var paths can be rewritten
-    // below, preventing create_dir_all from crashing on the legacy file-as-dir layout.
+    // Runs before the path rewrite below, so deprecated GRAPHITI_* env-var paths can be
+    // rewritten to match, preventing create_dir_all from crashing on the legacy file-as-dir layout.
     //
     // #437: this MUST also run before `bootstrap_app_state` (called from every `CliMode` arm
     // further down in this function — do not trust specific line numbers here, they drift;
@@ -1960,9 +1983,6 @@ async fn async_main(
     // deprecated: remove in Phase B (see #59)
     let socket_path = lcg_env_var("LCG_SOCKET_PATH", "GRAPHITI_SOCKET_PATH")
         .unwrap_or_else(|_| ".lcg/service.sock".to_string());
-    // deprecated: remove in Phase B (see #59)
-    let db_path = lcg_env_var("LCG_DB_PATH", "GRAPHITI_DB_PATH")
-        .unwrap_or_else(|_| ".lcg/db/liminis.db".to_string());
 
     // After migration, rewrite deprecated GRAPHITI_* env-var paths to the new layout.
     // Use specific mappings rather than a generic prefix-swap: the legacy db path maps to

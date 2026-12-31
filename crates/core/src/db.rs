@@ -284,6 +284,9 @@ impl Db {
 
     /// Like [`Db::open`], but with an explicit lbug tuning instead of reading the environment.
     pub fn open_with(path: &str, tuning: &crate::lbug_config::LbugTuning) -> Result<Self, Error> {
+        // Issue #1080: before lbug opens or creates anything (Windows non-ASCII paths,
+        // LadybugDB/ladybug#1553). Remove with `db_path_guard`.
+        crate::db_path_guard::check_database_path(path)?;
         let _open_guard = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let inner = lbug::Database::new(path, tuning.system_config()).map_err(|e| {
             if tuning.is_customized() {

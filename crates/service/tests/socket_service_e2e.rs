@@ -16,6 +16,9 @@
 //! load but actually build and query an index over real data — closing the gap that let the lbug
 //! 0.20.0 `win_amd64` extensions crash on `CREATE_VECTOR_INDEX`/`CREATE_FTS_INDEX` while `LOAD
 //! EXTENSION` (and therefore the original e2e) kept passing.
+//!
+//! Issue #1080: on Windows the service refuses a database at a non-ASCII path and exits without
+//! degrading (the `non_ascii_path_refusal` module).
 
 #[path = "common/mod.rs"]
 mod common;
@@ -528,4 +531,163 @@ fn timed_out_call_poisons_the_connection() {
     assert!(second.contains("poisoned"), "unexpected error: {second}");
 
     drop(release);
+}
+
+/// Issue #1080: lbug cannot handle a non-ASCII database path on Windows
+/// (LadybugDB/ladybug#1553), so the service exits with a message before it moves, creates or
+/// binds anything, and never starts degraded. Remove with `lcg_core::db_path_guard`.
+#[cfg(windows)]
+mod non_ascii_path_refusal {
+    use std::fs::File;
+    use std::process::{ExitStatus, Stdio};
+
+    use super::*;
+
+    const UNREACHABLE: &str = "http://127.0.0.1:1/v1/embeddings";
+
+    /// The service, run from `cwd` with its socket and WAL under `ascii`, and nothing about the
+    /// database path inherited from the environment.
+    fn service(cwd: &Path, ascii: &Path, embedder_url: &str) -> Command {
+        let mut cmd = Command::new(binary_path());
+        cmd.current_dir(cwd)
+            .env_remove("LCG_DB_PATH")
+            .env_remove("GRAPHITI_DB_PATH")
+            .env("LCG_SOCKET_PATH", ascii.join("service.sock"))
+            .env("LCG_WAL_DIR", ascii.join("wal"))
+            .env("LCG_SHUTDOWN_TIMEOUT_MS", "2000")
+            .args(["--embedder-http", embedder_url])
+            .args(["--extractor-http", "http://127.0.0.1:1/v1/chat/completions"]);
+        cmd
+    }
+
+    /// Runs `cmd` until it exits by itself, returning its status and stderr.
+    fn run_to_exit(mut cmd: Command, ascii: &Path) -> (ExitStatus, String) {
+        let log = ascii.join("stderr.log");
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(File::create(&log).unwrap());
+        let mut child = ChildGuard::spawn(cmd);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "service did not exit; stderr: {}",
+                std::fs::read_to_string(&log).unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        (status, std::fs::read_to_string(&log).unwrap())
+    }
+
+    fn assert_refused(status: ExitStatus, stderr: &str, refused: &str) {
+        assert!(!status.success(), "exited with {status}: {stderr}");
+        let fatal = stderr
+            .lines()
+            .find(|l| l.contains("FATAL"))
+            .unwrap_or_else(|| panic!("no FATAL line: {stderr}"));
+        assert!(fatal.contains("unsupported database path"), "{fatal}");
+        assert!(fatal.contains(refused), "{fatal}");
+        assert!(fatal.contains("LadybugDB/ladybug/issues/1553"), "{fatal}");
+        assert!(!stderr.contains("degraded"), "{stderr}");
+    }
+
+    #[test]
+    fn non_ascii_database_path_exits_and_creates_nothing() {
+        let dir = TempDir::new().unwrap();
+        let ascii = dir.path();
+        let db_path = ascii.join("データ").join("test.db");
+
+        let mut cmd = service(ascii, ascii, UNREACHABLE);
+        cmd.env("LCG_DB_PATH", &db_path);
+        let (status, stderr) = run_to_exit(cmd, ascii);
+
+        assert_refused(status, &stderr, &db_path.display().to_string());
+        assert!(!ascii.join("データ").exists(), "database folder created");
+        assert!(!ascii.join("service.endpoint").exists(), "endpoint bound");
+    }
+
+    /// Standalone `--mcp-stdio` would otherwise start degraded without opening the database.
+    #[test]
+    fn mcp_stdio_with_an_unreachable_embedder_exits_too() {
+        let dir = TempDir::new().unwrap();
+        let ascii = dir.path();
+        let db_path = ascii.join("José").join("test.db");
+
+        let mut cmd = service(ascii, ascii, UNREACHABLE);
+        cmd.env("LCG_DB_PATH", &db_path).arg("--mcp-stdio");
+        let (status, stderr) = run_to_exit(cmd, ascii);
+
+        assert_refused(status, &stderr, &db_path.display().to_string());
+        assert!(!ascii.join("José").exists(), "database folder created");
+    }
+
+    fn legacy_workspace(root: &Path) -> PathBuf {
+        let workspace = root.join("データ");
+        std::fs::create_dir_all(workspace.join(".graphiti").join("wal")).unwrap();
+        std::fs::write(workspace.join(".graphiti").join("db"), b"legacy db").unwrap();
+        std::fs::write(
+            workspace.join(".graphiti").join("wal").join("001.jsonl"),
+            b"{}",
+        )
+        .unwrap();
+        workspace
+    }
+
+    fn assert_legacy_untouched(workspace: &Path) {
+        let legacy = workspace.join(".graphiti");
+        assert_eq!(std::fs::read(legacy.join("db")).unwrap(), b"legacy db");
+        assert_eq!(
+            std::fs::read(legacy.join("wal").join("001.jsonl")).unwrap(),
+            b"{}"
+        );
+        assert!(!workspace.join(".lcg").exists(), "migration started");
+    }
+
+    /// The default database path is relative, so a non-ASCII working directory refuses it.
+    #[test]
+    fn legacy_workspace_is_refused_before_migration() {
+        let dir = TempDir::new().unwrap();
+        let workspace = legacy_workspace(dir.path());
+
+        let cmd = service(&workspace, dir.path(), UNREACHABLE);
+        let (status, stderr) = run_to_exit(cmd, dir.path());
+
+        assert_refused(status, &stderr, "liminis.db");
+        assert_legacy_untouched(&workspace);
+    }
+
+    /// An ASCII `LCG_DB_PATH` does not help while a migration is pending: migration validates
+    /// `.lcg/db/liminis.db` under the working directory.
+    #[test]
+    fn pending_migration_is_refused_despite_an_ascii_database_path() {
+        let dir = TempDir::new().unwrap();
+        let workspace = legacy_workspace(dir.path());
+
+        let mut cmd = service(&workspace, dir.path(), UNREACHABLE);
+        cmd.env("LCG_DB_PATH", dir.path().join("test.db"));
+        let (status, stderr) = run_to_exit(cmd, dir.path());
+
+        assert_refused(status, &stderr, "liminis.db");
+        assert!(stderr.contains("データ"), "{stderr}");
+        assert_legacy_untouched(&workspace);
+    }
+
+    /// Only the database path is judged.
+    #[test]
+    fn non_ascii_working_directory_with_an_ascii_database_path_starts() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("データ");
+        std::fs::create_dir(&workspace).unwrap();
+        let embedder_url = format!("http://127.0.0.1:{}/v1/embeddings", spawn_stub_embedder());
+
+        let mut cmd = service(&workspace, dir.path(), &embedder_url);
+        cmd.env("LCG_DB_PATH", dir.path().join("test.db"));
+        // Declared after `dir`, so the process is killed before its files are deleted.
+        let _child = ChildGuard::spawn(cmd);
+
+        wait_until_healthy(&dir.path().join("service.sock"), Duration::from_secs(60));
+    }
 }
