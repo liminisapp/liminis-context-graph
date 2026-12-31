@@ -1247,6 +1247,10 @@ impl PassageMode {
         // shipped ranking default.
         p["rerank"] = json!(false);
         p["expand"] = json!(false);
+        // #1054: the service now leaves superseded passages out by default. The harness opts in so
+        // the committed baselines (which scored them, ranked below their successor) stay
+        // comparable; re-baselining without it is a deliberate, separate step (ADR-1054).
+        p["include_superseded"] = json!(true);
         let (mode, belief) = match self {
             PassageMode::Default => return p,
             PassageMode::Raw => ("vector", false),
@@ -1471,7 +1475,9 @@ impl Retriever for LcgPassagesStaged {
                     json!({"query": q, "num_results": k, "min_score": 0.0,
                            "group_ids": [EVAL_GROUP], "mode": "vector",
                            "belief_aware": self.belief_aware,
-                           "rerank": self.rerank, "expand": self.expand}),
+                           "rerank": self.rerank, "expand": self.expand,
+                           // #1054: keep the baselines comparable (see `PassageMode::request`).
+                           "include_superseded": true}),
                 )
                 .await?;
             let latency = t0.elapsed();

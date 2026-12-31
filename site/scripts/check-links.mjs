@@ -14,6 +14,9 @@
  * too: the dark-mode SVG of every diagram is referenced that way and nothing
  * else would notice it going missing.
  *
+ * A same-host link that leaves the docs base is broken, not "someone else's":
+ * the site publishes nothing outside its base, so it can only 404 (#1026).
+ *
  * External links are not checked, exactly as before — a docs build that fails
  * because someone else's server is down is a build that gets ignored.
  *
@@ -46,12 +49,29 @@ function* htmlFiles(dir) {
   }
 }
 
+/**
+ * Same-host URLs outside BASE that are deliberate and so exempt from the check.
+ * Exact paths, never a prefix: a prefix would let `../x` escapes through again.
+ *
+ * Empty on purpose. The out-of-base references the site does make
+ * (`/liminis-context-graph/versions.json` and the version switcher's option
+ * values) are built inside an inline <script> in Footer.astro, never as an
+ * `href`/`src`/`srcset` attribute, so this scan does not see them. Measured on a
+ * root build and a versioned build (#1026): zero out-of-base URLs on either. If
+ * a deliberate one ever appears as an attribute, add its exact path here.
+ */
+const ALLOWED_OFF_BASE = new Set([])
+
 /** A URL resolves if it is a file, or a directory Astro gave an index.html. */
 function resolves(pathname) {
-  // Root-relative but outside this build — versions.json, and the fixed-path
-  // fetch the version switcher makes. Published by the accumulator, not by this
-  // build, so not this check's business.
-  if (!pathname.startsWith(BASE + '/') && pathname !== BASE) return true
+  // Outside this build's base. The site publishes nothing there, so a link that
+  // lands there 404s: the typical cause is a relative `../native/x.md` in a
+  // source doc that points outside the published tree, which sync-docs.mjs
+  // rewrites to `../../native/x/` and which escapes the base (#1026). Only the
+  // explicit allow-list is exempt.
+  if (!pathname.startsWith(BASE + '/') && pathname !== BASE) {
+    return ALLOWED_OFF_BASE.has(pathname)
+  }
   const target = join(DIST, pathname.slice(BASE.length))
   if (existsSync(target) && statSync(target).isFile()) return true
   return existsSync(join(target.replace(/\/$/, ''), 'index.html'))

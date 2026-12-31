@@ -42,6 +42,7 @@ fn degraded_state() -> Arc<AppState> {
         wal_writers: Arc::new(Mutex::new(HashMap::new())),
         active_writes: Arc::new(AtomicUsize::new(0)),
         rebuild_jobs: Arc::new(Mutex::new(HashMap::new())),
+        ingest_jobs: Default::default(),
         workspace_root: None,
         indices_built: Arc::new(AtomicBool::new(false)),
         cancel_token: CancellationToken::new(),
@@ -126,6 +127,7 @@ async fn reports_version_protocol_and_seeded_features() {
         "passage_expansion",
         "passage_query_variants",
         "passage_rerank",
+        "passages_exclude_superseded",
         "reprocess_partial_failure",
     ] {
         assert!(features.iter().any(|x| x == f), "missing feature {f}");
@@ -236,7 +238,11 @@ fn reference_lists_every_feature_and_nothing_else() {
         .map(|f| f.to_string())
         .collect();
     let undocumented: Vec<_> = registry.difference(&documented).collect();
-    let stale: Vec<_> = documented.difference(&registry).collect();
+    // `tcp_listener` (#1042) is documented once but compiled only into Unix builds.
+    let stale: Vec<_> = documented
+        .difference(&registry)
+        .filter(|f| cfg!(unix) || f.as_str() != "tcp_listener")
+        .collect();
     assert!(
         undocumented.is_empty(),
         "feature strings missing from the `#### Feature strings` table in \
@@ -274,4 +280,36 @@ fn reference_example_response_shows_every_feature() {
             "example `knowledge_capabilities` response in docs/ipc-mcp-reference.md omits `{f}`"
         );
     }
+}
+
+/// Issue #1034: `limits` reports the byte ceiling in force, no row ceiling, and the page sizes.
+#[tokio::test]
+async fn reports_read_limits_and_read_paging_feature() {
+    let state = degraded_state();
+    let v = call(&state, None, "knowledge_capabilities", json!({})).await;
+    let r = &v["result"];
+    assert!(
+        strings(&r["features"]).contains(&"read_paging".to_string()),
+        "{v}"
+    );
+    let l = &r["limits"];
+    assert_eq!(
+        l["response_max_bytes"].as_u64(),
+        Some(lcg_core::response_limits::configured_response_max_bytes() as u64),
+        "{v}"
+    );
+    assert_eq!(
+        l["response_max_bytes_setting"], "LCG_RESPONSE_MAX_BYTES",
+        "{v}"
+    );
+    assert!(l["row_ceiling"].is_null(), "{v}");
+    assert_eq!(l["max_page_size"], 10_000, "{v}");
+    assert_eq!(
+        l["default_page_size"]["knowledge_list_relationships"], 1000,
+        "{v}"
+    );
+    assert_eq!(
+        l["default_page_size"]["knowledge_get_entity_neighbors"], 50,
+        "{v}"
+    );
 }

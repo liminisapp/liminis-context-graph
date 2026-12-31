@@ -565,13 +565,25 @@ impl AnthropicExtractor {
             let resp_for_failure = resp.clone();
 
             match parse_entity_response(resp) {
-                EntityOutcome::Success { entities, dropped } => {
+                EntityOutcome::Success {
+                    entities,
+                    dropped,
+                    decoded_string_array,
+                } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
                         call_type: "entities".to_string(),
                         outcome: if dropped > 0 { "salvaged" } else { "clean" }.to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "entities".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -745,13 +757,25 @@ impl AnthropicExtractor {
             let resp_for_failure = resp.clone();
 
             match parse_edge_response(resp) {
-                EdgeOutcome::Success { mut edges, dropped } => {
+                EdgeOutcome::Success {
+                    mut edges,
+                    dropped,
+                    decoded_string_array,
+                } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
                         model: self.model.clone(),
                         call_type: "edges".to_string(),
                         outcome: if dropped > 0 { "salvaged" } else { "clean" }.to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "edges".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -1300,6 +1324,8 @@ enum EntityOutcome {
     Success {
         entities: Vec<ExtractedEntity>,
         dropped: usize,
+        /// `true` when the `entities` array arrived string-encoded and was decoded (#1056).
+        decoded_string_array: bool,
     },
     BudgetExhausted,
     ParseError(Error),
@@ -1309,6 +1335,8 @@ enum EdgeOutcome {
     Success {
         edges: Vec<ExtractedEdge>,
         dropped: usize,
+        /// `true` when the `edges` array arrived string-encoded and was decoded (#1056).
+        decoded_string_array: bool,
     },
     BudgetExhausted,
     ParseError(Error),
@@ -1341,6 +1369,31 @@ fn salvage_items<T: serde::de::DeserializeOwned + RequiredFieldsPresent>(
         }
     }
     (items, dropped)
+}
+
+/// Repairs a model quirk where a nested array parameter arrives as a JSON-encoded *string*
+/// (`{"entities": "[{\"name\": …}]"}`) instead of a real array (#1056, community request #1017).
+///
+/// If `payload[key]` is a `Value::String`, it is parsed as JSON exactly once; the field is replaced
+/// only when the result is a `Value::Array`, and `true` is returned. Anything else (an object,
+/// invalid JSON, a non-array value, a double-encoded string) leaves the original string in place
+/// and returns `false`, so the typed deserialisation that follows fails with the same
+/// `schema_invalid` error as before. Never recurses. A non-object payload or an absent key is a
+/// no-op (`get_mut`, not indexing, so a bare string/array payload cannot panic).
+fn decode_string_array(payload: &mut Value, key: &str) -> bool {
+    let Some(field) = payload.get_mut(key) else {
+        return false;
+    };
+    let Value::String(text) = field else {
+        return false;
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(decoded @ Value::Array(_)) => {
+            *field = decoded;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Classifies why a response failed to parse, per #314 FR-003: distinguishes content that never
@@ -1376,7 +1429,7 @@ fn parse_entity_response(mut resp: Value) -> EntityOutcome {
         ));
     };
 
-    let input = block["input"].take();
+    let mut input = block["input"].take();
     if input.is_null() {
         return EntityOutcome::ParseError(Error::Ipc(
             "entity extraction tool_use block has null input".to_string(),
@@ -1388,10 +1441,15 @@ fn parse_entity_response(mut resp: Value) -> EntityOutcome {
         entities: Vec<Value>,
     }
 
+    let decoded_string_array = decode_string_array(&mut input, "entities");
     match serde_json::from_value::<EntityPayload>(input) {
         Ok(payload) => {
             let (entities, dropped) = salvage_items(payload.entities);
-            EntityOutcome::Success { entities, dropped }
+            EntityOutcome::Success {
+                entities,
+                dropped,
+                decoded_string_array,
+            }
         }
         Err(e) => EntityOutcome::ParseError(Error::Json(e)),
     }
@@ -1415,7 +1473,7 @@ fn parse_edge_response(mut resp: Value) -> EdgeOutcome {
         ));
     };
 
-    let input = block["input"].take();
+    let mut input = block["input"].take();
     if input.is_null() {
         return EdgeOutcome::ParseError(Error::Ipc(
             "edge extraction tool_use block has null input".to_string(),
@@ -1427,10 +1485,15 @@ fn parse_edge_response(mut resp: Value) -> EdgeOutcome {
         edges: Vec<Value>,
     }
 
+    let decoded_string_array = decode_string_array(&mut input, "edges");
     match serde_json::from_value::<EdgePayload>(input) {
         Ok(payload) => {
             let (edges, dropped) = salvage_items(payload.edges);
-            EdgeOutcome::Success { edges, dropped }
+            EdgeOutcome::Success {
+                edges,
+                dropped,
+                decoded_string_array,
+            }
         }
         Err(e) => EdgeOutcome::ParseError(Error::Json(e)),
     }
@@ -2184,6 +2247,7 @@ impl OaiExtractor {
                     value: entities,
                     defensive_parse,
                     dropped,
+                    decoded_string_array,
                 } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
@@ -2198,6 +2262,14 @@ impl OaiExtractor {
                         }
                         .to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "entities".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -2357,6 +2429,7 @@ impl OaiExtractor {
                     value: mut edges,
                     defensive_parse,
                     dropped,
+                    decoded_string_array,
                 } => {
                     self.sink.emit(TelemetryEvent::StructuredOutputParse {
                         ts_ms: now_ms(),
@@ -2371,6 +2444,14 @@ impl OaiExtractor {
                         }
                         .to_string(),
                     });
+                    if decoded_string_array {
+                        self.sink.emit(TelemetryEvent::StructuredOutputRepair {
+                            ts_ms: now_ms(),
+                            model: self.model.clone(),
+                            call_type: "edges".to_string(),
+                            repair: "decoded_string_array".to_string(),
+                        });
+                    }
                     if max_tokens_retried {
                         self.sink.emit(TelemetryEvent::ExtractionTruncated {
                             ts_ms: now_ms(),
@@ -2756,10 +2837,14 @@ enum OaiChatOutcome<T> {
     /// needed to isolate the JSON payload (i.e. the raw content wasn't already valid JSON
     /// on its own), `false` when the raw content parsed as-is. `dropped` is the count of
     /// per-item elements salvaged (dropped) during deserialization (#342 FR-001).
+    ///
+    /// `decoded_string_array` is `true` when the `entities`/`edges` array arrived as a
+    /// JSON-encoded string and was decoded by [`decode_string_array`] (#1056).
     Success {
         value: T,
         defensive_parse: bool,
         dropped: usize,
+        decoded_string_array: bool,
     },
     BudgetExhausted,
     ParseError(Error),
@@ -2903,13 +2988,22 @@ fn parse_oai_entity_response(resp: &Value) -> OaiChatOutcome<Vec<ExtractedEntity
     struct EntityPayload {
         entities: Vec<Value>,
     }
-    match serde_json::from_str::<EntityPayload>(json_str) {
+    // Parse to a `Value` first so the shared string-array repair can run (#1056). A syntax error
+    // here is still `Category::Syntax` (`malformed`); a shape error from `from_value` below is
+    // still `Category::Data` (`schema_invalid`).
+    let mut raw: Value = match serde_json::from_str(json_str) {
+        Ok(v) => v,
+        Err(e) => return OaiChatOutcome::ParseError(Error::Json(e)),
+    };
+    let decoded_string_array = decode_string_array(&mut raw, "entities");
+    match serde_json::from_value::<EntityPayload>(raw) {
         Ok(payload) => {
             let (entities, dropped) = salvage_items(payload.entities);
             OaiChatOutcome::Success {
                 value: entities,
                 defensive_parse,
                 dropped,
+                decoded_string_array,
             }
         }
         Err(e) => OaiChatOutcome::ParseError(Error::Json(e)),
@@ -2932,13 +3026,22 @@ fn parse_oai_edge_response(resp: &Value) -> OaiChatOutcome<Vec<ExtractedEdge>> {
     struct EdgePayload {
         edges: Vec<Value>,
     }
-    match serde_json::from_str::<EdgePayload>(json_str) {
+    // Parse to a `Value` first so the shared string-array repair can run (#1056). A syntax error
+    // here is still `Category::Syntax` (`malformed`); a shape error from `from_value` below is
+    // still `Category::Data` (`schema_invalid`).
+    let mut raw: Value = match serde_json::from_str(json_str) {
+        Ok(v) => v,
+        Err(e) => return OaiChatOutcome::ParseError(Error::Json(e)),
+    };
+    let decoded_string_array = decode_string_array(&mut raw, "edges");
+    match serde_json::from_value::<EdgePayload>(raw) {
         Ok(payload) => {
             let (edges, dropped) = salvage_items(payload.edges);
             OaiChatOutcome::Success {
                 value: edges,
                 defensive_parse,
                 dropped,
+                decoded_string_array,
             }
         }
         Err(e) => OaiChatOutcome::ParseError(Error::Json(e)),
@@ -3251,7 +3354,9 @@ mod tests {
         });
 
         match parse_entity_response(resp) {
-            EntityOutcome::Success { entities, dropped } => {
+            EntityOutcome::Success {
+                entities, dropped, ..
+            } => {
                 assert_eq!(entities.len(), 101);
                 assert_eq!(dropped, 0);
             }
@@ -3284,7 +3389,9 @@ mod tests {
         });
 
         match parse_entity_response(resp) {
-            EntityOutcome::Success { entities, dropped } => {
+            EntityOutcome::Success {
+                entities, dropped, ..
+            } => {
                 assert_eq!(entities.len(), 2, "the 2 well-formed entities must be kept");
                 assert_eq!(
                     dropped, 1,
@@ -3321,7 +3428,9 @@ mod tests {
         });
 
         match parse_entity_response(resp) {
-            EntityOutcome::Success { entities, dropped } => {
+            EntityOutcome::Success {
+                entities, dropped, ..
+            } => {
                 assert_eq!(entities.len(), 1, "only the well-formed entity is kept");
                 assert_eq!(
                     dropped, 2,
@@ -3396,7 +3505,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1);
                 assert_eq!(dropped, 0);
                 assert_eq!(edges[0].source_name, "Alice");
@@ -3465,7 +3574,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1, "the 1 well-formed edge must be kept");
                 assert_eq!(
                     dropped, 1,
@@ -3501,7 +3610,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1, "only the well-formed edge is kept");
                 assert_eq!(
                     dropped, 2,
@@ -3538,7 +3647,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 1, "only the well-formed edge is kept");
                 assert_eq!(
                     dropped, 2,
@@ -3572,7 +3681,7 @@ mod tests {
         });
 
         match parse_edge_response(resp) {
-            EdgeOutcome::Success { edges, dropped } => {
+            EdgeOutcome::Success { edges, dropped, .. } => {
                 assert_eq!(edges.len(), 0);
                 assert_eq!(
                     dropped, 1,
@@ -3653,6 +3762,7 @@ mod tests {
                 value: entities,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(entities.len(), 1);
                 assert_eq!(dropped, 0);
@@ -3679,6 +3789,7 @@ mod tests {
                 value: entities,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(entities.len(), 1);
                 assert_eq!(dropped, 0);
@@ -3804,6 +3915,7 @@ mod tests {
                 value: edges,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(edges.len(), 1);
                 assert_eq!(dropped, 0);
@@ -4058,6 +4170,482 @@ mod tests {
         assert_eq!(captured_authorization(&headers), None);
     }
 
+    // ── #1056: string-encoded entities/edges array ──────────────────────────────────────────
+
+    fn string_array_entities() -> Value {
+        json!([
+            {"name": "Alice", "entity_type": "Person", "summary": "A person"},
+            {"name": "Acme", "entity_type": "Organization", "summary": "A company"}
+        ])
+    }
+
+    fn string_array_edges() -> Value {
+        json!([
+            {"source_name": "Alice", "target_name": "Acme", "fact": "Alice works at Acme", "relation_type": "works_at"}
+        ])
+    }
+
+    /// Values for `entities`/`edges` that are strings but must NOT be repaired.
+    fn non_repairable_strings() -> Vec<(&'static str, String)> {
+        vec![
+            ("object", r#"{"name": "Alice"}"#.to_string()),
+            ("invalid json", "[{not json".to_string()),
+            ("number", "42".to_string()),
+            ("null", "null".to_string()),
+            ("bool", "true".to_string()),
+            ("empty string", String::new()),
+            ("prose", "here you go: []".to_string()),
+            (
+                "double encoded",
+                serde_json::to_string(&serde_json::to_string(&string_array_entities()).unwrap())
+                    .unwrap(),
+            ),
+        ]
+    }
+
+    fn anthropic_resp(tool: &str, key: &str, value: Value) -> Value {
+        json!({
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "toolu_x", "name": tool, "input": {key: value}}]
+        })
+    }
+
+    fn oai_resp(key: &str, value: Value) -> Value {
+        json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": json!({key: value}).to_string()}
+            }]
+        })
+    }
+
+    #[test]
+    fn decode_string_array_decodes_a_string_encoded_array_once() {
+        let arr = string_array_entities();
+        let mut payload = json!({"entities": arr.to_string()});
+        assert!(decode_string_array(&mut payload, "entities"));
+        assert_eq!(payload["entities"], arr);
+
+        let mut padded = json!({"entities": format!("  \n{}\t ", arr)});
+        assert!(decode_string_array(&mut padded, "entities"));
+        assert_eq!(padded["entities"], arr);
+
+        let mut empty = json!({"edges": "[]"});
+        assert!(decode_string_array(&mut empty, "edges"));
+        assert_eq!(empty["edges"], json!([]));
+    }
+
+    #[test]
+    fn decode_string_array_leaves_non_repairable_values_untouched() {
+        for (label, text) in non_repairable_strings() {
+            let mut payload = json!({"entities": text.clone()});
+            assert!(!decode_string_array(&mut payload, "entities"), "{label}");
+            assert_eq!(payload["entities"], Value::String(text), "{label}");
+        }
+    }
+
+    #[test]
+    fn decode_string_array_is_a_noop_for_arrays_missing_keys_and_non_objects() {
+        let mut real = json!({"entities": [1, 2]});
+        assert!(!decode_string_array(&mut real, "entities"));
+        assert_eq!(real, json!({"entities": [1, 2]}));
+
+        let mut missing = json!({"other": "[]"});
+        assert!(!decode_string_array(&mut missing, "entities"));
+        assert_eq!(missing, json!({"other": "[]"}));
+
+        let mut null = json!({"entities": null});
+        assert!(!decode_string_array(&mut null, "entities"));
+
+        // Must not panic on a non-object payload (indexing would).
+        for mut v in [json!("[]"), json!([1]), json!(null), json!(7)] {
+            let before = v.clone();
+            assert!(!decode_string_array(&mut v, "entities"));
+            assert_eq!(v, before);
+        }
+
+        // Only the named key is repaired.
+        let mut other = json!({"entities": "[]", "edges": "[]"});
+        assert!(decode_string_array(&mut other, "edges"));
+        assert_eq!(other["entities"], json!("[]"));
+    }
+
+    #[test]
+    fn parse_entity_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_entities();
+        let plain =
+            parse_entity_response(anthropic_resp("extract_entities", "entities", arr.clone()));
+        let encoded = parse_entity_response(anthropic_resp(
+            "extract_entities",
+            "entities",
+            Value::String(arr.to_string()),
+        ));
+        match (plain, encoded) {
+            (
+                EntityOutcome::Success {
+                    entities: pe,
+                    dropped: pd,
+                    decoded_string_array: pf,
+                },
+                EntityOutcome::Success {
+                    entities: ee,
+                    dropped: ed,
+                    decoded_string_array: ef,
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 2);
+                assert_eq!((pd, ed), (0, 0));
+                assert!(!pf, "plain array must not be flagged");
+                assert!(ef, "string-encoded array must be flagged");
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn parse_edge_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_edges();
+        let plain = parse_edge_response(anthropic_resp("extract_edges", "edges", arr.clone()));
+        let encoded = parse_edge_response(anthropic_resp(
+            "extract_edges",
+            "edges",
+            Value::String(arr.to_string()),
+        ));
+        match (plain, encoded) {
+            (
+                EdgeOutcome::Success {
+                    edges: pe,
+                    decoded_string_array: pf,
+                    ..
+                },
+                EdgeOutcome::Success {
+                    edges: ee,
+                    decoded_string_array: ef,
+                    ..
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 1);
+                assert!(!pf);
+                assert!(ef);
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn parse_oai_entity_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_entities();
+        let plain = parse_oai_entity_response(&oai_resp("entities", arr.clone()));
+        let encoded =
+            parse_oai_entity_response(&oai_resp("entities", Value::String(arr.to_string())));
+        match (plain, encoded) {
+            (
+                OaiChatOutcome::Success {
+                    value: pe,
+                    decoded_string_array: pf,
+                    ..
+                },
+                OaiChatOutcome::Success {
+                    value: ee,
+                    decoded_string_array: ef,
+                    ..
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 2);
+                assert!(!pf);
+                assert!(ef);
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn parse_oai_edge_response_string_encoded_array_matches_plain_array() {
+        let arr = string_array_edges();
+        let plain = parse_oai_edge_response(&oai_resp("edges", arr.clone()));
+        let encoded = parse_oai_edge_response(&oai_resp("edges", Value::String(arr.to_string())));
+        match (plain, encoded) {
+            (
+                OaiChatOutcome::Success {
+                    value: pe,
+                    decoded_string_array: pf,
+                    ..
+                },
+                OaiChatOutcome::Success {
+                    value: ee,
+                    decoded_string_array: ef,
+                    ..
+                },
+            ) => {
+                assert_eq!(format!("{pe:?}"), format!("{ee:?}"));
+                assert_eq!(pe.len(), 1);
+                assert!(!pf);
+                assert!(ef);
+            }
+            _ => panic!("both forms must succeed"),
+        }
+    }
+
+    #[test]
+    fn non_repairable_string_arrays_stay_schema_invalid_at_all_four_sites() {
+        for (label, text) in non_repairable_strings() {
+            let v = Value::String(text);
+            let errs = [
+                match parse_entity_response(anthropic_resp(
+                    "extract_entities",
+                    "entities",
+                    v.clone(),
+                )) {
+                    EntityOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: anthropic entities must fail"),
+                },
+                match parse_edge_response(anthropic_resp("extract_edges", "edges", v.clone())) {
+                    EdgeOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: anthropic edges must fail"),
+                },
+                match parse_oai_entity_response(&oai_resp("entities", v.clone())) {
+                    OaiChatOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: oai entities must fail"),
+                },
+                match parse_oai_edge_response(&oai_resp("edges", v.clone())) {
+                    OaiChatOutcome::ParseError(e) => e,
+                    _ => panic!("{label}: oai edges must fail"),
+                },
+            ];
+            for e in errs {
+                assert_eq!(classify_parse_failure(&e), "schema_invalid", "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn fenced_array_inside_the_string_is_not_decoded() {
+        // Only the Anthropic sites are exercised: at the OAI sites a fence *inside* the payload
+        // string confuses the pre-existing outer `extract_json_block` (unchanged by #1056).
+        let v = Value::String("```json\n[]\n```".to_string());
+        match parse_entity_response(anthropic_resp("extract_entities", "entities", v.clone())) {
+            EntityOutcome::ParseError(e) => {
+                assert_eq!(classify_parse_failure(&e), "schema_invalid")
+            }
+            _ => panic!("expected ParseError"),
+        }
+        match parse_edge_response(anthropic_resp("extract_edges", "edges", v)) {
+            EdgeOutcome::ParseError(e) => assert_eq!(classify_parse_failure(&e), "schema_invalid"),
+            _ => panic!("expected ParseError"),
+        }
+    }
+
+    #[test]
+    fn oai_non_json_content_is_still_malformed() {
+        let resp =
+            json!({"choices": [{"finish_reason": "stop", "message": {"content": "not json"}}]});
+        match parse_oai_entity_response(&resp) {
+            OaiChatOutcome::ParseError(e) => assert_eq!(classify_parse_failure(&e), "malformed"),
+            _ => panic!("expected ParseError"),
+        }
+        match parse_oai_edge_response(&resp) {
+            OaiChatOutcome::ParseError(e) => assert_eq!(classify_parse_failure(&e), "malformed"),
+            _ => panic!("expected ParseError"),
+        }
+    }
+
+    #[test]
+    fn string_encoded_array_with_one_malformed_item_is_salvaged() {
+        let entities = json!([
+            {"name": "Alice", "entity_type": "Person", "summary": "A person"},
+            {"entity_type": "Mission", "summary": "no name"},
+            {"name": "Acme", "entity_type": "Organization", "summary": "A company"}
+        ]);
+        let edges = json!([
+            {"source_name": "Alice", "target_name": "Acme", "fact": "f", "relation_type": "works_at"},
+            {"target_name": "Acme", "fact": "no source"}
+        ]);
+        let enc = |v: &Value| Value::String(v.to_string());
+
+        match parse_entity_response(anthropic_resp(
+            "extract_entities",
+            "entities",
+            enc(&entities),
+        )) {
+            EntityOutcome::Success {
+                entities,
+                dropped,
+                decoded_string_array,
+            } => {
+                assert_eq!((entities.len(), dropped), (2, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+        match parse_edge_response(anthropic_resp("extract_edges", "edges", enc(&edges))) {
+            EdgeOutcome::Success {
+                edges,
+                dropped,
+                decoded_string_array,
+            } => {
+                assert_eq!((edges.len(), dropped), (1, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+        match parse_oai_entity_response(&oai_resp("entities", enc(&entities))) {
+            OaiChatOutcome::Success {
+                value,
+                dropped,
+                decoded_string_array,
+                ..
+            } => {
+                assert_eq!((value.len(), dropped), (2, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+        match parse_oai_edge_response(&oai_resp("edges", enc(&edges))) {
+            OaiChatOutcome::Success {
+                value,
+                dropped,
+                decoded_string_array,
+                ..
+            } => {
+                assert_eq!((value.len(), dropped), (1, 1));
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+    }
+
+    #[test]
+    fn parse_oai_fenced_response_with_string_encoded_array_sets_both_flags() {
+        let inner = json!({"entities": string_array_entities().to_string()}).to_string();
+        let resp = json!({"choices": [{
+            "finish_reason": "stop",
+            "message": {"content": format!("```json\n{inner}\n```")}
+        }]});
+        match parse_oai_entity_response(&resp) {
+            OaiChatOutcome::Success {
+                value,
+                defensive_parse,
+                decoded_string_array,
+                ..
+            } => {
+                assert_eq!(value.len(), 2);
+                assert!(defensive_parse);
+                assert!(decoded_string_array);
+            }
+            _ => panic!("expected Success"),
+        }
+    }
+
+    fn repair_events(sink: &CaptureSink) -> Vec<(String, String)> {
+        sink.events()
+            .iter()
+            .filter_map(|e| match e {
+                TelemetryEvent::StructuredOutputRepair {
+                    call_type, repair, ..
+                } => Some((call_type.clone(), repair.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn do_extract_entities_emits_repair_event_for_string_encoded_array() {
+        let content = json!({"entities": string_array_entities().to_string()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let (entities, dropped) = extractor
+            .do_extract_entities(&test_extract_options())
+            .await
+            .unwrap();
+        assert_eq!((entities.len(), dropped), (2, 0));
+
+        assert_eq!(
+            repair_events(&sink),
+            vec![("entities".to_string(), "decoded_string_array".to_string())]
+        );
+        assert!(sink.events().iter().any(|e| matches!(
+            e,
+            TelemetryEvent::StructuredOutputParse { call_type, outcome, .. }
+                if call_type == "entities" && outcome == "clean"
+        )));
+    }
+
+    #[tokio::test]
+    async fn do_extract_entities_repair_and_salvage_are_both_reported() {
+        let arr = json!([
+            {"name": "Alice", "entity_type": "Person", "summary": "A person"},
+            {"entity_type": "Mission", "summary": "no name"}
+        ]);
+        let content = json!({"entities": arr.to_string()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let (entities, dropped) = extractor
+            .do_extract_entities(&test_extract_options())
+            .await
+            .unwrap();
+        assert_eq!((entities.len(), dropped), (1, 1));
+
+        assert_eq!(repair_events(&sink).len(), 1);
+        assert!(sink.events().iter().any(|e| matches!(
+            e,
+            TelemetryEvent::StructuredOutputParse { outcome, .. } if outcome == "salvaged"
+        )));
+    }
+
+    #[tokio::test]
+    async fn do_extract_entities_emits_no_repair_event_for_plain_array() {
+        let content = json!({"entities": string_array_entities()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        extractor
+            .do_extract_entities(&test_extract_options())
+            .await
+            .unwrap();
+        assert!(repair_events(&sink).is_empty());
+    }
+
+    #[tokio::test]
+    async fn do_extract_edges_emits_repair_event_for_string_encoded_array() {
+        let content = json!({"edges": string_array_edges().to_string()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        let (edges, dropped) = extractor
+            .do_extract_edges(&test_extract_options(), &["Alice".to_string()])
+            .await
+            .unwrap();
+        assert_eq!((edges.len(), dropped), (1, 0));
+
+        assert_eq!(
+            repair_events(&sink),
+            vec![("edges".to_string(), "decoded_string_array".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn do_extract_edges_emits_no_repair_event_for_plain_array() {
+        let content = json!({"edges": string_array_edges()}).to_string();
+        let (url, _server) = spawn_stub_http_server(oai_response_body(&content)).await;
+        let sink = Arc::new(CaptureSink::new());
+        let extractor = OaiExtractor::new_http(url, "test-model", Arc::clone(&sink) as _);
+
+        extractor
+            .do_extract_edges(&test_extract_options(), &["Alice".to_string()])
+            .await
+            .unwrap();
+        assert!(repair_events(&sink).is_empty());
+    }
+
     fn test_extract_options() -> ExtractOptions<'static> {
         ExtractOptions {
             episode_body: "Alice works at Acme Corp.",
@@ -4222,6 +4810,7 @@ mod tests {
                 value: entities,
                 defensive_parse,
                 dropped,
+                ..
             } => {
                 assert_eq!(entities.len(), 2, "no entities should be dropped");
                 assert_eq!(dropped, 0);

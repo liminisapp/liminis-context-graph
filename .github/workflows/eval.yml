@@ -21,8 +21,8 @@ jobs:
   eval-smoke:
     name: eval (baseline-vs-itself smoke pass)
     runs-on: ubuntu-latest
-    env:
-      LBUG_BUILD_FROM_SOURCE: "1"
+    # LBUG_BUILD_FROM_SOURCE removed (#1031): the lbug prebuilt is a fat bundle, so a source
+    # build links it twice and fails with duplicate-symbol errors. See CLAUDE.md.
     steps:
       - uses: actions/checkout@v7
         with:

@@ -87,6 +87,7 @@ pub fn svc(open: bool) -> Svc {
         wal_writers: Arc::new(Mutex::new(HashMap::new())),
         active_writes: Arc::new(AtomicUsize::new(0)),
         rebuild_jobs: Arc::new(Mutex::new(HashMap::new())),
+        ingest_jobs: Default::default(),
         workspace_root: Some(dir.path().to_path_buf()),
         indices_built: Arc::new(AtomicBool::new(false)),
         cancel_token: CancellationToken::new(),

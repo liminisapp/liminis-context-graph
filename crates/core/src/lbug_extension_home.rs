@@ -38,7 +38,7 @@ use crate::error::Error;
 ///
 /// **Not derivable from `lbug::VERSION` at the crate-semver level.** Research for issue #559
 /// found the mapping isn't always exact-match — a `0.19.1` crate pin resolved to extension
-/// directory `0.19.0`, and `0.20.1` through `0.20.4` all resolve to `0.20.0`; `0.21.0`, `0.21.1` and `0.21.2` all resolve to `0.21.0` (current pin: 0.21.2) — so this must be
+/// directory `0.19.0`, and `0.20.1` through `0.20.4` all resolve to `0.20.0`; `0.21.0`, `0.21.1` and `0.21.2` all resolve to `0.21.0`; `0.24.1` resolves to `0.24.0` (issue #930; current pin: 0.24.1) — so this must be
 /// re-verified empirically (probe a real `INSTALL vector` against the pinned version, or check
 /// `https://extension.ladybugdb.com/v<N>/...`) every time the `lbug` workspace dependency pin
 /// moves, and updated by hand. See ADR-0559 and `extension_version_was_verified_against_current_lbug_pin`
@@ -54,7 +54,7 @@ pub(crate) const LBUG_EXTENSION_VERSION: &str = include_str!("../../../LBUG_EXTE
 /// doesn't exist, and silently fall through both tiers to `None`, reverting to lbug's
 /// CDN-downloading default with no error and no test catching it. Always go through this
 /// accessor rather than the raw constant when building a path.
-fn extension_version() -> &'static str {
+pub(crate) fn extension_version() -> &'static str {
     LBUG_EXTENSION_VERSION.trim()
 }
 
@@ -69,7 +69,7 @@ fn extension_version() -> &'static str {
 /// `lbug` workspace pin, and this must be hand-updated to match it (independently of whatever
 /// `LBUG_EXTENSION_VERSION` ends up being set to), or the test fails.
 #[allow(dead_code)] // only read by the `#[cfg(test)]` tripwire below
-const LBUG_CRATE_VERSION_VERIFIED_AGAINST: &str = "0.21.2";
+const LBUG_CRATE_VERSION_VERIFIED_AGAINST: &str = "0.24.1";
 
 const EXTENSION_NAMES: [&str; 2] = ["vector", "fts"];
 
@@ -469,6 +469,17 @@ mod tests {
              LBUG_EXTENSION_VERSION file (repo root) to match what you found, and update \
              LBUG_CRATE_VERSION_VERIFIED_AGAINST to the new lbug::VERSION to record that you did. \
              See ADR-0559."
+        );
+    }
+
+    /// The crate pin and `LBUG_VERSION` (the native bundle `build.rs` downloads) move together:
+    /// a skew builds one version's FFI against another's engine (issue #930, and v0.9.0).
+    #[test]
+    fn native_bundle_pin_matches_lbug_crate_pin() {
+        assert_eq!(
+            option_env!("LBUG_VERSION"),
+            Some(lbug::VERSION),
+            "LBUG_VERSION (.cargo/config.toml) must equal the `lbug` pin in Cargo.toml"
         );
     }
 

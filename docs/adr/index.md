@@ -201,6 +201,8 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [0907](0907-graph-gold-skeleton-plus-prose-overlay.md) | Graph-Question Gold Is the Skeleton Plus a Prose Overlay; Optional Answers Are Score-Neutral | 2026-11-23 |
 | [0914](0914-process-deadline-and-inflight-join.md) | `process_chunk` / `process_document` Deadline (`deadline_ms`), and Joining a Duplicate In-flight Resubmit | 2026-11-25 |
 | [0914](0914-declined-pipelining-on-one-connection.md) | Pipelining Several Requests on One Connection — Declined | 2026-11-25 |
+| [0915](0915-graph-qa-one-to-one-answer-matching.md) | graph-qa Scores Match Answers to Gold One to One, on Whole Tokens (Scorer v2) | 2026-12-07 |
+| [0930](0930-bump-lbug-0-24-1-audit.md) | Bump lbug 0.21.2 → 0.24.1: Audit of Upstream Changes and Decisions | 2026-11-27 |
 | [0936](0936-classify-truncation-recovery.md) | Classification Truncation Recovery and Per-Batch Failure Isolation | 2026-11-29 |
 | [0937](0937-publish-params-and-result-schemas-for-every-method.md) | Params, Result and Progress-Frame Schemas for Every Method; Unknown-Param Reporting; Method-Not-Found Before the Degraded Guard | 2026-11-30 |
 | [0945](0945-consolidated-integration-test-binaries.md) | Consolidated Integration-Test Binaries (one `it` binary per crate) | 2026-11-30 |
@@ -217,7 +219,19 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [1006](1006-ordered-extraction-pipeline.md) | Parallel Extraction With In-Order Commit — Within a Document and Across a Batch | 2026-12-02 |
 | [1012](1012-concurrent-consolidation-of-distinct-entities.md) | Concurrent Summary Consolidation of Distinct Entities Within a Unit | 2026-12-03 |
 | [1015](1015-shared-transient-retry-for-extractor-backends.md) | One Transient-Failure Retry Policy for Every Extractor Backend | 2026-12-03 |
+| [1021](1021-one-feature-set-for-release-and-test-builds.md) | One Feature Set for the Release and Test Builds, and Post-Test Checks in Parallel | 2026-12-07 |
+| [1026](1026-docs-ci-offbase-links-and-doc-reading-tests.md) | Docs CI: Off-Base Links Fail, and Files Rust Reads at Compile Time Are Code-Relevant | 2026-12-07 |
+| [1031](1031-key-based-cassette-coverage-guard.md) | Key-Based Cassette Coverage Guard and an Unjudged Reference | 2026-12-07 |
 | [1033](1033-lean-edge-and-entity-reads.md) | Lean Edge and Entity Reads: Opt-In Endpoint Mentions, Capped Entity Mentions, `fields` | 2026-12-04 |
+| [1034](1034-read-paging-and-response-size-guard.md) | Read Paging and a Reply-Size Guard | 2026-12-05 |
+| [1039](1039-detached-ingest-jobs.md) | Detached Ingest Jobs: `knowledge_process_batch` with `detach`, `knowledge_job_status`, `knowledge_job_cancel` | 2026-12-07 |
+| [1041](1041-entity-context-read.md) | `knowledge_entity_context`: One LLM-Free Read of an Entity | 2026-12-07 |
+| [1042](1042-opt-in-loopback-tcp-listener-token-auth.md) | Opt-in Loopback TCP Listener with Token Authentication | 2026-12-07 |
+| [1054](1054-passage-search-excludes-superseded-by-default.md) | Passage Search Excludes Superseded Episodes by Default | 2026-12-08 |
+| [1055](1055-document-mode-adopts-docless-chunk-rows.md) | Document Mode Adopts Doc-less Chunk-Mode Episodes by Source Identity | 2026-12-08 |
+| [1080](1080-refuse-non-ascii-database-paths-on-windows.md) | Refuse a Non-ASCII Database Path on Windows | 2026-12-30 |
+| [1087](1087-neutralise-old-extension-log-records.md) | Stop lbug's Log Replay Loading Another Version's Extensions | 2026-12-31 |
+| [1088](1088-set-database-files-aside-and-recover-a-frozen-log-without-its-shadow.md) | Set Database Files Aside, Never Delete Them, and Recover a Frozen Log Without Its Shadow File | 2026-12-31 |
 
 ## Historical numbering
 

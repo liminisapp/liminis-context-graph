@@ -3,14 +3,23 @@
 # Place this file at .lcg/ontology.yaml in your workspace root.
 # Restart the liminis-context-graph service to pick up changes.
 #
-# Reference: docs/examples/ontology.example.yaml
+# This example is deliberately short. docs/ontology.md is the reference and wins wherever the
+# two disagree. Optional fields this example does NOT show (see docs/ontology.md):
+#   relation types: keywords, literal_object, literal_target, extract: false
+#   entity types:   identity, extract: false
+#   per-group ontologies (a separate file per group; see "Per-group ontologies")
 
-# mode: open | strict
+# mode: open | strict   (docs/ontology.md, "Modes")
 #
 # open (default):  Declared types are preferred; the LLM may invent new types
 #                  for entities/relationships that clearly don't fit any listed type.
-# strict:          Only declared types are used. Entities and edges that don't
-#                  match a declared type are dropped post-extraction (server-side gate).
+# strict:          The extraction prompt tells the model to use only the declared vocabulary.
+#                  Nothing is dropped for its type alone: an entity whose type isn't declared
+#                  is kept as Unclassified (original type preserved in its attributes, ADR-0312);
+#                  a declared relation alias is normalized to its canonical name, and any other
+#                  out-of-vocabulary relation is kept as UNCLASSIFIED (original label preserved
+#                  in its attributes, ADR-0310). Edges can still be dropped for unrelated reasons
+#                  (self-referential, unresolvable endpoint).
 mode: strict
 
 # entity_types: the node labels the LLM should assign.
@@ -24,6 +33,7 @@ mode: strict
 # Undeclared parents and cycles are handled gracefully (warning + degrade).
 entity_types:
   - name: Person
+    short_name_resolution: true   # optional: merge "Dana" into "Dana Whitfield" within one episode
     description: >
       A human individual, including researchers, authors, and collaborators.
       Not an organization or a role title.
@@ -55,15 +65,28 @@ entity_types:
 
 # relation_types: the edge labels the LLM should assign.
 # Each entry: name (required) + description (optional) +
-#             source_type/target_type (optional signature constraint).
+#             source_type/target_type (optional signature constraint) +
+#             aliases / inverse_aliases / symmetric (optional, shown below).
 # Names are normalized to SCREAMING_SNAKE_CASE at load time.
-# Signature constraints are informational in v1 (strict-mode edge filtering
-# requires ExtractedEdge.relation_type from issue #82).
+#
+# Signatures are enforced at ingest in BOTH modes, and rendered in the extraction prompt
+# (docs/ontology.md, "Edge direction"). source_type/target_type take a name or a list, and a
+# type matches if it or one of its declared ancestors is listed. Once both endpoint types are
+# known: an edge that fits as extracted is stored as is; one that fits only when reversed is
+# swapped (counted in edges_swapped); one that fits neither way is stored unchanged with
+# signature_mismatch: true. Signatures never drop an edge.
+#
+# aliases:         alternate spellings normalized to this relation's canonical name.
+# inverse_aliases: names that read the relation the other way; they resolve to the canonical
+#                  type with source and target swapped.
+# symmetric:       endpoint order carries no meaning; never checked or swapped.
 relation_types:
   - name: AUTHORED
     description: A person wrote or co-authored a paper.
     source_type: Person
-    target_type: Paper
+    target_type: [Paper, Preprint]       # a name or a list
+    aliases: [WROTE]
+    inverse_aliases: [AUTHORED_BY]       # "Paper AUTHORED_BY Person" is stored as "Person AUTHORED Paper"
 
   - name: AFFILIATED_WITH
     description: A person is or was employed by or a member of an organization.
@@ -77,5 +100,9 @@ relation_types:
 
   - name: CONDUCTED
     description: A person or organization ran or performed an experiment.
-    source_type: Person
+    source_type: [Person, Organization]
     target_type: Experiment
+
+  - name: COLLABORATES_WITH
+    description: Two people worked together on research.
+    symmetric: true

@@ -5,12 +5,13 @@ title: IPC & MCP Reference
 
 # IPC & MCP Reference
 
-`liminis-context-graph` serves the same graph over **two transport surfaces**, both routed
+`liminis-context-graph` serves the same graph over **three transport surfaces**, all routed
 through the same core dispatch in
 [`crates/core/src/handlers.rs`](https://github.com/liminisapp/liminis-context-graph/blob/main/crates/core/src/handlers.rs) —
 no graph logic is duplicated between them:
 
 - **JSON-RPC 2.0 over a local socket** (default). Newline-delimited requests/responses over `.lcg/service.sock` — a Unix domain socket on macOS/Linux, a named pipe on Windows (see [Windows: named pipe](#windows-named-pipe)).
+- **The same JSON-RPC over an opt-in loopback TCP listener** (`--listen-tcp`, macOS and Linux), beside the socket, for clients that cannot open it — chiefly sandboxed macOS apps. Every TCP connection must first authenticate with a token (see [Loopback TCP](#loopback-tcp-issue-1042)).
 - **[Model Context Protocol](https://modelcontextprotocol.io) over stdin/stdout** (`--mcp-stdio`). Any MCP client — Claude Code, Claude Desktop, other agents — can query and mutate the graph directly.
 
 ### Windows: named pipe
@@ -41,6 +42,174 @@ with open(endpoint, "r+b", buffering=0) as pipe:
 ```
 
 In Node, `net.createConnection(endpoint)` accepts the pipe name directly.
+
+### Loopback TCP (issue #1042)
+
+The macOS App Sandbox refuses `connect()` to a Unix socket outside the app's container, and no
+entitlement lifts that, so a sandboxed app (and any helper it spawns) cannot reach the socket. For
+those clients the service can also serve the identical newline-delimited JSON-RPC on a **loopback
+TCP port**, beside the socket, with a token in place of the socket's filesystem permission check
+([ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md)). It is **off by default**; with it
+off nothing is bound and no file is created.
+
+- **Enable it** with `--listen-tcp <ip>:<port>` or `LCG_LISTEN_TCP` (the flag wins). Only a
+  loopback IP literal is accepted — any address in `127.0.0.0/8`, or `[::1]`; port `0` picks a free
+  port. A wildcard (`0.0.0.0`, `[::]`), any other address, an IPv4-mapped address
+  (`[::ffff:127.0.0.1]`), a hostname (`localhost` is not resolved), a missing port or an empty value
+  fails startup naming the setting, before anything is bound. So does a port already in use. Not
+  available on Windows (startup error) or with `--mcp-stdio` (CLI error). See
+  [Configuration](configuration.md#cli-flags).
+- **Readiness** is the socket's: the listener is bound before the database opens, so
+  `health_check` and the recovery methods are reachable over TCP while the service is degraded.
+- **Token file.** At start the service reads the token from `.lcg/service.token` (beside the
+  socket; set another path with `--tcp-token-file` / `LCG_TCP_TOKEN_FILE`), or creates the file
+  with mode `0600` and 32 random bytes as 64 hex characters if it is absent. A file that is a
+  symlink, not a regular file, owned by another user, readable or writable by group or others,
+  empty or malformed is **refused at startup** (never tightened); the error names the file and,
+  for a loose mode, the mode and `chmod 600`. A token is 32–256 characters from
+  `A–Z a–z 0–9 . _ ~ + / = -`; trailing whitespace (a newline) is ignored.
+- **Endpoint file.** Once bound, the service writes `.lcg/service.tcp.json` (the socket path with
+  its extension replaced by `tcp.json`) — never the token:
+
+  ```json
+  {"transport": "tcp", "address": "127.0.0.1", "port": 54321,
+   "token_file": "/Users/me/.lcg/service.token", "pid": 4242, "version": "0.24.2"}
+  ```
+
+  `token_file` is absolute. The file is removed on a graceful shutdown (and kept if a newer
+  instance has rewritten it); a crash can leave it stale, so treat it as a hint: a stale port gives
+  connection-refused, or, if another process now owns it, a peer that cannot prove it holds the
+  token. That peer learns nothing about the token from the handshake below, and cannot complete
+  it: a client that checks the server's proof sends it no request. Because both proofs cover the
+  port, this holds even if the peer relays the handshake to the real service on its new port; the
+  service refuses a proof made for the old port with `auth_failed`. Still, re-read the endpoint
+  file before every dial rather than reusing an old port (see
+  [the threat model](operations.md#loopback-tcp-listener-threat-model)). It is unrelated to
+  Windows' `.lcg/service.endpoint`, which holds a pipe name. While one instance is live (its pid
+  is running and its port answers), a second instance with the same socket path refuses to start,
+  whatever port it asks for. So the file, and the socket beside it, are never taken over. The
+  "port answers" check is a real connection that closes without authenticating, so each refused
+  second start shows up once in the live instance's refusal log (usually as `closed_before_auth`).
+
+**Authenticating (mutual challenge-response).** The token never crosses the connection. Each side
+proves it holds the token with HMAC-SHA256 over the service's port and two fresh nonces, so a
+client can tell the real service from a process that took over its port (even one relaying to
+the service on another port), and a captured proof is useless on a later connection.
+
+1. **Greeting.** On accept, the server sends a notification carrying a fresh random 32-byte nonce:
+
+   ```json
+   {"jsonrpc": "2.0", "method": "auth_challenge", "params": {"server_nonce": "<64 hex chars>"}}
+   ```
+
+2. **Client proof.** The client's **first line** must be `auth`, carrying its own fresh random
+   32-byte nonce and its proof:
+
+   ```json
+   {"jsonrpc": "2.0", "id": 1, "method": "auth",
+    "params": {"client_nonce": "<64 hex chars>", "proof": "<64 hex chars>"}}
+   ```
+
+   `proof = HMAC-SHA256(key = token, msg = "lcg-tcp-client" || port || server_nonce || client_nonce)`.
+
+3. **Server proof.** The server checks the proof in constant time, then replies:
+
+   ```json
+   {"jsonrpc": "2.0", "id": 1, "result": {"authenticated": true, "server_proof": "<64 hex chars>"}}
+   ```
+
+   `server_proof = HMAC-SHA256(key = token, msg = "lcg-tcp-server" || port || client_nonce || server_nonce)`.
+
+   `port` is the service's TCP port as 2 bytes, big-endian (port 44100 is `ac 44`). The client
+   uses **the port it dialled**; the server uses **its own bound port**, never the client's. A
+   proof made for any other port is refused with `auth_failed`.
+
+4. **Client check.** The client checks `server_proof` in constant time **before sending any
+   request**. If the greeting is missing or malformed, or `server_proof` is missing or wrong, the
+   client closes the connection: the peer is not the lcg service holding this token.
+
+How the values are encoded:
+- **Key:** the token's UTF-8 bytes, as read from the token file with trailing whitespace removed.
+- **Nonces:** the raw 32 bytes of each, not their hex, are concatenated after the ASCII label.
+- **Proofs and nonces on the wire:** lower-case hex; the server also accepts upper case.
+
+Both labels are 14 bytes and both nonces exactly 32, so the message is unambiguous. The labels
+differ, so neither side's proof can be reflected back as the other's.
+
+From then on the connection is exactly a socket connection: every method, streaming,
+cancel-on-disconnect, deadlines and the request-line limit, and every service-wide policy
+(`--writable-groups` and its cypher refusal). Anything else on the first line is refused, the reply
+(where one can be written) is followed by closing the connection, and no method runs:
+
+| First line | Code | `error.data.reason` | Reply |
+|---|---|---|---|
+| Any other method, invalid JSON, a non-JSON line such as `GET / HTTP/1.1`, a JSON value that is not an object, or a line over 4096 bytes | `-32008` | `auth_required` | written, with the request's `id` if it is a string or number, else `null` |
+| `method: "auth"` whose `params.proof` is wrong, or whose `params.client_nonce` or `params.proof` is missing or not 64 hex characters. This includes the plain `{"token": …}` form, which is not accepted | `-32009` | `auth_failed` | written, with the request's `id`; no `server_proof` |
+| Not valid UTF-8 | — | `auth_required` (logged) | none; closed |
+| No complete line within 10 s of accept | — | `auth_timeout` (logged) | none; closed |
+
+The messages are fixed strings: nothing from the client's line is echoed but its `id`. Each
+refusal is logged as `tcp connection from <peer> refused: <reason>` (also `closed_before_auth`, for
+a client that disconnects without sending a line), never with the token. These lines are
+rate-limited to 10 per 10 s; beyond that, refusals are counted by reason and reported in one
+summary line at the first refusal of a later window (counts are not flushed otherwise, so a
+flood followed by silence is logged only up to the limit). A request sent in the same
+write as the `auth` line is kept and served after it, but a client that does this has sent the
+request before checking `server_proof`, so a well-behaved client waits for the reply first. A
+request sent behind a refused line is never run.
+
+**Pre-auth bounds.** The greeting write and the client's first line share one **10 s** bound from
+accept, so a peer that never reads cannot hold the connection open by stalling the greeting. The
+first line may be at most **4096 bytes** (far below `LCG_REQUEST_MAX_BYTES`). At most **64**
+connections may be awaiting authentication at once; a connection beyond that is closed at accept
+and logged as `auth_backlog`. These are constants, not settings. Once authenticated there is no
+idle timeout, as on the socket.
+
+**`auth` is a no-op elsewhere.** A second `auth` on an authenticated connection, and `auth` on the
+socket or named pipe, answers `{"authenticated": true}` without looking at its params. There is no
+greeting and no `server_proof` there, so a connection can never de-authenticate. The socket never
+requires it: its filesystem permissions already authenticate the server. `auth` and the greeting
+are handled by the connection layer, not the dispatcher, so neither is listed in
+`knowledge_capabilities.methods`; detect the listener with the `tcp_listener` feature.
+
+**No scopes, no TLS.** An authenticated TCP connection has the socket's full method surface (the
+socket has no scopes either); for read-only access go through an MCP helper with `--scope=read`
+(attached mode reaches TCP too: `--connect tcp://…`, see [Flags](#flags)). Traffic never leaves
+loopback and the token never crosses the connection, so there is no TLS. Requests after the
+handshake are not encrypted or MAC'd: the handshake authenticates the peer, not each message. The
+threat model and token rotation are in [Operations](operations.md#loopback-tcp-listener-threat-model).
+
+```python
+import hashlib, hmac, json, secrets, socket
+
+ep = json.load(open(".lcg/service.tcp.json"))
+key = open(ep["token_file"]).read().rstrip().encode()
+
+port = ep["port"].to_bytes(2, "big")  # the port dialled, bound into both proofs
+
+def mac(label, a, b):
+    return hmac.new(key, label + port + a + b, hashlib.sha256).digest()
+
+with socket.create_connection((ep["address"], ep["port"])) as s:
+    f = s.makefile("rw")
+    greeting = json.loads(f.readline())
+    assert greeting["method"] == "auth_challenge"
+    server_nonce = bytes.fromhex(greeting["params"]["server_nonce"])
+    client_nonce = secrets.token_bytes(32)
+    proof = mac(b"lcg-tcp-client", server_nonce, client_nonce)
+    f.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {
+        "client_nonce": client_nonce.hex(), "proof": proof.hex()}}) + "\n")
+    f.flush()
+    reply = json.loads(f.readline())
+    if "error" in reply:  # -32009 auth_failed: wrong token
+        raise PermissionError(reply["error"]["message"])
+    expected = mac(b"lcg-tcp-server", client_nonce, server_nonce)
+    if not hmac.compare_digest(bytes.fromhex(reply["result"].get("server_proof", "")), expected):
+        raise ConnectionError("endpoint is not the lcg service holding this token")
+    f.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "health_check", "params": {}}) + "\n")
+    f.flush()
+    print(json.loads(f.readline()))
+```
 
 ### Connections, concurrency and timeouts (issue #861)
 
@@ -91,6 +260,10 @@ not cancelled on disconnect and run to completion as before.
   no longer receive: Python's `socket.close()` after a timeout is the case this exists for), and
   it keeps checking while the request runs, so a client that half-closes and later closes fully
   is cancelled then. On a Windows named pipe there is no half-close: EOF means the client closed.
+  **Over loopback TCP there is no half-close either**: TCP cannot tell `close()` from
+  `shutdown(SHUT_WR)` without writing, so read EOF on a TCP connection cancels the in-flight
+  request. A TCP client must keep its write side open until it has read the response
+  ([ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md)).
   A socket read error while the request runs is treated as a disconnect. (A pipelined line that
   is not valid UTF-8 is not: the in-flight request finishes and is answered, then the connection
   closes.)
@@ -118,11 +291,11 @@ If you time out on the client side instead, close the connection and retry on a 
   still safe: an identical resubmission is a no-op (`unchanged_noop`, issue #858) that returns the
   existing episode, and a changed one supersedes it as usual.
 
-## IPC methods (62)
+## IPC methods (65)
 
-The socket dispatch handles **62 methods**: 61 `knowledge_*` methods plus `health_check`.
+The socket dispatch handles **65 methods**: 64 `knowledge_*` methods plus `health_check`.
 `health_check` is the one method not prefixed `knowledge_*`, and it is the reason the IPC
-surface (62) and the MCP tool registry (61, below) differ by exactly one — `health_check` is
+surface (65) and the MCP tool registry (64, below) differ by exactly one — `health_check` is
 not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy` /
 `ready_for_reads` semantics they would otherwise look for are in the
 [Health check contract](#health-check-contract) below
@@ -132,13 +305,13 @@ not exposed as an MCP tool. MCP clients have no health tool; the `ok` / `healthy
 |----------|---------|
 | Health | `health_check` |
 | Capabilities | `knowledge_capabilities` |
-| Status | `knowledge_status`, `knowledge_rebuild_status` |
-| Ingestion | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_add_episode` |
+| Status | `knowledge_status`, `knowledge_rebuild_status`, `knowledge_job_status` |
+| Ingestion | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_job_cancel`, `knowledge_add_episode` |
 | Document chunking (read-only) | `knowledge_preview_chunks` |
 | Direct assertion | `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | Search | `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_search_passages`, `knowledge_query_cypher` |
 | Typed walk (read-only) | `knowledge_get_ontology`, `knowledge_walk` |
-| Graph reads | `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_get_entities_by_source` |
+| Graph reads | `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_entity_context`, `knowledge_get_entities_by_source` |
 | Correction reads | `knowledge_get_correction_changes`, `knowledge_get_affected_work` |
 | Notebook health | `knowledge_lint` |
 | Deletion | `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_delete_by_group`, `knowledge_clear_all` |
@@ -252,20 +425,23 @@ during a rebuild and under any `--writable-groups` policy.
 ```json
 {"server_version": "0.24.2", "protocol_version": 1,
  "features": ["belief_aware_passages", "cancel_on_disconnect", "chunk_join_inflight",
-              "chunk_progress", "chunk_supersede", "delete_orphan_prune",
+              "chunk_progress", "chunk_supersede", "delete_orphan_prune", "detached_batch",
               "document_max_bytes_env", "document_resume_partial", "edge_provenance_descriptions",
               "embedding_profiles",
-              "entity_aliases", "entity_provenance", "episode_source_fields", "exact_source_match",
+              "entity_aliases", "entity_context", "entity_provenance", "episode_source_fields", "exact_source_match",
               "group_statement_collapse", "hybrid_passage_search", "implicit_default_group_warning", "lean_reads", "lint",
               "literal_object_edges", "literal_object_repoint", "move_document", "ontology_edge_direction", "ontology_hash",
               "ordered_ingest", "origin", "passage_expansion", "passage_legs", "passage_query_variants",
-              "passage_rerank", "process_deadline", "process_document", "ready_for_reads",
+              "passage_rerank", "passages_exclude_superseded", "process_deadline", "process_document", "read_paging", "ready_for_reads",
               "reprocess_partial_failure", "request_size_limits", "retire_document", "search_min_score_env",
               "short_name_resolution", "short_name_resolution_document", "status_episode_breakdown", "strict_params",
-              "test_providers", "unchanged_noop",
+              "tcp_listener", "test_providers", "unchanged_noop",
               "unknown_method_degraded", "unknown_params_warnings", "walk", "walk_provenance",
               "writable_groups", "zero_vector_record"],
- "methods": ["health_check", "knowledge_add_episode", "…"]}
+ "methods": ["health_check", "knowledge_add_episode", "…"],
+ "limits": {"response_max_bytes": 16777216, "response_max_bytes_setting": "LCG_RESPONSE_MAX_BYTES",
+            "row_ceiling": null, "max_page_size": 10000,
+            "default_page_size": {"knowledge_list_relationships": 1000, "knowledge_get_entity_neighbors": 50, "…": 0}}}
 ```
 
 | Field | Meaning |
@@ -273,6 +449,7 @@ during a rebuild and under any `--writable-groups` policy.
 | `server_version` | The crate version, exactly as `--version` and MCP `initialize` report it (no `v` prefix; pre-release suffixes kept). |
 | `protocol_version` | Integer, `1` today. Bumped **only** on a breaking change to the socket protocol (a removed or renamed method, a changed default scope or response semantics). A new method, field or feature does not bump it. Compare it for compatibility; do not infer features from it. |
 | `features` | Sorted, duplicate-free `lower_snake_case` strings, one per capability. Append-only: a string is never renamed or removed once shipped. Test for the one you need; **ignore strings you do not recognise**. |
+| `limits` | The read limits in force (feature `read_paging`). `response_max_bytes` is the byte ceiling on any read reply (`LCG_RESPONSE_MAX_BYTES`, default 16 MiB; named in `response_max_bytes_setting`). `row_ceiling` is always `null`: the page size is the row bound. `max_page_size` is the largest `num_results` a paged call accepts (a larger value is clamped), and `default_page_size` gives the default `num_results` of each read that takes it as its page size and clamps it (the seven #1034 reads); `knowledge_get_episodes` (`last_n`) and `knowledge_list_entities` size their pages with their own parameters, are not clamped and are not listed. Absent on a server without `read_paging`. |
 | `methods` | Sorted, duplicate-free names of every IPC method the dispatcher accepts, including `health_check` and `knowledge_capabilities`. It lists a method even if a particular call would currently be refused (degraded mode, write policy). |
 
 **Old servers.** A server that predates this method answers `knowledge_capabilities` with its
@@ -294,11 +471,13 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `chunk_progress` | #861 ([ADR-0861](adr/0861-process-chunk-progress-and-cancel-on-disconnect.md)) | `knowledge_process_chunk` streams `embed`, `extract` and `commit` progress frames when given a `_progress_token`. |
 | `chunk_supersede` | closest known origin: #785 ([ADR-0292](adr/0292-chunk-ingest-never-supersedes-unattributed-episodes.md)); seeded by #854 | Chunk ingest can supersede earlier episodes of the same document. |
 | `delete_orphan_prune` | #859 ([ADR-0859](adr/0859-retire-document-and-orphan-reporting.md)) | `knowledge_delete_by_source` and `knowledge_delete_chunk_episode` report `orphaned_entity_uuids`, `orphaned_entity_count`, `pruned_entity_count` and `pruned_edge_count`, and accept `prune_orphans: true`. |
+| `detached_batch` | #1039 ([ADR-1039](adr/1039-detached-ingest-jobs.md)) | `knowledge_process_batch` accepts `detach: true`: it validates the whole request, returns `{job_id, total}` at once and runs the batch in the background, so a disconnect does not cancel it. `knowledge_job_status` (read) and `knowledge_job_cancel` (write) read and stop the job; `health_check` and `knowledge_status` report a running ingest job. See [Detached batches](#detached-batches-issue-1039-feature-detached_batch). |
 | `document_max_bytes_env` | #862 ([ADR-0862](adr/0862-document-max-bytes-strict-2mib-default.md)) | `knowledge_process_document` accepts documents up to a 2 MiB default that the operator can change with `LCG_DOCUMENT_MAX_BYTES`, validated strictly at startup. The configured value is not exposed. |
 | `document_resume_partial` | #998 ([ADR-0998](adr/0998-resume-partial-document-ingest.md)) | A `partial: true` `deadline_exceeded` from `knowledge_process_document` is resumable: resubmitting the same document adopts the units the abandoned attempt already extracted (no extractor call) and the commit reclaims the pending rows it did not adopt. The success result carries `units_adopted` and `units_reclaimed`; the `-32006` `error.data` carries `units_done` and `units_remaining`; the `chunked` progress frame carries `units_adopted`. Nullable `Episodic.extraction_fingerprint` column, no backfill. |
 | `edge_provenance_descriptions` | #960 | `knowledge_list_relationships` and `knowledge_get_entity_neighbors` return `episodes` (the producing episodes) and `episode_source_descriptions`, index-aligned with it, on every edge that has one. `episode_uuids` and `source_descriptions` remain endpoint mentions. |
 | `embedding_profiles` | #790 ([ADR-0790](adr/0790-embedder-roles-and-instruction-profiles.md)) | Embed calls carry a query or document role, and the operator can choose role prefixes with `LCG_EMBEDDING_PROFILE` (and the prefix overrides). `knowledge_status` reports `embedding_instructions` and `embedding_doc_prefix`. The configured profile is not exposed here. |
 | `entity_aliases` | #959 ([ADR-0959](adr/0959-entity-aliases.md)) | Entities carry `aliases` (alternative names). `knowledge_assert_entity` accepts `aliases`; `knowledge_merge_entities` and `same_as` corrections record the merged-away name (a short-name merge records no alias); the exact-match step of entity resolution also matches aliases (same group and kind, case-insensitive). `knowledge_process_chunk` reports `dedup_paths.alias` and `dedup_paths.alias_ambiguous`. Ships as a minor release with a storage migration. |
+| `entity_context` | #1041 ([ADR-1041](adr/1041-entity-context-read.md)) | `knowledge_entity_context` returns an entity, its newest live mentioning-episode excerpts, its top facts and their neighbours in one LLM-free read, with per-list `counts`, `truncated` and `next` hints ([details](#one-entity-in-one-call-knowledge_entity_context-issue-1041-feature-entity_context)). Additive; no storage change. |
 | `entity_provenance` | #857 ([ADR-0857](adr/0857-find-entities-episode-provenance.md)) | `knowledge_find_entities` can return episode provenance, and `knowledge_get_episodes` can filter by `uuids`. |
 | `episode_source_fields` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | Episodes carry stored `source_file` and `chunk_id`. Independent of `exact_source_match`. |
 | `exact_source_match` | #853 ([ADR-0853](adr/0853-episode-source-identity-and-exact-source-matching.md)) | `knowledge_delete_by_source` matches the source exactly, with the safe legacy rule for episodes that predate stored source fields. |
@@ -318,8 +497,10 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `passage_legs` | #871 | Hybrid passage results carry `legs` (per-leg evidence). Present on hybrid results only; absent or null in other modes. |
 | `passage_query_variants` | #802 ([ADR-0802](adr/0802-caller-supplied-query-variants-weighted-rrf.md)) | `knowledge_search_passages` accepts `queries` (caller-written variants of `query`, fused by weighted RRF), and each passage then carries `matched_queries`. |
 | `passage_rerank` | #796 ([ADR-0796](adr/0796-passage-rerank-and-query-expansion.md)) | `knowledge_search_passages` accepts `rerank` and `rerank_candidates`. Whether the stage runs depends on the operator's reranker configuration; each call reports it with `applied`. |
+| `passages_exclude_superseded` | #1054 ([ADR-1054](adr/1054-passage-search-excludes-superseded-by-default.md)) | `knowledge_search_passages` leaves out passages whose episode is no longer believed (a revised chunk's old text, a retired or replaced document, an uncommitted document revision) in every mode, and accepts `include_superseded: true` to return them. Every passage carries `belief`; a superseded one also carries `superseded_at`, `superseded_by` and `supersession_reason`. **Default results change.** |
 | `process_deadline` | #914 ([ADR-0914](adr/0914-process-deadline-and-inflight-join.md)) | `knowledge_process_chunk` and `knowledge_process_document` accept `deadline_ms`; a request that cannot reach commit in time returns error code `-32006` with `reason: "deadline_exceeded"` and writes nothing, and a deadline that passes once commit has started marks the completed result with `deadline_exceeded: true`. |
 | `process_document` | #785 | `knowledge_process_document` document mode. |
+| `read_paging` | #1034 ([ADR-1034](adr/1034-read-paging-and-response-size-guard.md)) | Seven reads (`knowledge_list_relationships`, `knowledge_get_edges_by_group`, `knowledge_get_nodes_by_group`, `knowledge_get_entity_neighbors`, `knowledge_walk`, `knowledge_find_relationships`, `knowledge_find_entities`) take a `cursor` and return `next_cursor`; `knowledge_list_relationships` takes filters; and every read reply is held under `LCG_RESPONSE_MAX_BYTES` (a pageable read is cut with `truncated: true`, any other fails with `response_too_large`, `-32007`). `knowledge_capabilities` reports the values in force under `limits`. See [Read paging and the reply-size guard](#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging). |
 | `ready_for_reads` | #809, #855 ([ADR-0855](adr/0855-health-check-ready-for-reads.md)) | `health_check` carries `ready_for_reads`, present in every state. |
 | `reprocess_partial_failure` | #936 ([ADR-0936](adr/0936-classify-truncation-recovery.md)) | `knowledge_reprocess_entity_types` and `knowledge_reprocess_relation_types` report `failed_batches` and `failed_count` on every success-shaped response (`0` when nothing failed). `success: true` can therefore mean a **partial** run: classification batches that fail (truncated output, provider error) are left unchanged while the other batches are applied or planned, and `success: false` is returned only when every batch fails. Clients that need a complete run check `failed_count == 0`. |
 | `request_size_limits` | #293 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md)) | The socket and named-pipe transport refuses a request line over `LCG_REQUEST_MAX_BYTES` (default 16 MiB) with error `-32005` and a null `id`, and `knowledge_process_chunk` refuses a `chunk_text` over `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) with `chunk_text_too_large`. The configured values are not exposed. See [Request limits](#request-limits). |
@@ -329,6 +510,7 @@ by #885 name capabilities that were added in 0.20.0 without one.
 | `short_name_resolution_document` | #973 ([ADR-0973](adr/0973-document-scoped-short-name-resolution.md)) | The short-name rule also applies across the episodes of one document: with a `doc_id`, a first-name mention resolves to the one same-type entity, mentioned by a live episode of the same document, whose name it is a strict whole-token prefix of (forward references only; no alias is recorded). `knowledge_process_chunk` and `knowledge_process_document` report `dedup_paths.short_name_document`; two or more qualifying full names count in `dedup_paths.short_name_ambiguous` instead. No storage migration. |
 | `status_episode_breakdown` | #884 ([ADR-0884](adr/0884-status-episode-breakdown-opt-in.md)) | `knowledge_status` can report a per-group live/superseded episode breakdown. |
 | `strict_params` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A request carrying `"_strict": true` is rejected with `-32602` (`data.reason: "unknown_params"`) when it has a top-level param the method does not read, before any side effect. `_strict` must be a JSON boolean; any other value is `-32602` with `data.reason: "invalid_strict"`. |
+| `tcp_listener` | #1042 ([ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md)) | This build supports the opt-in loopback TCP listener (`--listen-tcp`) with token authentication; see [Loopback TCP](#loopback-tcp-issue-1042). Reported whether or not the listener is enabled. Absent on Windows builds, which have no TCP listener. |
 | `test_providers` | #851 ([ADR-0851](adr/0851-test-providers-mode.md)) | This build supports the built-in deterministic `--embedder test` / `--extractor test` mode. It does not mean the mode is active; the active providers are visible in `providers`. |
 | `unchanged_noop` | #858 ([ADR-0858](adr/0858-unchanged-chunk-resubmission-noop.md)) | Resubmitting an unchanged chunk is a no-op reported with status `unchanged`. |
 | `unknown_method_degraded` | #937 ([ADR-0937](adr/0937-publish-params-and-result-schemas-for-every-method.md)) | A method lcg does not have answers `Method not found: <name>` (`-32000`) in degraded mode as well; the method-existence check runs before the degraded guard. Before, such a call answered `DbUnavailable` (`-32001`). Existing methods keep their degraded behaviour. |
@@ -347,7 +529,11 @@ by #885 name capabilities that were added in 0.20.0 without one.
   for a client to detect: `knowledge_walk` reaching an answer through a sibling edge (#912),
   `knowledge_dump_wal` keeping uuid-less MENTIONS edges (#882), the pending-revision liveness of
   `find_entities` provenance and support counts (#883), the D1 identity-removal check with a missing
-  stamp (#778), and dropping extracted entities named after the episode's own source ID (#824).
+  stamp (#778), dropping extracted entities named after the episode's own source ID (#824),
+  a document revision superseding doc-less chunk-mode episodes of the same source (#1055; the
+  documented ADR-0785 transition now also covers rows written without `doc_id`, reported in the
+  existing `mode_transition_superseded_episode_uuids`), and decoding a string-encoded
+  `entities`/`edges` array from the model instead of failing the unit (#1056).
 - **Concurrent summary consolidation** (#1012, [ADR-1012](adr/1012-concurrent-consolidation-of-distinct-entities.md)):
   the graph and every request are the same as before, so there is no behaviour for a client to
   detect. The setting is visible as `knowledge_status.consolidation_concurrency`.
@@ -355,7 +541,10 @@ by #885 name capabilities that were added in 0.20.0 without one.
   it is an operator setting with no new socket behaviour for a client to branch on. A call that
   used to fail on a 429 or a dropped connection now succeeds after retries. Operators see it in the
   `llm_retry` telemetry event.
-- **`lcg-eval` changes** (#821, #847, #872, #881's eval checks, #900, #907) and the published
+- **`knowledge_recover` no longer restarts the service** (#1088, [ADR-1088](adr/1088-set-database-files-aside-and-recover-a-frozen-log-without-its-shadow.md)):
+  `restart_required` keeps its place and type and is always `false`, so a client that branches on it
+  already does the right thing.
+- **`lcg-eval` changes** (#821, #847, #872, #881's eval checks, #900, #907, #915, #1010, #1031) and the published
   response schemas (#852) are not socket capabilities.
 
 ### Health check contract
@@ -391,7 +580,13 @@ should use `ok` for liveness and `ready_for_reads` for read availability.
               "wal_files_total": 12, "elapsed_seconds": 91.4}}
 ```
 
-`progress` uses the same values as `knowledge_rebuild_status`. For any other writer the response
+`progress` uses the same values as `knowledge_rebuild_status`. While a **detached ingest job**
+([`knowledge_process_batch` with `detach: true`](#detached-batches-issue-1039-feature-detached_batch))
+runs, the state is `busy` with `activity: "ingesting"`, the job's `job_id`, and
+`progress: {"done": 212, "total": 1000, "elapsed_seconds": 842.7}` (`done` counts entries released in
+list order). It is reported even while the job is only extracting and the write lock is free. `ok`
+and `ready_for_reads` stay `true`, so a supervisor must not restart the service for it. If a rebuild
+and an ingest job both run, the one that started first is reported. For any other writer the response
 is `{"ok": true, "healthy": false, "state": "busy", "ready_for_reads": true, "activity": "writing"}`
 with no `job_id` or `progress`. The busy path never connects to or queries the database.
 
@@ -401,6 +596,10 @@ Every `health_check` response, in every state, also carries `server_version` and
 
 Notes:
 
+- `healthy: false` for the whole of a detached job (which can last hours) is deliberate and follows
+  ADR-0628/0855: the job is a writer. Pollers that gate on `healthy` before sending writes keep
+  waiting; liveness probes use `ok`. `knowledge_status` carries the same `activity`, `job_id` and
+  `progress` while a rebuild or ingest job runs, and none of them otherwise.
 - `busy` means "a write is pending **or** in progress": a writer queued behind readers also makes
   the lock unavailable, so an otherwise idle service can briefly report `busy`.
 - Batched passes ([ADR-0030](adr/0030-batched-write-lock-for-long-running-passes.md)) release the
@@ -417,6 +616,8 @@ Notes:
 
 ### Request limits
 
+(The mirror image, a ceiling on **replies**, is in [Read paging and the reply-size guard](#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging).)
+
 Two size limits protect the service from a request it should not have to buffer or process
 ([ADR-0293](adr/0293-request-line-limit-and-chunk-cap.md), #293). Both are operator settings,
 validated once at startup; a client cannot change them. Their defaults, maxima and value grammar
@@ -425,7 +626,8 @@ are in [Configuration](configuration.md#environment-variables). Detect them with
 
 | Limit | Setting | Applies to |
 |-------|---------|------------|
-| Request line | `LCG_REQUEST_MAX_BYTES` (default 16 MiB) | every method on the socket / named pipe, including `--connect` attached clients (not `--mcp-stdio`) |
+| Request line | `LCG_REQUEST_MAX_BYTES` (default 16 MiB) | every method on the socket / named pipe / loopback TCP, including `--connect` attached clients (not `--mcp-stdio`) |
+| First line before authentication | 4096 bytes (fixed) | loopback TCP only; over it the connection is refused (`-32008`) and closed, see [Loopback TCP](#loopback-tcp-issue-1042) |
 | `chunk_text` | `LCG_CHUNK_TEXT_MAX_BYTES` (default 512 KiB) | `knowledge_process_chunk` |
 
 **Request line.** The limit is on the bytes of one request line before its `\n`; the terminator does
@@ -641,6 +843,8 @@ the complete list of service flags.
 | `--mcp-stdio` | Starts the MCP server over stdin/stdout instead of binding the Unix socket. |
 | `--scope=<list>` | Comma-separated list of scopes to advertise in `tools/list` (default `all`). See [Scopes](#scopes) below. |
 | `--connect <path>` | Attached mode: forward every `tools/call` as JSON-RPC over the given Unix socket to an already-running service, instead of opening the database directly. By default the socket is dialled lazily, on the first `tools/call` — see [DB-access modes](#db-access-modes) below. |
+| `--connect tcp://<ip>:<port>` | Attached mode over the daemon's [loopback TCP listener](#loopback-tcp-issue-1042), for a helper that cannot open the socket (a sandboxed app's). Needs `--tcp-token-file` or `LCG_TCP_TOKEN_FILE`; the same loopback-only rule as `--listen-tcp` applies, and the port must not be `0`. Not available on Windows. |
+| `--tcp-token-file <path>` | With `--connect tcp://…` only: the token file the helper authenticates with on every dial (re-read each time, so a rotation plus a daemon restart is picked up). Only the token's format is checked here; the daemon owns the mode and owner checks. |
 | `--connect-eager` | Attached mode only: dial `--connect`'s socket at startup and exit immediately if it's unreachable, restoring the behavior attached mode had before issue #575. No effect without `--connect`. |
 | `--allow-remote-close` | Attached mode only: advertise and allow `knowledge_close`, forwarding the shutdown to the remote service. No effect in standalone mode (no `--connect`). |
 
@@ -680,6 +884,18 @@ the complete list of service flags.
     10 s `heartbeat` frame. A shorter timeout drops the connection mid-ingest, and the remote
     then cancels that ingest before commit (cancel-on-disconnect, ADR-0861) instead of finishing
     it in the background as it did before.
+  - **Over loopback TCP (`--connect tcp://<ip>:<port>`, issue #1042).** Each dial — the first
+    lazy one, a redial, or `--connect-eager`'s — connects to the daemon's TCP listener and sends
+    the `auth` line first, using the token read from `--tcp-token-file` / `LCG_TCP_TOKEN_FILE` at
+    that moment. An unreadable or malformed token file, a refused token (`auth_failed`), a closed
+    connection or a timeout fails that call with an `isError` result (or, with `--connect-eager`,
+    exits) naming `tcp://<addr>` and the token file — never the token — and the next call dials
+    again. `--scope` limits the helper's tools exactly as over the socket, and the daemon's
+    `--writable-groups` applies. Use a **fixed** `--listen-tcp` port for a helper: a port-`0`
+    daemon gets a new port on each restart. One difference from the socket under the retry rule
+    below: a write to a daemon that has restarted usually succeeds on TCP (the reset arrives
+    later), so the failure surfaces while reading and that call is not retried; the next call
+    redials.
   - **Reconnect and retry.** If the connection to the remote breaks, the client transparently
     re-dials the same socket path rather than staying wedged. If the break is detected while
     writing the outgoing request — treated as safe to retry, since the write failing is the
@@ -701,8 +917,8 @@ union of all active scopes.
 
 | Scope | Methods |
 |-------|---------|
-| `read` | `knowledge_status`, `knowledge_capabilities`, `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_search_passages`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_get_ontology`, `knowledge_walk`, `knowledge_get_entities_by_source`, `knowledge_rebuild_status`, `knowledge_validate_corrections`, `knowledge_get_correction_changes`, `knowledge_get_affected_work`, `knowledge_lint`, `knowledge_preview_chunks` |
-| `write` | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_add_episode`, `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_mark_chunk_removed`, `knowledge_supersede_document`, `knowledge_move_document`, `knowledge_retire_document`, `knowledge_clear_all`, `knowledge_apply_corrections`, `knowledge_merge_entities`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reprocess_relation_types`, `knowledge_add_cross_group_edge`, `knowledge_assert_entity`, `knowledge_assert_relationship` |
+| `read` | `knowledge_status`, `knowledge_capabilities`, `knowledge_find_entities`, `knowledge_resolve_entity`, `knowledge_find_relationships`, `knowledge_get_episodes`, `knowledge_get_nodes_by_group`, `knowledge_get_edges_by_group`, `knowledge_get_edges_by_uuids`, `knowledge_search_passages`, `knowledge_list_entities`, `knowledge_list_relationships`, `knowledge_get_entity_neighbors`, `knowledge_entity_context`, `knowledge_get_ontology`, `knowledge_walk`, `knowledge_get_entities_by_source`, `knowledge_rebuild_status`, `knowledge_job_status`, `knowledge_validate_corrections`, `knowledge_get_correction_changes`, `knowledge_get_affected_work`, `knowledge_lint`, `knowledge_preview_chunks` |
+| `write` | `knowledge_process_chunk`, `knowledge_process_document`, `knowledge_process_batch`, `knowledge_job_cancel`, `knowledge_add_episode`, `knowledge_delete_episode`, `knowledge_delete_by_source`, `knowledge_delete_chunk_episode`, `knowledge_mark_chunk_removed`, `knowledge_supersede_document`, `knowledge_move_document`, `knowledge_retire_document`, `knowledge_clear_all`, `knowledge_apply_corrections`, `knowledge_merge_entities`, `knowledge_reprocess_entity_types`, `knowledge_canonicalize_relations`, `knowledge_backfill_relation_types`, `knowledge_reprocess_relation_types`, `knowledge_add_cross_group_edge`, `knowledge_assert_entity`, `knowledge_assert_relationship` |
 | `cypher` | `knowledge_query_cypher` |
 | `admin` | `knowledge_dump_wal`, `knowledge_strip_wal_embeddings`, `knowledge_prepare_checkpoint`, `knowledge_wal_mark_create`, `knowledge_wal_mark_list`, `knowledge_wal_mark_delete`, `knowledge_rebuild_from_wal`, `knowledge_recover`, `knowledge_recover_full`, `knowledge_close`, `knowledge_build_indices`, `knowledge_rebind_pointers`, `knowledge_delete_by_group`, `knowledge_backfill_summary_embeddings`, `knowledge_reembed_missing`, `knowledge_reload_ontology`, `knowledge_stamp_origin` |
 | `all` | every scope above (default) |
@@ -713,6 +929,11 @@ perform arbitrary mutations, and it bypasses the WAL-ordering and embedding inva
 structured write tools maintain. It is never implicitly included in `read`, `write`, or `admin`;
 operators must opt in explicitly (or via `all`).
 
+**Scopes belong to the MCP process.** The IPC socket has no scopes, and neither does the loopback
+TCP listener: an authenticated TCP connection can call every method a socket connection can. A
+client that should only read goes through an MCP helper started with `--scope=read`, over whichever
+transport that helper uses (`--connect <socket>` or `--connect tcp://…`).
+
 #### Per-group write allow-list
 
 `--scope` decides which *tools* a connection sees; it does not limit *which groups* a
@@ -720,8 +941,8 @@ write-capable connection may change. When one daemon holds groups with different
 layer groups hydrated from streams other parties publish, beside the group the local user
 authors — start it with `--writable-groups=<g1,g2,…>` (or `LCG_WRITABLE_GROUPS`; see
 [Configuration](configuration.md)). The list is enforced **inside the daemon**, at the one point
-every request reaches, so it holds for the IPC socket (which has no scopes at all), standalone
-`--mcp-stdio` and attached `--mcp-stdio --connect` alike. It is one list per daemon: there is no
+every request reaches, so it holds for the IPC socket (which has no scopes at all), the loopback
+TCP listener, standalone `--mcp-stdio` and attached `--mcp-stdio --connect` alike. It is one list per daemon: there is no
 per-client identity, and per-group *read* restriction is out of scope. Unset, nothing changes.
 
 The check is made against the groups a call **actually changes**, not every group it mentions:
@@ -756,6 +977,7 @@ The check is made against the groups a call **actually changes**, not every grou
 | `knowledge_recover` | **while the database is degraded: exempt**, because a degraded database must stay recoverable ([ADR-0009](adr/0009-degraded-mode-startup-recovery.md)). **While it is healthy: every group present must be listed**, like `knowledge_clear_all`, because its strategies (`restore_from_backup`, `rebuild_from_workspace_wal`, `drop_lbug_wal`) replace or rewind every group's data |
 | `knowledge_recover_full` | exempt: a no-op on a healthy database, and on a degraded one it only restores previously accepted state |
 | `knowledge_strip_wal_embeddings`, `knowledge_build_indices`, `knowledge_prepare_checkpoint`, `knowledge_dump_wal`, `knowledge_wal_mark_*`, `knowledge_close` | exempt: they touch only WAL/checkpoint files, indices or process state, never group rows |
+| `knowledge_job_cancel` | exempt: it stops a detached job whose items' groups were checked when it was submitted, and writes nothing itself |
 
 A consequence worth knowing: purging or rebuilding a listed group is refused while a non-listed
 group still holds a pointer into it — list the owner too, or remove the pointer first.
@@ -804,7 +1026,11 @@ snapshot — each also takes `group_id`, default `"liminis"`, and `_list` report
 group's marks, never an aggregate across groups), and `knowledge_recover` / `knowledge_recover_full`
 are all `admin`-scope tools — an attached client only sees them when launched with `--scope=admin`
 (or `all`). If a mutation goes wrong, this is the recovery path. See [Operations](operations.md)
-for the recovery model in full. Note the WAL replays **forward-only**, so take periodic
+for the recovery model in full. The recovery methods keep what they replace: a rebuild or restore
+moves the old database into a `<db>.set-aside-<timestamp>/` directory and a dropped log is renamed,
+never deleted, so they use disk space until an operator removes them
+([set-aside files](operations.md#set-aside-files-what-recovery-keeps-and-what-you-may-delete)).
+`restart_required` in the `knowledge_recover` result is always `false`. Note the WAL replays **forward-only**, so take periodic
 `knowledge_dump_wal` snapshots, or a lighter-weight `knowledge_wal_mark_create` named position, if
 you want restore points before large or destructive operations — a mark does not survive
 `knowledge_dump_wal`, since dump_wal renumbers sequence numbers and a copied mark's `seq` would be
@@ -993,6 +1219,69 @@ has the keys the result schema lists as always present.
 `mentions_limit: 500` (entities, up to the maximum). Detect the feature with `lean_reads` in
 `knowledge_capabilities`. Entity mention lists are now newest first on every read that fills them.
 
+### One entity in one call: `knowledge_entity_context` (issue #1041, feature `entity_context`)
+
+A client doing its own synthesis used to chain `knowledge_find_entities`, a scan of recent episodes,
+a substring match of the entity's name against their text, and one `knowledge_get_entity_neighbors`
+per seed. The substring match is wrong whenever a name is ambiguous. `knowledge_entity_context`
+(read scope) returns the exact answer in one call, from the stored `MENTIONS` edges and edge
+provenance; it makes no LLM or embedding call ([ADR-0820](adr/0820-caller-plans-walk-no-lcg-llm.md),
+[ADR-1041](adr/1041-entity-context-read.md)).
+
+| Param | Meaning |
+|---|---|
+| `entity_uuid` or `name` (+ `kind`) | Which entity. `name` resolves exactly as `knowledge_resolve_entity` (case-insensitive; ambiguous across kinds without `kind` is an error). `entity_uuid` wins when both are given; neither is invalid params. An unresolved name, an unknown uuid or an entity outside `group_ids` is `{found: false}` with empty lists, not an error. |
+| `group_ids` | Omitted: every group (a `name` is then resolved in the default group, as `knowledge_resolve_entity` does with no `group_id`). `[]`: nothing, so `found: false`. A given list scopes the excerpts, facts and neighbours too, and a `name` is tried in each group in order. |
+| `max_excerpts` / `max_facts` / `max_neighbors` | Defaults **10** / **20** / **20**, maximums **50** / **100** / **100**; larger values are clamped, `0` is allowed (an empty list that still reports its total); negative or non-integer is invalid params. |
+| `excerpt_chars` | Characters per excerpt `text`: default **400**, maximum **4000**, minimum 1. |
+| `mentions_limit` | The entity and neighbour mention cap ([lean reads](#lean-reads-capped-entity-mentions-opt-in-endpoint-mentions-fields-issue-1033-feature-lean_reads)): default 20, maximum 500. |
+| `as_of`, `believed_only` | Belief is **always on** here, since every fact carries `belief`: `believed_only` defaults to `true` and `as_of` to now. `believed_only: false` keeps unbelieved facts, annotated and ranked last. `as_of` also decides which episodes are live. |
+
+The reply is `{found, entity, excerpts, facts, neighbors, counts, truncated, next, limits, as_of}`:
+
+- **`entity`**: the entity with its capped mentions, `mention_count` and `mentions_truncated`. As on
+  every other entity read, `mention_count` counts *every* mentioning episode, superseded ones
+  included, so it can exceed `counts.excerpts.total`, which counts only the live ones.
+- **`excerpts`**: the newest *live* episodes that `MENTIONS` the entity, newest first (`created_at`,
+  then `uuid`): `{episode_uuid, source_file, source_description, created_at, valid_at, text, anchor}`.
+  Which episodes appear comes only from the stored mention; text is never matched for attribution,
+  so a same-named or substring-named entity cannot add or remove an excerpt. `text` is at most
+  `excerpt_chars` characters. MENTIONS stores no offset, so when `anchor` is `mention` the window is
+  placed on the first case-insensitive occurrence of the entity's name or an alias in the episode
+  (starting `excerpt_chars / 4` characters before it); when none is found `anchor` is `start` and
+  `text` is the episode's leading text. An episode shorter than `excerpt_chars` is returned whole.
+  Live means not superseded at `as_of`, not part of an uncommitted document revision, and ingested
+  by `as_of`.
+- **`facts`**: the entity's edges in either direction, ranked **believed first, then `corroboration`
+  descending, then `created_at` descending, then `uuid` descending**. Each carries `belief`,
+  `support`, `corroboration` and its own `episodes` / `episode_source_descriptions`, and **no**
+  endpoint mentions (`episode_uuids`, `source_descriptions`). Ranking runs over the entity's newest
+  **500** incident edges; beyond that the reply sets `facts_window_exceeded: true` and
+  `counts.facts.total` is a lower bound. The window is applied to the raw incident edges *before*
+  the belief filter, so with `believed_only: true` the total counts only believed edges inside the
+  window, and newer unbelieved edges can push older believed ones out of it.
+- **`neighbors`**: the distinct, resolvable entities at the other end of the returned facts, in
+  the order the facts first reach them, each with capped mentions and **`relation_types`** (every
+  relation type that links it to the entity among the returned facts). A self-loop is a fact but not
+  a neighbour. Neighbours come only from the returned facts, so cutting the facts shortens them.
+- **`counts`**: `{total, returned, truncated}` for each list; `truncated` is true exactly when the
+  list holds fewer items than exist. `truncated` at the top is true when any list is cut.
+- **`next`**: for each cut list, the paged read that continues it. `excerpts`:
+  `knowledge_get_episodes` with `entity_uuid` and a `cursor` that resumes after the last excerpt;
+  that read does **not** filter superseded episodes and ignores `as_of`, so read `superseded_at` on
+  what it returns. `facts`: `knowledge_list_relationships` with `endpoint_uuid`, which walks
+  `created_at` ascending, not the ranking, so de-duplicate by `uuid`. `neighbors`:
+  `knowledge_get_entity_neighbors`. The `facts` and `neighbors` hints carry the call's effective
+  `as_of` and `believed_only` (and `group_ids`), so following one reads the same belief view; the
+  `excerpts` hint cannot (see above).
+
+**Reply size.** The reply fits the ceiling (`LCG_RESPONSE_MAX_BYTES`, reported as `limits.response_max_bytes` by `knowledge_capabilities`; this reply's own `limits` echoes only the effective `max_*`, `excerpt_chars` and `mentions_limit`). Lists are cut at item
+boundaries, never failed: excerpts first, then neighbours, then facts, then (last resort) the entity's own
+mention lists and the `limits` echo. Counts always report the true totals.
+
+**Cost.** A bounded number of read queries (about 15, plus one per neighbour that has more mentions than
+`mentions_limit`), independent of the entity's mention count.
+
 ### Hybrid passage search (`knowledge_search_passages`, issue #789)
 
 `knowledge_search_passages` ranks episode passages in one of two modes, chosen per request with
@@ -1000,15 +1289,16 @@ has the keys the result schema lists as always present.
 
 | `mode` | Ranking | `score` | `similarity` |
 |---|---|---|---|
-| `vector` | Vector cosine, then belief-aware re-ranking by default (see `belief_aware`); with `belief_aware: false` it is cosine only, exactly the behaviour before #789. | Cosine similarity (`1 - distance`); a demoted passage's score is lowered to just below the passage it ranks under. | Not present. |
+| `vector` | Vector cosine, then belief-aware re-ranking by default (see `belief_aware`); with `belief_aware: false` it is cosine only, exactly the behaviour before #789. | Cosine similarity (`1 - distance`); with `include_superseded`, a demoted passage's score is set to just below the passage it ranks under (a margin of about 1e-9: it is not materially lowered, use `belief`). | Not present. |
 | `hybrid` | BM25 over episode text (the existing `episode_content` full-text index) and the vector ranking, fused with **weighted** Reciprocal Rank Fusion (`weight/(rank+60)` per list; the lexical list has weight 0.4, the vector list 1.0), then belief-aware re-ranking (see `belief_aware`). | The **fused rank score** (at most about 0.0233). It orders results; it is a rank-only fusion value, not a relevance, not a cosine and not comparable across queries. | Cosine similarity where the vector retriever matched the passage; absent for a passage only the lexical retriever found. **This is the relevance signal.** |
 
 - **`mode`** is optional. Omitted, the service default applies: the operator's
   `LCG_PASSAGE_SEARCH_MODE` (see [Configuration](configuration.md#environment-variables)), else `vector`. An unknown or non-string `mode` is an invalid-params error. Callers
   that need plain cosine scores or a strict similarity floor should send `mode: "vector"` **and**
   `belief_aware: false` explicitly: `mode: "vector"` alone is belief-aware by default (since #806),
-  which lowers a demoted passage's `score`. Sending both also makes them unaffected if the service
-  default or `LCG_PASSAGE_BELIEF_AWARE` changes.
+  which re-orders a derived page or (with `include_superseded`) a superseded passage and sets its
+  `score` to just below the passage it ranks under. Sending both also makes them unaffected if the
+  service default or `LCG_PASSAGE_BELIEF_AWARE` changes.
 - **`belief_aware`** (boolean; default `true` in both modes since #806; omitted or `null` means
   "use the default"): after fusion and
   before truncating to `num_results`, two rules re-rank the candidate set (up to `3 × num_results`).
@@ -1020,11 +1310,15 @@ has the keys the result schema lists as always present.
   [ADR-0707](adr/0707-document-supersession.md)) ranks below its successor. A rule applies only when
   the passage it ranks under is itself in the candidate set. A removed chunk has no successor and a
   document supersession with a future effective instant is still believed, so neither is demoted.
-  Demoted passages are never dropped, and a demoted passage's `score` is lowered to just below the
-  passage it ranks under, so **`score` can differ as well as the order**. In `vector` mode the same
-  rules run on the vector ranking (`score` stays a cosine otherwise). `belief_aware: false` turns
-  the rules off and returns, byte-for-byte, what the same request returned before #806 (cosine
-  order and scores in `vector`; weighted RRF without the rules in `hybrid`). The workspace
+  A demoted passage's `score` is set to just below the passage it ranks under, by a margin of about
+  `1e-9` of the score: **the order changes, the `score` is not materially lowered** (ADR-0806 said it
+  "is lowered as well"; [ADR-1054](adr/1054-passage-search-excludes-superseded-by-default.md) corrects
+  that). Read `belief` to tell a superseded passage from a current one, not `score`. Since #1054 a
+  superseded passage is left out of the result unless `include_superseded` is set (below), so the
+  stale rule only matters for that opt-in. In `vector` mode the same rules run on the vector ranking
+  (`score` stays a cosine otherwise). `belief_aware: false` turns the two rules off and returns the
+  first-stage order and scores (cosine order in `vector`; weighted RRF without the rules in
+  `hybrid`); it does **not** turn off the superseded exclusion or the `belief` field. The workspace
   switch `LCG_PASSAGE_BELIEF_AWARE` (values in [Configuration](configuration.md#environment-variables)) sets the default for
   requests that omit `belief_aware`; an explicit request value always wins. With the switch off,
   `hybrid` gives weighted RRF without the rules, which is not the pre-#806 hybrid default (rules on).
@@ -1063,8 +1357,33 @@ has the keys the result schema lists as always present.
 - **Filters.** `group_ids` and `origins` ([ADR-0752](adr/0752-episode-origin-and-corroboration.md))
   are applied inside both the lexical and the vector query, so a passage excluded by either cannot
   enter through the other path.
-- **Superseded episodes** are still returned in both modes; `belief_aware` only moves them below
-  their successor.
+- **`include_superseded`** (boolean; default `false`; omitted or `null` means the default; a
+  non-boolean is an invalid-params error; issue #1054,
+  [ADR-1054](adr/1054-passage-search-excludes-superseded-by-default.md)). By default a passage whose
+  episode is **no longer believed at the query instant** is left out, in `vector`, `hybrid`, the
+  staged (`rerank` / `expand`) and `queries` paths alike, and **whatever `belief_aware` says**
+  (exclusion is about currency, not ranking; `LCG_PASSAGE_BELIEF_AWARE=off` does not restore it).
+  The exclusion runs inside the retrieval query, before `num_results` (and the candidate pool) is
+  applied, so a caller still gets up to `num_results` current passages when that many match. A
+  passage is not believed when its episode's `superseded_at` is at or before the query instant
+  (a revised chunk's old text, `chunk_removed`, `document_superseded`, `document_removed`), or when it
+  belongs to a document revision that was written but never committed (ADR-0785). A supersession
+  with a **future** `superseded_at` (a scheduled document supersession or retirement, ADR-0707) is
+  still believed and is returned, as `current`. With `include_superseded: true` the superseded
+  passages come back, each marked `belief: "superseded"` and carrying `superseded_at` (zone-less UTC
+  `YYYY-MM-DD HH:MM:SS`), `superseded_by` (the superseding episode's uuid or document's `doc_id`) and
+  `supersession_reason`, each only when the episode records it; with `belief_aware` on, a superseded
+  passage ranks just below its successor when the successor is in the candidate set. Without
+  `belief_aware` the first-stage order stands, so a superseded passage can outrank its successor.
+  The probe that takes the nearest neighbours is oversampled tenfold to leave room for the
+  exclusion, which mitigates but does not guarantee `num_results` current passages when more than
+  about ten times as many superseded rows sit nearer to the query than the current ones.
+- **`belief`** (`current` or `superseded`, issue #1054): present on **every** returned passage whose
+  episode's supersession state is known, whether or not it was reranked; omitted, never guessed,
+  when it is not. A revised chunk keeps its `name`, so the current and the replaced record share
+  one: tell them apart by `uuid` and `belief`, not by `name`.
+- **Superseded episodes** are no longer returned by default (before #1054 they were, ranked just
+  below their successor); pass `include_superseded: true` for the history.
 
 The full-text index also covers an episode's `source` and `source_description`, so a query term in
 a file name or description can match. Which mode is better is measured per category on the
@@ -1090,7 +1409,7 @@ gains a block for it — `rerank: {applied, candidates, reason?, elapsed_ms?}` a
 when the stage did work) — and the search **never fails** because a stage could not
 run: it returns the un-staged results with `applied: false` and a `reason` (`not_configured`,
 `unavailable`, `no_candidates`, `no_variants`). Each reranked passage gains `rerank_score` (cross-encoder
-logit) and `belief` (`current` or `superseded`; omitted when unknown). `score` stays the first-stage
+logit); `belief` is on every passage (see above), reranked or not. `score` stays the first-stage
 score (cosine in `vector` mode, the fused rank score in `hybrid` mode); only the order changes. The
 first stage follows the call's `mode` and `belief_aware` (belief-aware is the default since #806; see above), except that a hypothetical-answer
 expansion variant is always searched by vector. With `expand: true`, a passage the original query found
@@ -1162,10 +1481,13 @@ each method already did. The classes:
 | `knowledge_get_correction_changes` | not applicable | addressed by episode uuid, not by group |
 | `knowledge_get_affected_work` | not applicable | addressed by edge uuid, not by group |
 | `knowledge_rebuild_status` | not applicable | addressed by `job_id` |
+| `knowledge_job_status` | not applicable | addressed by `job_id` (a detached ingest job, #1039) |
+| `knowledge_job_cancel` | not applicable | addressed by `job_id`; exempt from the group check (the job's items were checked at submission) |
 | `knowledge_search_passages` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
 | `knowledge_list_entities` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
 | `knowledge_list_relationships` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
 | `knowledge_get_entity_neighbors` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
+| `knowledge_entity_context` | every group | `group_ids` omitted/`null` means all groups (a `name` is resolved in the default group instead); an explicit `[]` matches nothing (`found: false`). `name` is resolved in each of `group_ids` in order, or, with none, in the default group, as `knowledge_resolve_entity` does; see [one entity in one call](#one-entity-in-one-call-knowledge_entity_context-issue-1041-feature-entity_context) |
 | `knowledge_get_ontology` | default group | `group_id` (blank also means default); read, no warning |
 | `knowledge_walk` | default group | `group_ids` omitted means `["liminis"]`; read-style traversal, no warning |
 | `knowledge_get_entities_by_source` | every group | `group_ids` omitted/`null` means all groups; see [group_ids semantics](#group_ids-semantics-omitted-vs-empty) for an explicit `[]` |
@@ -1480,8 +1802,9 @@ removed; no fact present in both revisions is unbelieved at any instant.
 **Episode fields.** Episodes gain `superseded_at` (null while live), `superseded_by` (the superseding
 episode, absent for `chunk_removed`), `superseded_by_kind` (`episode`) and `supersession_reason`
 (`revision`, `chunk_removed`). They appear on `knowledge_get_episodes` only when set and are accepted
-in its `fields` projection. `get_episodes` and `search_passages` still return superseded episodes by
-default.
+in its `fields` projection. `get_episodes` still returns superseded episodes by default;
+`search_passages` no longer does (#1054: it leaves them out unless `include_superseded: true`, and
+then marks each with `belief` and these fields).
 
 **Edge provenance.** Each extracted edge records the episode that produced it. That is
 `producing_episode_uuids` in the `belief` object below, also returned as `episodes` (with
@@ -1708,7 +2031,7 @@ document are serialized.
 | `chunks[]` | Per section: `index`, `name` (stable across revisions), `heading_path`, `byte_start`, `byte_end`, `content_hash`, `classification` (`added` / `changed` / `unchanged`), `units`, `episode_uuids`, `previous_episode_uuids`. |
 | `removed[]` | Sections gone from the document: `name`, `heading_path`, `episode_uuids`. |
 | `superseded_episode_uuids`, `retired_episode_uuids` | Superseded with `revision`, retired with `chunk_removed`. |
-| `mode_transition_superseded_episode_uuids`, `stale_superseded_episode_uuids` | Chunk-mode episodes of the document replaced on transition; overlap left by an interrupted earlier commit, repaired now. |
+| `mode_transition_superseded_episode_uuids`, `stale_superseded_episode_uuids` | Chunk-mode episodes of the document replaced on transition (matched by `doc_id`, or, with no `doc_id`, by a `source_file` equal to this `doc_id`; see the [integrator guide](integrator-guide.md#ingest-update-retire-delete), #1055); overlap left by an interrupted earlier commit, repaired now. |
 | `nodes_extracted`, `edges_extracted`, `duration_seconds` | Totals. |
 | `edges_dropped_unresolvable`, `edges_dropped_self_loop`, `edges_reclassified_unclassified`, `edges_swapped`, `edges_signature_mismatch`, `edges_literal_object`, `edges_literal_repointed`, `edges_literal_misattached`, `edges_group_collapsed`, `edges_group_flagged`, `edges_suspected_misattachment`, `entities_reclassified_unclassified`, `entities_dropped_malformed`, `entities_dropped_source_id`, `edges_dropped_malformed`, `edges_endpoint_duplicate_tie` | The per-extraction counters `knowledge_process_chunk` reports, with the same names and meanings, each **summed over the units this call extracted** (#976). Always present: `0` when nothing was extracted, including a `status: unchanged` resubmission. Unchanged chunks are not extracted and contribute nothing. |
 | `dedup_paths` | Object with the same keys as `knowledge_process_chunk`'s `dedup_paths` (`exact_name`, `embedding_merge`, `short_name`, `short_name_document`, `alias`, …), each summed over the extracted units. Every key is always present. |
@@ -1795,6 +2118,78 @@ the same document or `chunk_id` serial — ingest, `knowledge_supersede_document
 sidecar pools are 4, ADR-0039/0042); for an HTTP extraction endpoint use its own limit. A call at
 N does roughly N times the extraction work per second up to that limit, so the same `deadline_ms`
 covers about N times as many units; above the backend's capacity extra N only queues.
+
+### Detached batches (issue #1039, feature `detached_batch`)
+
+A connected `knowledge_process_batch` lives on its connection: a disconnect cancels it before commit
+([ADR-0861](adr/0861-process-chunk-progress-and-cancel-on-disconnect.md)), so the client holds one
+socket open for the whole run. With **`detach: true`** the call instead validates the whole request
+exactly as before (items, groups against `--writable-groups`, the 1,000-item and `deadline_ms`
+limits), returns `{"job_id": "ij-…", "total": N}` at once and runs the batch in the background. A
+disconnect does not cancel it. Without `detach` nothing changes. A refused request (bad items, a
+group outside `--writable-groups`, too many items) comes back as today's error and issues no
+`job_id`. A detached call does not stream: `_progress_token` is ignored.
+
+The job runs the same body as a connected batch (ingest, ordering and commit are unchanged), so the
+same list builds the same graph, and its final result equals the connected result.
+
+**`knowledge_job_status`** (read scope; params `job_id`, optional `cursor` and `num_results`):
+
+| Field | Meaning |
+|---|---|
+| `state` | `running`, `completed` (the run ended; items may still have failed, see `counts`, or hit the deadline), `cancelled` (stopped by `knowledge_job_cancel` or shutdown before every item finished) or `failed` (the job task itself died; `error` says so). |
+| `total`, `counts`, `extraction_concurrency` | As in the batch result. `counts` tallies every entry released so far, not just this page. |
+| `items` | Entries completed so far, in list order and in the batch result's shape. An entry appears once items `0..=index` all have an outcome, and never changes after that. |
+| `next_cursor` | Present while more entries are released than this page holds **or** the job still runs. Pass it as `cursor` to continue; entries are returned exactly once, in order. Absent once a finished job's last entry has been returned. |
+| `success`, `duration_seconds`, `deadline_exceeded` | Present once finished, with the connected result's meaning. |
+| `started_at`, `elapsed_seconds`, `cancel_requested` | Timing, and whether a cancel was asked for. |
+
+A page is cut at an entry boundary when it would pass `LCG_RESPONSE_MAX_BYTES`; use `next_cursor`.
+Poll cheaply by passing the last `next_cursor`: only new entries come back.
+
+**`knowledge_job_cancel`** (write scope, but it only stops work already authorised at submission;
+param `job_id`) cancels as a disconnect does for a connected batch: a commit in flight finishes,
+started but uncommitted items end as errors, unstarted items are `not_run`, nothing half-committed
+is left and committed items stay. It returns `{job_id, state, cancel_requested}` and is idempotent:
+on a finished job it returns the final `state` with `cancel_requested: false`. Cancelling is not
+instant: the reply on a running job is `state: "running"`, `cancel_requested: true`, and the job
+keeps the one-job slot until a commit in flight has finished. A `detach: true` call sent in that
+window is refused with `ingest_job_running` naming the cancelled job, so poll `knowledge_job_status`
+until `state` is not `running` before resubmitting.
+
+**Errors.**
+
+| Condition | Error |
+|---|---|
+| A detached job is already running | `-32000`, `data: {"reason": "ingest_job_running", "job_id": "<running id>"}` |
+| `job_id` malformed, never issued, or expired from the retention window | `-32602` (`invalid_params`) |
+| `job_id` issued by an earlier service process (the job was lost to a restart) | `-32000`, `data: {"reason": "job_not_found", "job_id", "service_started_at"}`: resubmit the batch |
+| `cursor` malformed, or minted for another job | `-32602`, `data.reason: "invalid_cursor"` |
+
+**Limits and lifetime.**
+
+- At most **one running detached job per service**, not per group: commits serialise on one write
+  lock and one embedded database whatever the group, one batch can span groups, and the extractor
+  pool is shared. A connected batch may still run alongside it (its commits just queue on the write
+  lock, and the N = 1 graph guarantee already assumes no other writer commits meanwhile).
+- Finished job records are kept in memory for **1 hour** and at most the **last 16**. After that
+  the id is invalid-params, not `job_not_found`. A record holds up to 1,000 entries (full item
+  results), so budget for about 16 × 1,000 results.
+- A job is **not persisted** and not written to the WAL. A service restart loses it (the host sees
+  `job_not_found`), but everything it committed is durable. Resubmit the same batch: committed
+  document units are adopted ([ADR-0998](adr/0998-resume-partial-document-ingest.md)) and unchanged
+  documents are no-ops (#858), so only the work that was not done is redone.
+- Detach needs a daemon that outlives the client. Over `--connect` the attached MCP server forwards
+  `detach` to the daemon unchanged. A **standalone** `--mcp-stdio` process is the session and exits
+  with it, so it refuses `detach: true` with `-32602` (`detach_needs_socket_service`). The
+  `knowledge_job_status` / `knowledge_job_cancel` tools exist there but have nothing to report.
+- Shutdown cancels the job (its token descends from the service's shutdown token) and waits for an
+  in-flight commit before the database closes.
+- `knowledge_job_status` and `knowledge_job_cancel` answer while the service is degraded; they do
+  not touch the database.
+
+See [ADR-1039](adr/1039-detached-ingest-jobs.md), and the integrator recipe in
+[Syncing a large corpus](integrator-guide.md#syncing-a-large-corpus-detached-batch-poll-resubmit).
 
 ### Episode origin: derived pages never corroborate themselves (issue #752)
 
@@ -2063,7 +2458,7 @@ single-query hybrid), so a variant keyword can add a lexical-only passage whose 
 variants **share a total weight of 1** (`VARIANT_BUDGET_WEIGHT`, split equally: 1 each for one variant, 0.2
 each for five). However many variants there are, `query` keeps at least **2/3** of the weight, so variants
 widen the candidate set but together can never outvote the primary query. Belief-aware ranking (`belief_aware`;
-on by default in both modes since #806; `belief_aware: false` opts out) runs **once, on the fused candidates**, never per variant. The first
+on by default in both modes since #806; `belief_aware: false` opts out) runs **once, on the fused candidates**, never per variant. The superseded exclusion (`include_superseded`, #1054) runs inside every query's retrieval, before fusion, so a dropped passage is in no leg's `matched_queries` or `legs`. The first
 `num_results` of the result are returned.
 
 **Response.** With `queries`, every passage also carries **`matched_queries`**: ascending indices into the
@@ -2219,7 +2614,7 @@ On these two reads, `next_cursor` appears only when the request contained `curso
 entities by `uuid` descending) and the cursor is a keyset position, so inserts and deletes between
 pages never repeat or skip an item that existed throughout. A cursor is bound to the tool and to
 its `group_ids`, `kind` and `name_prefix`; a malformed cursor or one replayed against a different
-query fails with `invalid cursor: …` (JSON-RPC `-32000`, like every other validation error here).
+query fails with `invalid cursor: …` (JSON-RPC `-32000`, like every other validation error here; the seven reads added by #1034 use `-32602` instead, see [Read paging](#read-paging-and-the-reply-size-guard-issue-1034-feature-read_paging)). Since #1034 a page that would pass `LCG_RESPONSE_MAX_BYTES` is cut at an item boundary with `truncated: true` and a `next_cursor` (even without a request `cursor`).
 `count` is always the number of items in the page. Filtering episodes by `attributes` is not
 supported yet. See [ADR-0667](adr/0667-read-path-paging-cursor-and-status-label.md).
 
@@ -2234,6 +2629,125 @@ many rows of that group are stored with a fallback zero vector because the embed
 replay, and so are missing from vector search. Always present (all zeros when clean), exact, and
 durable across restarts; additive, so a client that ignores unknown fields is unaffected. See
 [Operations](operations.md#embedding-failures-during-replay-retry-and-the-zero-vector-record).
+
+### Read paging and the reply-size guard (issue #1034, feature `read_paging`)
+
+Until #1034 only `knowledge_get_episodes` and `knowledge_list_entities` could be paged; every other
+read that returns edges or entities emitted its whole result as one line however large (a full
+`knowledge_list_relationships` walk measured about 20 MB for 15.3k edges). Now seven more reads page
+with the same cursor protocol, and **every** read is held under a reply ceiling
+([ADR-1034](adr/1034-read-paging-and-response-size-guard.md), extending
+[ADR-0667](adr/0667-read-path-paging-cursor-and-status-label.md)). Detect it with the `read_paging`
+capability feature; `knowledge_capabilities` reports the limits in force under `limits`.
+
+**The cursor protocol.** Send `cursor: ""` for the first page, then send back each reply's
+`next_cursor` until it is `null`. `num_results` is the page size (a value `<= 0` is invalid-params;
+in paged mode a value above `limits.max_page_size`, 10,000, is clamped). A cursor is bound to the
+method and to every param that changes membership or order (group scope, filters, query, hops,
+`origins`, and `as_of` / `believed_only` when given); it is **not** bound to `fields`, `include`,
+`mentions_limit` or `num_results`, so those may change between pages. A malformed cursor, one
+minted by another read, or one replayed with different membership params fails with JSON-RPC
+`-32602` and `error.data.reason: "invalid_cursor"` (`"invalid_params"` for any other bad argument
+on these reads). A keyset cursor replayed after the last row returns an empty page with
+`next_cursor: null`.
+
+`next_cursor` appears when the request carried `cursor` (an empty string counts) or when the guard
+cut the page; `fields` alone does not put these seven reads in paged mode (their `fields` replies
+were already unpaged, so they stay byte-identical; only `knowledge_get_episodes` and
+`knowledge_list_entities` also page on `fields`); a plain call under the ceiling returns exactly the result it always
+did (no `next_cursor`, no `truncated`). `truncated: true` appears **only** when the ceiling cut the
+page. `count` is always the number of items in the page.
+
+| Read | Order (paged) | Default `num_results` | Storage |
+|---|---|---|---|
+| `knowledge_list_relationships` | `created_at`, then `uuid`, ascending; NULL `created_at` last | 1000 | keyset and `LIMIT` pushed into the query |
+| `knowledge_get_edges_by_group` | `created_at`, then `uuid` | 1000 | keyset pushed into the query when paged; the unpaged call returns the whole group (it ignores `num_results`), now in this order |
+| `knowledge_get_nodes_by_group` | `created_at`, then `uuid` | 1000 | as above |
+| `knowledge_get_entity_neighbors` | merged `created_at`, then `uuid` across both directions | 50 | each direction keyset-limited to one page, merged |
+| `knowledge_walk` | the walk's own order: hop, then walk order within the hop | 100 (edges) | the walk runs in memory; the cursor carries the edge order |
+| `knowledge_find_relationships` | ranked, ties by `uuid` | 10 | ranked pool materialised once; the cursor carries the ranking |
+| `knowledge_find_entities` | ranked, ties by `uuid` | 10 | as above |
+
+**Unpaged order is unchanged.** Without a `cursor`, `knowledge_list_relationships` keeps its `uuid`
+descending order and `knowledge_get_entity_neighbors` its out-then-in order, so existing callers see
+byte-identical replies. If the size guard cuts such a call, the `next_cursor` it carries continues
+in that same legacy order and is **bounded by the original `num_results`**: it records the last
+row that call selected, so following `next_cursor` to `null` yields exactly the remaining
+`num_results - k` rows of the original selection (the uncut result), and then `null`, whatever
+`num_results` the follow-up requests carry. The one exception is `knowledge_get_edges_by_group` /
+`knowledge_get_nodes_by_group`, whose unpaged order used to be undefined and is now
+`created_at`, `uuid`.
+
+**`knowledge_list_relationships` filters** compose with each other, with `cursor` and with `fields`:
+
+| Param | Meaning |
+|---|---|
+| `relation_types` (array of strings) | Exact match on the edge's relation type (any of). |
+| `source_uuid`, `target_uuid` | The edge's source / target entity. Given together they are a conjunction. |
+| `endpoint_uuid` | Either endpoint is this entity (a conjunction with the two above when also given). |
+| `source_kind`, `target_kind` | The source / target entity has this kind (`kind` rules as elsewhere: a not-yet-backfilled entity is `Entity`). |
+| `valid_at` | Point in time T: the edge is valid at T (`valid_at <= T` or unset, and `invalid_at > T` or unset). |
+| `invalid_at` | Edges invalidated at or before this time. |
+
+Timestamps are RFC 3339 or `YYYY-MM-DD HH:MM:SS`; an unparseable one is invalid-params. A filter
+that matches nothing returns an empty page. A full unfiltered walk with `fields` yields exactly
+`relationship_count` edges **on a well-formed graph**: an edge whose endpoint entity has been
+deleted is counted by `knowledge_status` but never listed (the read matches both endpoints).
+
+**Neighbors page their edges.** A page of `knowledge_get_entity_neighbors` carries that page's
+`edges` and the `nodes` those edges reach (`edge_count`, `node_count`). Each edge appears on exactly
+one page; a node reached by edges on several pages is repeated, so dedupe nodes by `uuid`. A hub is
+read as a first page and then "more" at a fixed `num_results`.
+
+**Ranked reads and the walk are snapshots.** The first page of `knowledge_find_entities`,
+`knowledge_find_relationships` and `knowledge_walk` (in paged mode, or when the guard cuts) ranks
+once and puts the ranked uuids and their ranking evidence in the cursor (hex-encoded: about 90 bytes per walk edge and over 200 per ranked hit). Later pages fetch those rows by
+uuid; they do not re-rank or re-embed, so a walk to the end yields each hit of the first page's
+ranking at most once even when the graph changes between pages (a row deleted meanwhile just drops
+out). The `origins` and belief filters are applied to each page's window against the graph as it is
+then, so a page may hold fewer than `num_results` items while the cursor still advances. Paged search uses a
+fixed pool of 500 hits instead of the legacy `3 × num_results` pool, so a paged ranking can
+differ from the unpaged one for the same query; the ranking evidence (`search`) rides along on every
+page. A snapshot is capped at 5000 entries: a paged walk over more edges is refused with a `-32000`
+error telling the caller to narrow `hops` or `group_ids`. A continuation cursor may take at most
+half of the reply ceiling: a paged ranked read carries as many of the top hits as fit in a quarter of
+it (so a small `LCG_RESPONSE_MAX_BYTES` shortens the ranked set the walk covers, at 4 KiB to a few
+hits; the snapshot is sized from the first hit a page did not render, so a page with a tail
+always carries a `next_cursor`), and a paged walk, a cut unpaged walk or a cut unpaged neighbors read whose cursor would pass
+half of it fails with `response_too_large`, naming the cursor size. For
+`knowledge_walk` every page carries the envelope (`start_entities`, `fallbacks`,
+`completion_hop_ran`, `dead_end_at`); only `hops` and `facts_text` are per page: `hops` hold only
+that page's edges with their hop numbers, and `facts_text` is rebuilt from the page's edges.
+
+**The reply ceiling.** `LCG_RESPONSE_MAX_BYTES` (default 16 MiB, [Configuration](configuration.md#environment-variables))
+caps the serialized JSON-RPC line of every read-only method, envelope and `warnings` included, on
+the socket, the named pipe and `--mcp-stdio`. Write methods are never cut: failing one after it
+committed would misreport it.
+
+- A **pageable** read that would pass it (the seven above plus `knowledge_get_episodes` and
+  `knowledge_list_entities`) is cut at an item boundary and returned with `"truncated": true` and a
+  `next_cursor` that continues exactly where it stopped, with or without a request `cursor`. This
+  is the **one behavioural change** for existing callers: a reply that used to be enormous is now
+  its first page.
+- Any **other** read (`knowledge_lint`, `knowledge_search_passages`, `knowledge_get_edges_by_uuids`,
+  `knowledge_get_entities_by_source`, `knowledge_resolve_entity`, `knowledge_get_ontology`, …) fails
+  instead, and so does a pageable read whose **first item alone** does not fit (an empty page could
+  never advance):
+
+```json
+{"jsonrpc": "2.0", "id": 7,
+ "error": {"code": -32007,
+           "message": "response too large: the reply to knowledge_get_edges_by_uuids would be 9101 bytes, over the 8192-byte limit set by LCG_RESPONSE_MAX_BYTES; …",
+           "data": {"reason": "response_too_large", "limit_bytes": 8192, "actual_bytes": 9101,
+                    "setting": "LCG_RESPONSE_MAX_BYTES", "method": "knowledge_get_edges_by_uuids"}}}
+```
+
+The error keeps the request's `id` (unlike `request_too_large`, whose line was never parsed), so
+match it by `error.code` / `error.data.reason`. Over MCP it is a tool-level error whose structured
+content has the same `code` and `data`. The MCP tool result repeats the payload as text, so the
+standalone MCP backend pages at one third of the ceiling; an attached (`--connect`) client sees the
+service's own ceiling and may get `response_too_large` for a reply between a third and the whole of
+it. Page, project with `fields`, or lower `num_results` to stay under it.
 
 ### Deletion (`delete_chunk_episode`, `delete_by_source`)
 

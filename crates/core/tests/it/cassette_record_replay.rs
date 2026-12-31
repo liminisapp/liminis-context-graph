@@ -904,6 +904,51 @@ async fn chunk_key_does_not_affect_the_cassette_request_hash() {
     assert_eq!(replayed.entities.len(), 2);
 }
 
+#[tokio::test]
+async fn repeated_extract_request_is_recorded_once_and_replays_with_zero_misses() {
+    // #1010: a byte-identical repeat is returned live but written once; the cassette then
+    // loads and serves both calls from the single record.
+    let (addr, _server, _headers) = spawn_stub_anthropic_server().await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let cassette_path = dir.path().join("cassette.jsonl");
+    let writer = Arc::new(CassetteWriter::open(&cassette_path).unwrap());
+    let inner = Arc::new(AnthropicExtractor::with_url(
+        "test-model".to_string(),
+        "sk-test-key".to_string(),
+        format!("http://{addr}/v1/messages"),
+        sink(),
+    ));
+    let recorder = RecordingExtractor::new(inner, "anthropic", "test-model", Arc::clone(&writer));
+    for _ in 0..2 {
+        let live = recorder
+            .extract(opts("Alice works at Acme Corp."))
+            .await
+            .unwrap()
+            .result;
+        assert_eq!(
+            live.entities.len(),
+            2,
+            "a skipped record still returns live"
+        );
+    }
+    assert_eq!(writer.skipped_repeats(), 1);
+    // The extract call writes one `extract` record (plus any classify records the stub drives);
+    // every key must appear exactly once.
+    let records = lcg_core::cassette::load_records(&cassette_path).unwrap();
+    let raw = lcg_core::cassette::count_records(&cassette_path).unwrap();
+    assert_eq!(raw, records.len(), "no repeated key was written");
+
+    let replayer = ReplayingExtractor::load(&cassette_path).unwrap();
+    for _ in 0..2 {
+        let replayed = replayer
+            .extract(opts("Alice works at Acme Corp."))
+            .await
+            .unwrap()
+            .result;
+        assert_eq!(replayed.entities.len(), 2);
+    }
+}
+
 // ── (f) #307 FR-004/FR-007: edge-path budget exhaustion returns Err ────────
 
 #[tokio::test]

@@ -536,12 +536,10 @@ pub struct RecoverResult {
     /// The strategy that was run, echoed from the request: `drop_lbug_wal`,
     /// `rebuild_from_workspace_wal` or `restore_from_backup`.
     pub strategy: String,
-    /// `true` when the database is open again (or the process is about to restart); `false` when
-    /// the strategy failed (see `error`).
+    /// `true` when the database is open again; `false` when the strategy failed (see `error`).
     pub success: bool,
-    /// `true` when the strategy could not complete in-process and the service exits shortly after
-    /// replying so that its supervisor restarts it; the database is then not open yet. Always
-    /// `false` on failure.
+    /// Always `false`: no strategy restarts the service (a file that cannot be moved is reported
+    /// as a failure and the service stays up).
     pub restart_required: bool,
     /// Why the strategy failed. Present only when `success` is `false`.
     #[serde(skip_serializing_if = "Option::is_none")]

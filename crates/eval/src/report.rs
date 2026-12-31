@@ -48,6 +48,10 @@ pub struct StructuredOutputReliability {
     /// (which mean nothing was salvageable), per #342 FR-006.
     pub salvaged: u64,
     pub salvaged_rate: f64,
+    /// Responses whose `entities`/`edges` array arrived string-encoded and was decoded (#1056).
+    /// Orthogonal to the outcome counters above (a repaired response is also counted there once),
+    /// so it is not part of their total.
+    pub decoded_string_array: u64,
 }
 
 /// #306 FR-005: per-candidate truncation visibility — distinguishes a retry that ultimately
@@ -179,7 +183,8 @@ pub struct Report {
     pub pairwise: Option<Vec<PairwiseReportEntry>>,
 }
 
-/// FR-006: verifies a recorded cassette's record count equals `chunks_run - errors` for
+/// FR-006: verifies a recorded cassette's record count plus the writes the recorder skipped as
+/// repeated keys (`skipped_repeats`, #1010 FR-008) equals `chunks_run - errors` for
 /// `candidate` — a truncated capture means the report was scored against partial data. A
 /// high `error_rate` is a quality signal about the model, not a truncation signal, and this
 /// check never fails on it: it compares against the report's own accounting, never a
@@ -188,6 +193,7 @@ pub struct Report {
 pub fn validate_recorded_cassette(
     candidate: &CandidateReport,
     actual_record_count: usize,
+    skipped_repeats: usize,
 ) -> Result<(), String> {
     if candidate.errors > candidate.chunks_run {
         // `saturating_sub` alone would floor this at 0 and let a report with impossible
@@ -200,11 +206,11 @@ pub fn validate_recorded_cassette(
         ));
     }
     let expected = candidate.chunks_run - candidate.errors;
-    if actual_record_count != expected {
+    if actual_record_count + skipped_repeats != expected {
         return Err(format!(
-            "backend '{}': cassette holds {actual_record_count} record(s) but the report \
-             accounts for {expected} ({} run - {} errored) — the capture was truncated, so \
-             this report was scored against partial data",
+            "backend '{}': cassette holds {actual_record_count} record(s) (+ {skipped_repeats} \
+             skipped repeated-key write(s)) but the report accounts for {expected} ({} run - {} \
+             errored) — the capture was truncated, so this report was scored against partial data",
             candidate.backend_name, candidate.chunks_run, candidate.errors
         ));
     }
@@ -260,12 +266,20 @@ impl Report {
                 .unwrap_or_else(|| "n/a".to_string())
         };
         for c in &self.candidates {
+            // #1031: the reference is the comparison anchor, never judged against itself, so
+            // its judged fields are null by design — say so rather than imply a missing judge.
+            let is_unjudged_reference = c.backend_name == self.reference_backend
+                && c.judged_entity_f1.is_none()
+                && c.judged_edge_f1.is_none()
+                && c.judged_summary_f1.is_none()
+                && c.judge_errors == 0;
             out.push_str(&format!(
                 "== {} ==\n  chunks run: {}  chunks scored: {}  errors: {} ({:.1}%)\n  \
                  latency p50/p95/p99 (ms): {}/{}/{}\n  \
                  structured output: clean={} recovered={} malformed={} (malformed rate {:.1}%) \
                  schema_invalid={} (schema_invalid rate {:.1}%) \
-                 salvaged={} (salvaged rate {:.1}%)\n",
+                 salvaged={} (salvaged rate {:.1}%) \
+                 decoded_string_array={}\n",
                 c.backend_name,
                 c.chunks_run,
                 c.chunks_scored,
@@ -282,6 +296,7 @@ impl Report {
                 c.structured_output.schema_invalid_rate * 100.0,
                 c.structured_output.salvaged,
                 c.structured_output.salvaged_rate * 100.0,
+                c.structured_output.decoded_string_array,
             ));
             // #314 FR-004: rendered only when non-zero, matching `truncated`'s convention —
             // a run with no missing-summary entities (e.g. every Anthropic-path run, SC-004)
@@ -318,6 +333,16 @@ impl Report {
                     v.edges_checked,
                     v.edge_violation_rate * 100.0,
                 ));
+            }
+            if is_unjudged_reference {
+                out.push_str(&format!(
+                    "  strict F1 — entities: {:.3}  edges: {:.3}\n  \
+                     judged F1: not applicable — reference backend (the comparison anchor is \
+                     not judged against itself)\n",
+                    c.strict_entity_f1, c.strict_edge_f1,
+                ));
+                out.push('\n');
+                continue;
             }
             out.push_str(&format!(
                 "  strict F1 — entities: {:.3}  edges: {:.3}\n  \
@@ -445,6 +470,7 @@ mod tests {
                     schema_invalid_rate: 0.0,
                     salvaged: 0,
                     salvaged_rate: 0.0,
+                    decoded_string_array: 0,
                 },
                 truncated: TruncationReport {
                     retry_succeeded: 0,
@@ -521,9 +547,12 @@ mod tests {
     ///
     /// Moved a fourth time in #342: `structured_output.salvaged`/`salvaged_rate` (FR-006) were
     /// added to `CandidateReport`, again an intentional schema addition unrelated to pairwise.
+    ///
+    /// Moved a fifth time in #1056: `structured_output.decoded_string_array` was added, again an
+    /// intentional schema addition unrelated to pairwise.
     #[test]
     fn json_report_is_byte_identical_to_pre_pairwise_golden_sc004() {
-        let golden = "{\n  \"corpus_size\": 2,\n  \"reference_backend\": \"baseline\",\n  \"ontology_mode\": \"freeform\",\n  \"candidates\": [\n    {\n      \"backend_name\": \"baseline\",\n      \"chunks_run\": 2,\n      \"chunks_scored\": 2,\n      \"errors\": 0,\n      \"error_rate\": 0.0,\n      \"latency\": {\n        \"p50_ms\": 10,\n        \"p95_ms\": 20,\n        \"p99_ms\": 30\n      },\n      \"structured_output\": {\n        \"clean\": 2,\n        \"recovered\": 0,\n        \"malformed\": 0,\n        \"malformed_rate\": 0.0,\n        \"schema_invalid\": 0,\n        \"schema_invalid_rate\": 0.0,\n        \"salvaged\": 0,\n        \"salvaged_rate\": 0.0\n      },\n      \"truncated\": {\n        \"retry_succeeded\": 0,\n        \"exhausted\": 0\n      },\n      \"missing_summary\": {\n        \"entities_extracted\": 0,\n        \"missing_summary\": 0,\n        \"missing_summary_rate\": 0.0\n      },\n      \"vocabulary_compliance\": null,\n      \"strict_entity_f1\": 0.771,\n      \"strict_edge_f1\": 0.771,\n      \"judged_entity_f1\": 0.978,\n      \"judged_entity_precision\": 0.981,\n      \"judged_entity_recall\": 0.975,\n      \"judged_edge_f1\": 0.978,\n      \"judged_edge_precision\": 0.981,\n      \"judged_edge_recall\": 0.975,\n      \"judged_summary_f1\": null,\n      \"judge_errors\": 0\n    }\n  ]\n}";
+        let golden = "{\n  \"corpus_size\": 2,\n  \"reference_backend\": \"baseline\",\n  \"ontology_mode\": \"freeform\",\n  \"candidates\": [\n    {\n      \"backend_name\": \"baseline\",\n      \"chunks_run\": 2,\n      \"chunks_scored\": 2,\n      \"errors\": 0,\n      \"error_rate\": 0.0,\n      \"latency\": {\n        \"p50_ms\": 10,\n        \"p95_ms\": 20,\n        \"p99_ms\": 30\n      },\n      \"structured_output\": {\n        \"clean\": 2,\n        \"recovered\": 0,\n        \"malformed\": 0,\n        \"malformed_rate\": 0.0,\n        \"schema_invalid\": 0,\n        \"schema_invalid_rate\": 0.0,\n        \"salvaged\": 0,\n        \"salvaged_rate\": 0.0,\n        \"decoded_string_array\": 0\n      },\n      \"truncated\": {\n        \"retry_succeeded\": 0,\n        \"exhausted\": 0\n      },\n      \"missing_summary\": {\n        \"entities_extracted\": 0,\n        \"missing_summary\": 0,\n        \"missing_summary_rate\": 0.0\n      },\n      \"vocabulary_compliance\": null,\n      \"strict_entity_f1\": 0.771,\n      \"strict_edge_f1\": 0.771,\n      \"judged_entity_f1\": 0.978,\n      \"judged_entity_precision\": 0.981,\n      \"judged_entity_recall\": 0.975,\n      \"judged_edge_f1\": 0.978,\n      \"judged_edge_precision\": 0.981,\n      \"judged_edge_recall\": 0.975,\n      \"judged_summary_f1\": null,\n      \"judge_errors\": 0\n    }\n  ]\n}";
         assert_eq!(sample_report().to_json(), golden);
     }
 
@@ -557,6 +586,25 @@ mod tests {
         assert!(out.contains("0.978"));
         assert!(out.contains("n/a"));
         assert!(out.contains("chunks scored"));
+    }
+
+    #[test]
+    fn human_readable_labels_unjudged_reference_as_not_applicable() {
+        let mut report = sample_report();
+        let c = &mut report.candidates[0];
+        c.judged_entity_f1 = None;
+        c.judged_entity_precision = None;
+        c.judged_entity_recall = None;
+        c.judged_edge_f1 = None;
+        c.judged_edge_precision = None;
+        c.judged_edge_recall = None;
+        c.judged_summary_f1 = None;
+        let out = report.render_human_readable();
+        assert!(
+            out.contains("reference backend (the comparison anchor"),
+            "{out}"
+        );
+        assert!(!out.contains("judged entities"), "{out}");
     }
 
     // ── truncated (#306 FR-005/FR-006/SC-002) ──────────────────────────────────────
@@ -696,13 +744,13 @@ mod tests {
     #[test]
     fn exact_match_is_accepted() {
         let candidate = sample_candidate(10, 2);
-        assert!(validate_recorded_cassette(&candidate, 8).is_ok());
+        assert!(validate_recorded_cassette(&candidate, 8, 0).is_ok());
     }
 
     #[test]
     fn mismatch_is_rejected_and_named() {
         let candidate = sample_candidate(10, 2);
-        let err = validate_recorded_cassette(&candidate, 5).unwrap_err();
+        let err = validate_recorded_cassette(&candidate, 5, 0).unwrap_err();
         assert!(err.contains("baseline"));
         assert!(err.contains('5'));
         assert!(err.contains('8'));
@@ -710,11 +758,21 @@ mod tests {
     }
 
     #[test]
+    fn skipped_repeats_count_toward_the_expected_total() {
+        // #1010 FR-008: two identical chunks write one line plus one skipped repeat.
+        let candidate = sample_candidate(10, 2);
+        assert!(validate_recorded_cassette(&candidate, 6, 2).is_ok());
+        // A genuinely missing record still fails, skips or not.
+        let err = validate_recorded_cassette(&candidate, 5, 2).unwrap_err();
+        assert!(err.contains("truncated"), "{err}");
+    }
+
+    #[test]
     fn high_error_rate_alone_does_not_fail_the_check() {
         // The exact LIMIT=3 trap this check exists to avoid: a legitimate 33% error rate
         // must not be mistaken for truncation as long as the record count matches.
         let candidate = sample_candidate(3, 1);
-        assert!(validate_recorded_cassette(&candidate, 2).is_ok());
+        assert!(validate_recorded_cassette(&candidate, 2, 0).is_ok());
     }
 
     #[test]
@@ -725,9 +783,9 @@ mod tests {
         // whenever the cassette also happens to hold 0 records — accepting impossible
         // accounting instead of detecting it (CodeRabbit review findings on PR #280).
         let candidate = sample_candidate(2, 5);
-        let err = validate_recorded_cassette(&candidate, 0).unwrap_err();
+        let err = validate_recorded_cassette(&candidate, 0, 0).unwrap_err();
         assert!(err.contains("impossible"), "{err}");
-        let err = validate_recorded_cassette(&candidate, 2).unwrap_err();
+        let err = validate_recorded_cassette(&candidate, 2, 0).unwrap_err();
         assert!(err.contains("impossible"), "{err}");
     }
 

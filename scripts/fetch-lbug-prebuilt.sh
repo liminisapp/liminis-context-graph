@@ -19,13 +19,20 @@
 # <LBUG_PREBUILT_CACHE_DIR>/<key>/lib/<lib> already exists, so populating that path first — with
 # retries, and a clear failure naming the URL — closes the hole.
 #
-# <key> MUST match build.rs's prebuilt_cache_key(): `version-<LBUG_VERSION>`, plus `-compat` on
-# Linux only (LBUG_LINUX_VARIANT defaults to `compat`). If the two drift, build.rs ignores the
-# prefetch and downloads again, silently — scripts/test-fetch-lbug-prebuilt.sh pins the shape.
+# <key> MUST match build.rs's prebuilt_cache_key(): `version-<LBUG_VERSION>-<target_os>-<arch>`,
+# plus `-compat` on Linux only (LBUG_LINUX_VARIANT defaults to `compat`). The OS/arch segment
+# arrived with lbug 0.24 (#930); re-read build.rs on every lbug bump. If the two drift, build.rs
+# ignores the prefetch and downloads again, silently — scripts/test-fetch-lbug-prebuilt.sh pins
+# the shape.
 #
 # The version is read from .cargo/config.toml (the single source of truth). This script never
 # invokes the crate's download_lbug.sh / download-liblbug.sh, so it has no dependency on a
 # script fetched from LadybugDB's `main` branch.
+#
+# The Windows asset is a .zip. It is extracted with `unzip` when there is one. Git for Windows
+# 2.56.1.windows.2 dropped unzip (git-for-windows/git#6585), so otherwise Windows' built-in bsdtar,
+# $SYSTEMROOT/System32/tar.exe, is used (#1083). It must be called by full path: a bare `tar` in
+# Git Bash is GNU tar, which cannot read zip files.
 #
 # Bash 3.2-safe (macOS /bin/bash): no arrays, no mapfile.
 #
@@ -34,6 +41,7 @@
 #   LBUG_FETCH_BACKOFF_BASE   seconds; delay before retry k is base * 2^(k-1) (default 2)
 #   LBUG_FETCH_ATTEMPTS       attempts before giving up (default 5)
 #   LBUG_FETCH_CONFIG         path to the config.toml to read LBUG_VERSION from
+#   LBUG_FETCH_UNZIP          the unzip command (default unzip); a nonexistent name hides it
 
 set -euo pipefail
 
@@ -56,15 +64,16 @@ esac
 
 # Target triple -> upstream asset. A new release target needs a row here.
 linux_suffix=""
+# `platform` is build.rs's CARGO_CFG_TARGET_OS-CARGO_CFG_TARGET_ARCH for that triple.
 case "$triple" in
-  aarch64-apple-darwin) asset="liblbug-static-osx-arm64.tar.gz"; libname="liblbug.a" ;;
-  x86_64-unknown-linux-gnu) asset="liblbug-static-linux-x86_64-compat.tar.gz"; libname="liblbug.a"; linux_suffix="-compat" ;;
-  aarch64-unknown-linux-gnu) asset="liblbug-static-linux-aarch64-compat.tar.gz"; libname="liblbug.a"; linux_suffix="-compat" ;;
-  x86_64-pc-windows-msvc) asset="liblbug-static-windows-x86_64.zip"; libname="lbug.lib" ;;
+  aarch64-apple-darwin) asset="liblbug-static-osx-arm64.tar.gz"; libname="liblbug.a"; platform="macos-aarch64" ;;
+  x86_64-unknown-linux-gnu) asset="liblbug-static-linux-x86_64-compat.tar.gz"; libname="liblbug.a"; platform="linux-x86_64"; linux_suffix="-compat" ;;
+  aarch64-unknown-linux-gnu) asset="liblbug-static-linux-aarch64-compat.tar.gz"; libname="liblbug.a"; platform="linux-aarch64"; linux_suffix="-compat" ;;
+  x86_64-pc-windows-msvc) asset="liblbug-static-windows-x86_64.zip"; libname="lbug.lib"; platform="windows-x86_64" ;;
   *) die "no liblbug prebuilt mapping for target '$triple' — add it to scripts/fetch-lbug-prebuilt.sh" ;;
 esac
 
-key="version-${version}${linux_suffix}"
+key="version-${version}-${platform}${linux_suffix}"
 lib_dir="$cache_dir/$key/lib"
 default_url="https://github.com/LadybugDB/ladybug/releases/download/v${version}/${asset}"
 
@@ -98,9 +107,36 @@ if [[ -e "$lib_dir" ]]; then
 fi
 
 command -v curl >/dev/null 2>&1 || die "curl not found on PATH"
+
+# Pick the zip extractor once, before downloading anything.
+unzip_cmd="${LBUG_FETCH_UNZIP:-unzip}"
+wintar="${SYSTEMROOT:-}/System32/tar.exe"
+zip_extractor=""
 case "$asset" in
-  *.zip) command -v unzip >/dev/null 2>&1 || die "unzip not found on PATH (needed for $asset)" ;;
+  *.zip)
+    if command -v "$unzip_cmd" >/dev/null 2>&1; then
+      zip_extractor="unzip"
+    elif [[ -n "${SYSTEMROOT:-}" && -x "$wintar" ]] && command -v cygpath >/dev/null 2>&1; then
+      zip_extractor="bsdtar"
+    else
+      die "cannot extract $asset: neither unzip nor Windows' \$SYSTEMROOT/System32/tar.exe (with cygpath) is available"
+    fi
+    ;;
 esac
+
+# extract_zip <archive> <dir> — returns the extractor's status, so a failure is a failed attempt.
+extract_zip() {
+  case "$zip_extractor" in
+    unzip)
+      note "extracting $asset with unzip"
+      "$unzip_cmd" -q -o "$1" -d "$2"
+      ;;
+    bsdtar)
+      note "extracting $asset with $wintar"
+      "$wintar" -xf "$(cygpath -w "$1")" -C "$(cygpath -w "$2")"
+      ;;
+  esac
+}
 
 attempts="${LBUG_FETCH_ATTEMPTS:-5}"
 backoff="${LBUG_FETCH_BACKOFF_BASE:-2}"
@@ -130,7 +166,7 @@ while [[ $attempt -le $attempts ]]; do
   mkdir -p "$work/extract"
   if curl -fsSL --connect-timeout 30 --max-time 600 "$url" -o "$work/archive" \
      && { case "$asset" in
-            *.zip) unzip -q -o "$work/archive" -d "$work/extract" ;;
+            *.zip) extract_zip "$work/archive" "$work/extract" ;;
             *) tar -xzf "$work/archive" -C "$work/extract" ;;
           esac; } \
      && complete "$work/extract"; then

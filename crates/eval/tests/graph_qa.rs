@@ -17,7 +17,7 @@ use lcg_eval::graph_qa::mock::ScriptedModel;
 use lcg_eval::graph_qa::plans::{self, PlansFile};
 use lcg_eval::graph_qa::report::{Meta, Report};
 use lcg_eval::graph_qa::runner::{self, Inputs, QmdSetup, RunError, RunOutput};
-use lcg_eval::graph_qa::{load_questions, prompts};
+use lcg_eval::graph_qa::{load_questions, prompts, scorer};
 use lcg_eval::llm_client::ModelRequest;
 use lcg_eval::retrieval::generator::graph_questions::{self, GraphQuestion};
 use lcg_eval::retrieval::lcg::RpcTransport;
@@ -353,6 +353,11 @@ async fn smoke_every_runner_is_scored_and_the_report_has_every_section() {
     assert_eq!(
         j["meta"]["planner_prompt_version"],
         prompts::PLANNER_PROMPT_VERSION
+    );
+    assert_eq!(j["meta"]["scorer_version"], scorer::SCORER_VERSION);
+    assert!(
+        md.contains(scorer::SCORER_VERSION),
+        "header names the scorer"
     );
     for section in [
         "## Overall",
@@ -868,4 +873,34 @@ async fn a_reader_that_answers_in_prose_fails_the_run_and_names_the_runner() {
     .await
     .unwrap();
     lcg_eval::graph_qa::check_reader_errors(&ok, false).unwrap();
+}
+
+#[test]
+fn rescore_reads_a_recorded_report_offline_and_prints_old_new_delta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let report = tmp.path().join("graph-qa.json");
+    // A v1-era report: no scorer_version, and an i013-style inflated answer scored 1.0.
+    let doc = json!({"meta": {}, "scores": {"per_question": [
+        {"id": "i013", "scoring": "set",
+         "gold": ["Cedar Core", "Helix Core", "Juniper Core", "Nimbus Core", "Sable Core"],
+         "runners": {"walk": {"answers": ["Core"], "score": 1.0}}}]}});
+    std::fs::write(&report, doc.to_string()).unwrap();
+    let out = cli(&["--rescore", report.to_str().unwrap()]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains(lcg_eval::graph_qa::scorer::SCORER_VERSION),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("| `walk` set | 1 | 1.000 | 0.333 | -0.667 | 1 |"),
+        "{stdout}"
+    );
+    // An unreadable report is a run failure, not a usage error.
+    let out = cli(&["--rescore", "/nonexistent/graph-qa.json"]);
+    assert_eq!(out.status.code(), Some(1));
 }

@@ -244,7 +244,7 @@ async fn hub_neighbourhood_is_lean_by_default_and_full_with_include() {
     let mut with = params.clone();
     with["include"] = json!(["endpoint_mentions"]);
     let t0 = std::time::Instant::now();
-    let full = ok(&s, "knowledge_get_entity_neighbors", with).await;
+    let mut reply = ok(&s, "knowledge_get_entity_neighbors", with.clone()).await;
     let full_elapsed = t0.elapsed();
     eprintln!("neighbours, 10k-mention hub x 150 edges: default {lean_elapsed:?}, include {full_elapsed:?}");
     // Keeping reads fast: the lean default must not be slower than the opt-in full read, with a
@@ -253,7 +253,25 @@ async fn hub_neighbourhood_is_lean_by_default_and_full_with_include() {
         lean_elapsed <= full_elapsed + std::time::Duration::from_secs(2),
         "default {lean_elapsed:?} vs include {full_elapsed:?}"
     );
-    for e in full["edges"].as_array().unwrap() {
+    // The uncapped reply is tens of MB, over the default 16 MiB reply ceiling (issue #1034): it is
+    // cut at an edge boundary and continued with `next_cursor`, losing nothing.
+    let mut full_edges: Vec<Value> = reply["edges"].as_array().unwrap().clone();
+    let mut full_bytes = serde_json::to_vec(&reply).unwrap().len();
+    let mut cuts = 0;
+    while let Some(c) = reply["next_cursor"].as_str().map(str::to_string) {
+        assert_eq!(reply["truncated"], true, "only a cut reply continues");
+        cuts += 1;
+        with["cursor"] = json!(c);
+        reply = ok(&s, "knowledge_get_entity_neighbors", with.clone()).await;
+        full_bytes += serde_json::to_vec(&reply).unwrap().len();
+        full_edges.extend(reply["edges"].as_array().unwrap().iter().cloned());
+    }
+    assert!(
+        cuts >= 1,
+        "the include reply should exceed the default ceiling"
+    );
+    assert_eq!(full_edges.len(), EDGES);
+    for e in &full_edges {
         let uuids = e["episode_uuids"].as_array().unwrap();
         let descs = e["source_descriptions"].as_array().unwrap();
         assert_eq!(uuids.len(), descs.len());
@@ -261,7 +279,6 @@ async fn hub_neighbourhood_is_lean_by_default_and_full_with_include() {
         let expected = HUB + if nb == "nb-000" { 25 } else { 1 };
         assert_eq!(uuids.len(), expected, "{nb}");
     }
-    let full_bytes = serde_json::to_vec(&full).unwrap().len();
     assert!(full_bytes > 100 * bytes, "{full_bytes} vs {bytes}");
 
     // Entity caps on the hub itself (list_entities), then paging through every mention.

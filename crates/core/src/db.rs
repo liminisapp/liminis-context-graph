@@ -70,8 +70,10 @@ pub struct Db {
 }
 
 /// Observability for the statement-level FTS backstop (issue #649, ADR-0649): how many times a
-/// write hit `FTS index '<idx>' is inconsistent` and `Conn` rebuilt all 3 FTS indexes and
-/// retried, and when the last such repair finished. The open-time marker-driven rebuild is a
+/// write hit a stale-index error and `Conn` rebuilt all 3 FTS indexes and retried, and when the
+/// last such repair finished. The error reads `Detected a stale string primary-key hash index
+/// entry (issue #1092) …` on lbug 0.23 and later and `FTS index '<idx>' is inconsistent` on older
+/// versions (see `error::is_fts_inconsistent_error`). The open-time marker-driven rebuild is a
 /// one-time, logged event and is deliberately not counted here.
 #[derive(Default)]
 pub struct FtsRepairStatus {
@@ -282,8 +284,14 @@ impl Db {
 
     /// Like [`Db::open`], but with an explicit lbug tuning instead of reading the environment.
     pub fn open_with(path: &str, tuning: &crate::lbug_config::LbugTuning) -> Result<Self, Error> {
+        // Issue #1080: before lbug opens or creates anything (Windows non-ASCII paths,
+        // LadybugDB/ladybug#1553). Remove with `db_path_guard`.
+        crate::db_path_guard::check_database_path(path)?;
         let _open_guard = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let inner = lbug::Database::new(path, tuning.system_config()).map_err(|e| {
+        // Issue #1087: lbug replays the log inside `Database::new`, loading whatever extension
+        // binaries it names, so records naming another version's must be neutralised first.
+        let logs = crate::lbug_log_guard::prepare(path)?;
+        let opened = lbug::Database::new(path, tuning.system_config()).map_err(|e| {
             if tuning.is_customized() {
                 // Embed the original message verbatim so substring-based classification of
                 // real corruption (`is_recoverable` in the service) is unaffected.
@@ -295,7 +303,14 @@ impl Db {
             } else {
                 Error::from(e)
             }
-        })?;
+        });
+        let inner = match opened {
+            Ok(inner) => inner,
+            Err(e) => {
+                logs.restore();
+                return Err(e);
+            }
+        };
         // Both INSTALL and LOAD EXTENSION are write transactions in lbug,
         // and both must run before any vector / FTS use. Extensions persist at
         // the Database level (not per-Connection), so we set them up once here
@@ -351,6 +366,7 @@ impl Db {
             let _ = setup_conn.query("LOAD EXTENSION fts")?;
         }
         drop(setup_conn);
+        logs.finish();
         Ok(Self {
             inner,
             lookup_key_status: LookupKeyStatus::default(),
@@ -759,7 +775,7 @@ impl<'db> Conn<'db> {
             json_params_to_values(params).into_iter().unzip();
         let bound: Vec<(&str, Value)> = keys.iter().map(|k| k.as_str()).zip(vals).collect();
         let result = self.inner.execute(prepared, bound)?;
-        let rows: Vec<Vec<Value>> = result.collect();
+        let rows: Vec<Vec<Value>> = collect_rows(result)?;
         Ok(rows
             .first()
             .and_then(|row| row.first())
@@ -778,12 +794,13 @@ impl<'db> Conn<'db> {
         cypher: &str,
         params: serde_json::Value,
     ) -> Result<Vec<Vec<Value>>, Error> {
+        QUERY_COUNT.with(|c| c.set(c.get() + 1));
         let mut prepared = self.inner.prepare(cypher)?;
         let (keys, vals): (Vec<String>, Vec<Value>) =
             json_params_to_values(&params).into_iter().unzip();
         let bound: Vec<(&str, Value)> = keys.iter().map(|k| k.as_str()).zip(vals).collect();
         let result = self.inner.execute(&mut prepared, bound)?;
-        Ok(result.collect())
+        collect_rows(result)
     }
 
     /// Public pass-through for raw Cypher statements with no result rows.
@@ -797,7 +814,8 @@ impl<'db> Conn<'db> {
         sql: &str,
     ) -> Result<impl Iterator<Item = Vec<lbug::Value>> + '_, Error> {
         let result = self.inner.query(sql)?;
-        Ok(result)
+        // Materialized eagerly so callers keep a plain `Vec<Value>` item (issue #930).
+        Ok(collect_rows(result)?.into_iter())
     }
 
     /// Runs a raw Cypher SELECT and returns rows as string columns (T012 pass-through).
@@ -817,7 +835,7 @@ impl<'db> Conn<'db> {
             }
         };
         let mut rows = Vec::new();
-        for row in result {
+        for row in collect_rows(result)? {
             rows.push(row.iter().map(value_as_string).collect());
         }
         self.executed_mutations
@@ -1519,6 +1537,32 @@ impl<'db> Conn<'db> {
         uuids: Option<&[&str]>,
         entity_uuid: Option<&str>,
     ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
+        self.retrieve_episodes_page_inner(
+            groups,
+            limit,
+            name_prefix,
+            after,
+            uuids,
+            entity_uuid,
+            None,
+        )
+    }
+
+    /// [`Self::retrieve_episodes_page_by_uuids`] keeping only episodes live at `live_at_us`
+    /// (issue #1041): the Cypher form of `EpisodeOriginInfo::is_live` — not superseded by then,
+    /// not part of a revision committed after it, and already ingested. `None` applies no
+    /// liveness predicate (the public read's behaviour, byte-for-byte).
+    #[allow(clippy::too_many_arguments)]
+    fn retrieve_episodes_page_inner(
+        &self,
+        groups: Option<&[&str]>,
+        limit: usize,
+        name_prefix: Option<&str>,
+        after: Option<(i64, &str)>,
+        uuids: Option<&[&str]>,
+        entity_uuid: Option<&str>,
+        live_at_us: Option<i64>,
+    ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
         if uuids.is_some_and(|u| u.is_empty()) {
             return Ok(vec![]);
         }
@@ -1539,6 +1583,10 @@ impl<'db> Conn<'db> {
         if let Some(e) = entity_uuid {
             preds.push("en.uuid = $entity_uuid");
             params["entity_uuid"] = serde_json::json!(e);
+        }
+        if let Some(us) = live_at_us {
+            preds.push(EPISODE_LIVE_AT_PREDICATE);
+            params["live_at"] = serde_json::json!(micros_to_rfc3339(us)?);
         }
         if let Some((us, uuid)) = after {
             preds.push(
@@ -1618,6 +1666,57 @@ impl<'db> Conn<'db> {
             ));
         }
         Ok(rows)
+    }
+
+    /// The episodes that `MENTIONS` `entity_uuid` and are live at `live_at_us`, newest first, with
+    /// the same `(created_at, uuid)` order as [`Self::retrieve_episodes_page_by_uuids`] (issue
+    /// #1041). One query, `LIMIT` pushed into storage.
+    pub fn retrieve_live_entity_episodes(
+        &self,
+        groups: Option<&[&str]>,
+        entity_uuid: &str,
+        live_at_us: i64,
+        limit: usize,
+    ) -> Result<Vec<(EpisodicRow, i64)>, Error> {
+        self.retrieve_episodes_page_inner(
+            groups,
+            limit,
+            None,
+            None,
+            None,
+            Some(entity_uuid),
+            Some(live_at_us),
+        )
+    }
+
+    /// How many distinct episodes live at `live_at_us` mention `entity_uuid` (issue #1041) — the
+    /// total behind [`Self::retrieve_live_entity_episodes`]. One query.
+    pub fn live_episode_count_for_entity(
+        &self,
+        groups: Option<&[&str]>,
+        entity_uuid: &str,
+        live_at_us: i64,
+    ) -> Result<usize, Error> {
+        let mut preds = vec!["en.uuid = $entity_uuid", EPISODE_LIVE_AT_PREDICATE];
+        let mut params = serde_json::json!({
+            "entity_uuid": entity_uuid,
+            "live_at": micros_to_rfc3339(live_at_us)?,
+        });
+        if let Some(gids) = groups.filter(|g| !g.is_empty()) {
+            preds.push("ep.group_id IN $gids");
+            params["gids"] = serde_json::json!(gids);
+        }
+        let cypher = format!(
+            "MATCH (ep:Episodic)-[:MENTIONS]->(en:Entity) WHERE {} \
+             RETURN count(DISTINCT ep.uuid)",
+            preds.join(" AND ")
+        );
+        let rows = self.query_params(&cypher, params)?;
+        Ok(rows
+            .first()
+            .and_then(|r| r.first())
+            .map(|v| value_as_match_count(v) as usize)
+            .unwrap_or(0))
     }
 
     /// Deletes an Episodic node and all its connected edges.
@@ -2534,41 +2633,84 @@ impl<'db> Conn<'db> {
     }
 
     /// Every live (not superseded) episode of `(group_id, doc_id)` with the columns the
-    /// document-mode baseline needs (issue #785).
+    /// document-mode baseline needs (issue #785), plus the doc-less chunk-mode episodes that
+    /// belong to the document by exact source identity (issue #1055, ADR-1055).
+    ///
+    /// The second set is the mode-transition fallback: live, chunk-eligible episodes of the same
+    /// group with no `doc_id` whose stored `source_file` is byte-equal to `doc_id`, or — for
+    /// legacy rows with no stored `source_file` — that the #853 legacy rule attributes to it
+    /// ([`crate::source_identity::episode_matches_source`], the rule `knowledge_delete_by_source`
+    /// uses). Never a prefix or substring match; rows with any `doc_id` and document-mode rows
+    /// are never taken. Each uuid appears once.
     pub fn document_baseline_episodes(
         &self,
         group_id: &str,
         doc_id: &str,
     ) -> Result<Vec<crate::document::diff::BaselineEpisode>, Error> {
+        const COLUMNS: &str = "ep.uuid, ep.name, ep.write_path, ep.revision_id, \
+             ep.revision_committed_at, ep.heading_path, ep.chunk_hash, ep.byte_start, ep.content";
+        let live_at = ingested_at_or_now("");
         let rows = self.query_params(
-            "MATCH (ep:Episodic) WHERE ep.group_id = $gid AND ep.doc_id = $doc_id \
-             AND (ep.superseded_at IS NULL \
-                  OR (ep.supersession_reason = 'document_removed' AND ep.superseded_at > $live_at)) \
-             RETURN ep.uuid, ep.name, ep.write_path, ep.revision_id, ep.revision_committed_at, \
-             ep.heading_path, ep.chunk_hash, ep.byte_start, ep.content",
+            &format!(
+                "MATCH (ep:Episodic) WHERE ep.group_id = $gid AND ep.doc_id = $doc_id \
+                 AND (ep.superseded_at IS NULL \
+                      OR (ep.supersession_reason = 'document_removed' \
+                          AND ep.superseded_at > $live_at)) \
+                 RETURN {COLUMNS}"
+            ),
             serde_json::json!({
                 "gid": group_id,
                 "doc_id": doc_id,
-                "live_at": ingested_at_or_now(""),
+                "live_at": live_at,
             }),
         )?;
-        Ok(rows
-            .into_iter()
-            .map(|r| crate::document::diff::BaselineEpisode {
-                uuid: value_as_string(&r[0]),
-                name: value_as_string(&r[1]),
-                write_path: value_as_optional_string(&r[2]),
-                revision_id: value_as_optional_string(&r[3]),
-                revision_committed_at_us: match &r[4] {
-                    lbug::Value::Null(_) => None,
-                    other => Some(value_as_timestamp_micros(other)),
-                },
-                heading_path: value_as_str_list(&r[5]),
-                chunk_hash: value_as_optional_string(&r[6]),
-                byte_start: value_as_optional_i64(&r[7]),
-                content: value_as_string(&r[8]),
-            })
-            .collect())
+        let mut episodes: Vec<crate::document::diff::BaselineEpisode> =
+            rows.iter().map(|r| baseline_episode_from_row(r)).collect();
+
+        // Mode-transition fallback. An empty `doc_id` never matches anything.
+        if !doc_id.is_empty() {
+            let rows = self.query_params(
+                &format!(
+                    "MATCH (ep:Episodic) WHERE ep.group_id = $gid \
+                     AND (ep.doc_id IS NULL OR ep.doc_id = '') \
+                     AND (ep.write_path IS NULL OR ep.write_path = '' OR ep.write_path = 'chunk') \
+                     AND (ep.superseded_at IS NULL \
+                          OR (ep.supersession_reason = 'document_removed' \
+                              AND ep.superseded_at > $live_at)) \
+                     AND (ep.source_file = $src \
+                          OR ((ep.source_file IS NULL OR ep.source_file = '') \
+                              AND (ep.source_description = $src \
+                                   OR ep.source_description STARTS WITH $prefix))) \
+                     RETURN {COLUMNS}, ep.source_file, ep.source_description"
+                ),
+                serde_json::json!({
+                    "gid": group_id,
+                    "src": doc_id,
+                    "prefix": format!("{doc_id}:"),
+                    "live_at": live_at,
+                }),
+            )?;
+            let mut seen: std::collections::HashSet<String> =
+                episodes.iter().map(|e| e.uuid.clone()).collect();
+            for row in &rows {
+                let source_file = value_as_optional_string(&row[9]);
+                let write_path = value_as_optional_string(&row[2]);
+                if !crate::source_identity::episode_matches_source(
+                    source_file.as_deref(),
+                    &value_as_string(&row[10]),
+                    &value_as_string(&row[1]),
+                    write_path.as_deref(),
+                    doc_id,
+                ) {
+                    continue;
+                }
+                let ep = baseline_episode_from_row(row);
+                if seen.insert(ep.uuid.clone()) {
+                    episodes.push(ep);
+                }
+            }
+        }
+        Ok(episodes)
     }
 
     /// The pending (uncommitted) document unit episodes of `(group_id, doc_id)` left by earlier
@@ -4183,21 +4325,7 @@ impl<'db> Conn<'db> {
         let result = self.query_params(cypher, params)?;
         let mut rows = Vec::new();
         for row in result {
-            rows.push(RelatesToEdge {
-                uuid: value_as_string(&row[0]),
-                name: value_as_string(&row[1]),
-                source_node_uuid: value_as_string(&row[2]),
-                target_node_uuid: value_as_string(&row[3]),
-                group_id: value_as_string(&row[4]),
-                fact: value_as_string(&row[5]),
-                valid_at: value_as_optional_timestamp_str(&row[6]),
-                invalid_at: value_as_optional_timestamp_str(&row[7]),
-                attributes: value_as_string(&row[8]),
-                relation_type: value_as_optional_string(&row[9]),
-                ingested_at: value_as_timestamp_str(&row[10]),
-                created_at: value_as_timestamp_str(&row[11]),
-                ..Default::default()
-            });
+            rows.push(relates_to_edge_from_row(&row));
         }
         Ok(rows)
     }
@@ -4401,7 +4529,7 @@ impl<'db> Conn<'db> {
         group_ids: Option<&[&str]>,
         limit: usize,
     ) -> Result<Vec<PassageResult>, Error> {
-        self.vector_search_episodic_origins(embedding, group_ids, limit, None)
+        self.vector_search_episodic_origins(embedding, group_ids, limit, None, None)
     }
 
     /// [`Self::vector_search_episodic`] with an optional episode-`origins` filter (issue #752,
@@ -4410,15 +4538,21 @@ impl<'db> Conn<'db> {
     /// so the probe is oversampled ([`KIND_ANN_OVERSAMPLE`]) to keep a rare origin from being
     /// crowded out; recall of a rare origin is mitigated, not guaranteed. Every returned passage
     /// carries its episode's `origin`.
+    ///
+    /// `believed_at_us: Some(t)` (issue #1054) keeps only passages whose episode is believed at
+    /// `t` (see [`BELIEVED_EPISODE_PREDICATE`]). It is the third post-probe predicate and is
+    /// oversampled the same way, so up to `limit` believed passages come back whenever the
+    /// oversampled probe holds that many; `None` applies no belief filter.
     pub fn vector_search_episodic_origins(
         &self,
         embedding: &[f32],
         group_ids: Option<&[&str]>,
         limit: usize,
         origins: Option<&[crate::origin::Origin]>,
+        believed_at_us: Option<i64>,
     ) -> Result<Vec<PassageResult>, Error> {
-        let where_clause = episodic_where_clause(group_ids, origins);
-        let probe = if origins.is_some() {
+        let where_clause = episodic_where_clause(group_ids, origins, believed_at_us);
+        let probe = if origins.is_some() || believed_at_us.is_some() {
             limit.saturating_mul(KIND_ANN_OVERSAMPLE)
         } else {
             limit
@@ -4436,7 +4570,7 @@ impl<'db> Conn<'db> {
             "limit": limit as i64,
             "probe": probe as i64,
         });
-        add_episodic_filter_params(&mut params, group_ids, origins);
+        add_episodic_filter_params(&mut params, group_ids, origins, believed_at_us);
         let result = self.query_params(&cypher, params)?;
         Ok(result
             .iter()
@@ -4459,8 +4593,9 @@ impl<'db> Conn<'db> {
         group_ids: Option<&[&str]>,
         origins: Option<&[crate::origin::Origin]>,
         limit: usize,
+        believed_at_us: Option<i64>,
     ) -> Result<Vec<(String, f64)>, Error> {
-        let where_clause = episodic_where_clause(group_ids, origins);
+        let where_clause = episodic_where_clause(group_ids, origins, believed_at_us);
         let cypher = format!(
             "CALL QUERY_FTS_INDEX('Episodic', 'episode_content', $q) \
              WITH node, score {where_clause} \
@@ -4468,7 +4603,7 @@ impl<'db> Conn<'db> {
              ORDER BY score DESC LIMIT $limit"
         );
         let mut params = serde_json::json!({ "q": query, "limit": limit as i64 });
-        add_episodic_filter_params(&mut params, group_ids, origins);
+        add_episodic_filter_params(&mut params, group_ids, origins, believed_at_us);
         self.collect_uuid_score_pairs(&cypher, params)
     }
 
@@ -4606,6 +4741,192 @@ impl<'db> Conn<'db> {
             ),
         };
         self.collect_relates_to_edges(cypher, params)
+    }
+
+    /// One page of RELATES_TO edges for the #1034 paged reads: filters, order and keyset position
+    /// are all pushed into the query, which fetches `limit` rows (callers ask for `page + 1` to
+    /// learn whether more remain). Each row carries its `created_at` in microseconds (`None` for
+    /// a NULL column) because the edge's own `created_at` string is second-precision.
+    ///
+    /// NULL `created_at` sorts last in [`EdgeOrder::CreatedAsc`], so a NULL-timestamp row is
+    /// visited exactly once, after every dated row.
+    pub fn list_relationships_page(
+        &self,
+        filter: &RelFilter<'_>,
+        order: EdgeOrder,
+        after: Option<&EdgeAfter>,
+        limit: usize,
+    ) -> Result<Vec<(RelatesToEdge, Option<i64>)>, Error> {
+        let mut preds: Vec<String> = Vec::new();
+        let mut params = serde_json::json!({ "limit": limit.min(i64::MAX as usize) as i64 });
+        if let Some(gids) = filter.group_ids.filter(|g| !g.is_empty()) {
+            preds.push("rn.group_id IN $gids".to_string());
+            params["gids"] = serde_json::json!(gids);
+        }
+        if let Some(t) = filter.relation_types {
+            preds.push("rn.relation_type IN $rtypes".to_string());
+            params["rtypes"] = serde_json::json!(t);
+        }
+        if let Some(u) = filter.source_uuid {
+            preds.push("src.uuid = $source_uuid".to_string());
+            params["source_uuid"] = serde_json::json!(u);
+        }
+        if let Some(u) = filter.target_uuid {
+            preds.push("dst.uuid = $target_uuid".to_string());
+            params["target_uuid"] = serde_json::json!(u);
+        }
+        if let Some(u) = filter.endpoint_uuid {
+            preds.push("(src.uuid = $endpoint_uuid OR dst.uuid = $endpoint_uuid)".to_string());
+            params["endpoint_uuid"] = serde_json::json!(u);
+        }
+        if let Some(k) = filter.source_kind {
+            preds.push(
+                "(src.kind = $source_kind OR (src.kind IS NULL AND $source_kind = 'Entity'))"
+                    .to_string(),
+            );
+            params["source_kind"] = serde_json::json!(k);
+        }
+        if let Some(k) = filter.target_kind {
+            preds.push(
+                "(dst.kind = $target_kind OR (dst.kind IS NULL AND $target_kind = 'Entity'))"
+                    .to_string(),
+            );
+            params["target_kind"] = serde_json::json!(k);
+        }
+        // `valid_at` / `invalid_at` are TIMESTAMP_PARAM_NAMES, so these bind as typed Timestamps.
+        if let Some(t) = filter.valid_at {
+            preds.push(
+                "((rn.valid_at IS NULL OR rn.valid_at <= $valid_at) \
+                  AND (rn.invalid_at IS NULL OR rn.invalid_at > $valid_at))"
+                    .to_string(),
+            );
+            params["valid_at"] = serde_json::json!(t);
+        }
+        if let Some(t) = filter.invalid_at {
+            preds.push("(rn.invalid_at IS NOT NULL AND rn.invalid_at <= $invalid_at)".to_string());
+            params["invalid_at"] = serde_json::json!(t);
+        }
+        match (order, after) {
+            (EdgeOrder::CreatedAsc, Some(EdgeAfter::Created(c, u))) => {
+                params["after_uuid"] = serde_json::json!(u);
+                match c {
+                    Some(us) => {
+                        preds.push(
+                            "(rn.created_at > $created_at \
+                              OR (rn.created_at = $created_at AND rn.uuid > $after_uuid) \
+                              OR rn.created_at IS NULL)"
+                                .to_string(),
+                        );
+                        // `created_at` is a TIMESTAMP_PARAM_NAMES name: typed, µs-exact compare.
+                        params["created_at"] = serde_json::json!(micros_to_rfc3339(*us)?);
+                    }
+                    None => {
+                        preds.push("(rn.created_at IS NULL AND rn.uuid > $after_uuid)".to_string())
+                    }
+                }
+            }
+            (EdgeOrder::UuidDesc, Some(EdgeAfter::UuidDesc(u))) => {
+                preds.push("rn.uuid < $after_uuid".to_string());
+                params["after_uuid"] = serde_json::json!(u);
+            }
+            (_, None) => {}
+            _ => {
+                return Err(Error::InvalidCursor(
+                    "cursor position does not match the read's order".to_string(),
+                ))
+            }
+        }
+        let where_clause = if preds.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", preds.join(" AND "))
+        };
+        let order_by = match order {
+            EdgeOrder::CreatedAsc => "ORDER BY rn.created_at IS NULL, rn.created_at, rn.uuid",
+            EdgeOrder::UuidDesc => "ORDER BY rn.uuid DESC",
+            EdgeOrder::CreatedDesc => {
+                "ORDER BY rn.created_at IS NULL, rn.created_at DESC, rn.uuid DESC"
+            }
+        };
+        let cypher = format!(
+            "MATCH (src:Entity)-[:RELATES_TO]->(rn:RelatesToNode_)-[:RELATES_TO]->(dst:Entity) \
+             {where_clause}\
+             RETURN rn.uuid, rn.name, src.uuid, dst.uuid, rn.group_id, rn.fact, \
+             rn.valid_at, rn.invalid_at, rn.attributes, rn.relation_type, rn.ingested_at, \
+             rn.created_at {order_by} LIMIT $limit"
+        );
+        let result = self.query_params(&cypher, params)?;
+        let mut out = Vec::new();
+        for row in result {
+            let us = value_as_optional_timestamp_micros(&row[11]);
+            out.push((relates_to_edge_from_row(&row), us));
+        }
+        Ok(out)
+    }
+
+    /// One page of Entity nodes ordered by `created_at` (NULL last) then `uuid`, for
+    /// `knowledge_get_nodes_by_group` (#1034). `limit` rows are fetched; see
+    /// [`Self::list_relationships_page`] for the NULL and µs conventions.
+    pub fn get_entities_by_group_page(
+        &self,
+        group_ids: Option<&[&str]>,
+        after: Option<&(Option<i64>, String)>,
+        limit: usize,
+    ) -> Result<Vec<(EntityRow, Option<i64>)>, Error> {
+        let mut preds: Vec<String> = Vec::new();
+        let mut params = serde_json::json!({ "limit": limit.min(i64::MAX as usize) as i64 });
+        if let Some(gids) = group_ids {
+            preds.push("e.group_id IN $gids".to_string());
+            params["gids"] = serde_json::json!(gids);
+        }
+        if let Some((c, u)) = after {
+            params["after_uuid"] = serde_json::json!(u);
+            match c {
+                Some(us) => {
+                    preds.push(
+                        "(e.created_at > $created_at \
+                          OR (e.created_at = $created_at AND e.uuid > $after_uuid) \
+                          OR e.created_at IS NULL)"
+                            .to_string(),
+                    );
+                    params["created_at"] = serde_json::json!(micros_to_rfc3339(*us)?);
+                }
+                None => preds.push("(e.created_at IS NULL AND e.uuid > $after_uuid)".to_string()),
+            }
+        }
+        let where_clause = if preds.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {} ", preds.join(" AND "))
+        };
+        let cypher = format!(
+            "MATCH (e:Entity) {where_clause}\
+             RETURN e.uuid, e.name, e.group_id, e.labels, e.created_at, \
+             e.summary, e.attributes, e.kind, e.ingested_at, e.aliases \
+             ORDER BY e.created_at IS NULL, e.created_at, e.uuid LIMIT $limit"
+        );
+        let result = self.query_params(&cypher, params)?;
+        let mut rows = Vec::new();
+        for row in result {
+            let us = value_as_optional_timestamp_micros(&row[4]);
+            rows.push((
+                EntityRow {
+                    uuid: value_as_string(&row[0]),
+                    name: value_as_string(&row[1]),
+                    group_id: value_as_string(&row[2]),
+                    labels: value_as_str_list(&row[3]),
+                    created_at: value_as_timestamp_str(&row[4]),
+                    summary: value_as_string(&row[5]),
+                    attributes: value_as_string(&row[6]),
+                    kind: value_as_kind(&row[7]),
+                    ingested_at: value_as_timestamp_str(&row[8]),
+                    aliases: value_as_str_list(&row[9]),
+                    ..Default::default()
+                },
+                us,
+            ));
+        }
+        Ok(rows)
     }
 
     /// Returns 1-hop neighbors via two directed queries (outgoing + incoming), merged in Rust.
@@ -6109,7 +6430,7 @@ impl<'db> Conn<'db> {
         }
         let sql = format!("MATCH (n:{label}) RETURN count(*)");
         let result = self.inner.query(&sql)?;
-        for row in result {
+        for row in collect_rows(result)? {
             match &row[0] {
                 lbug::Value::Int64(n) => return Ok(*n as u64),
                 lbug::Value::UInt64(n) => return Ok(*n),
@@ -6159,7 +6480,7 @@ impl<'db> Conn<'db> {
         let result = self
             .inner
             .query("MATCH ()-[r:MENTIONS]->() RETURN count(*)")?;
-        for row in result {
+        for row in collect_rows(result)? {
             match &row[0] {
                 lbug::Value::Int64(n) => return Ok(*n as u64),
                 lbug::Value::UInt64(n) => return Ok(*n),
@@ -6176,7 +6497,7 @@ impl<'db> Conn<'db> {
         let result = self.inner.query(
             "MATCH (ep:Episodic) RETURN ep.created_at ORDER BY ep.created_at DESC LIMIT 1",
         )?;
-        Ok(result
+        Ok(collect_rows(result)?
             .into_iter()
             .next()
             .and_then(|row| value_as_optional_timestamp_str(&row[0])))
@@ -6388,7 +6709,7 @@ impl<'db> Conn<'db> {
         let legacy = self
             .inner
             .query("MATCH (w:WalPosition {id: 'singleton'}) RETURN w.applied_seq")?;
-        let Some(seq) = legacy
+        let Some(seq) = collect_rows(legacy)?
             .into_iter()
             .next()
             .and_then(|row| value_as_optional_u64(&row[0]))
@@ -6406,11 +6727,11 @@ impl<'db> Conn<'db> {
 
     /// Returns the earliest episode creation time as an ISO 8601 string, or None if empty.
     pub fn get_earliest_episode_time(&self) -> Result<Option<String>, Error> {
-        let mut result = self
+        let result = self
             .inner
             .query("MATCH (ep:Episodic) RETURN ep.created_at ORDER BY ep.created_at ASC LIMIT 1")
             .map_err(|e| Error::QueryFailed(format!("get_earliest_episode_time failed: {e}")))?;
-        if let Some(row) = result.next() {
+        if let Some(row) = collect_rows(result)?.into_iter().next() {
             match &row[0] {
                 lbug::Value::Null(_) => return Ok(None),
                 lbug::Value::Timestamp(dt) => {
@@ -7196,6 +7517,16 @@ impl<'db> Conn<'db> {
 
 // ── bound-parameter mapping ─────────────────────────────────────────────────────
 
+/// Materializes a raw lbug `QueryResult` into rows, surfacing per-row conversion failures as
+/// errors (issue #930). lbug 0.23 changed `QueryResult`'s item from `Vec<Value>` to
+/// `Result<Vec<Value>, ConversionError>`; a row that cannot be converted (decimal / interval /
+/// type mismatch) used to panic inside the crate and is now an ordinary `Error::Lbug`.
+pub(crate) fn collect_rows(result: lbug::QueryResult<'_>) -> Result<Vec<Vec<Value>>, Error> {
+    result
+        .map(|row| row.map_err(|e| Error::Lbug(lbug::Error::from(e))))
+        .collect()
+}
+
 /// Maps a JSON params object to lbug bound `(name, Value)` pairs for prepared-statement
 /// execution. Type-agnostic by design: lbug coerces each bound value to its destination
 /// column type, so we never need to know the schema here. (Empirically verified against
@@ -7211,6 +7542,25 @@ fn json_params_to_values(params: &serde_json::Value) -> Vec<(String, Value)> {
     map.iter()
         .map(|(k, v)| (k.clone(), json_value_for_param(k, v)))
         .collect()
+}
+
+/// Maps a `document_baseline_episodes` result row (the nine baseline columns) to a
+/// [`crate::document::diff::BaselineEpisode`].
+fn baseline_episode_from_row(r: &[lbug::Value]) -> crate::document::diff::BaselineEpisode {
+    crate::document::diff::BaselineEpisode {
+        uuid: value_as_string(&r[0]),
+        name: value_as_string(&r[1]),
+        write_path: value_as_optional_string(&r[2]),
+        revision_id: value_as_optional_string(&r[3]),
+        revision_committed_at_us: match &r[4] {
+            lbug::Value::Null(_) => None,
+            other => Some(value_as_timestamp_micros(other)),
+        },
+        heading_path: value_as_str_list(&r[5]),
+        chunk_hash: value_as_optional_string(&r[6]),
+        byte_start: value_as_optional_i64(&r[7]),
+        content: value_as_string(&r[8]),
+    }
 }
 
 /// Maps a `DocRevision` row (columns: uuid, group_id, doc_id, title, source_path, origin,
@@ -7304,6 +7654,7 @@ const TIMESTAMP_PARAM_NAMES: &[&str] = &[
     "ingested_at",
     "superseded_at",
     "live_at",
+    "believed_at",
     "effective_at",
     "recorded_at",
     // Document mode (issue #785): bound by bare `SET`/`CREATE` on TIMESTAMP columns.
@@ -7328,6 +7679,89 @@ fn json_value_for_param(key: &str, v: &serde_json::Value) -> Value {
         }
     }
     json_to_value(v)
+}
+
+/// Maps the 12-column `rn.uuid, rn.name, src.uuid, dst.uuid, rn.group_id, rn.fact, rn.valid_at,
+/// rn.invalid_at, rn.attributes, rn.relation_type, rn.ingested_at, rn.created_at` row.
+fn relates_to_edge_from_row(row: &[lbug::Value]) -> RelatesToEdge {
+    RelatesToEdge {
+        uuid: value_as_string(&row[0]),
+        name: value_as_string(&row[1]),
+        source_node_uuid: value_as_string(&row[2]),
+        target_node_uuid: value_as_string(&row[3]),
+        group_id: value_as_string(&row[4]),
+        fact: value_as_string(&row[5]),
+        valid_at: value_as_optional_timestamp_str(&row[6]),
+        invalid_at: value_as_optional_timestamp_str(&row[7]),
+        attributes: value_as_string(&row[8]),
+        relation_type: value_as_optional_string(&row[9]),
+        ingested_at: value_as_timestamp_str(&row[10]),
+        created_at: value_as_timestamp_str(&row[11]),
+        ..Default::default()
+    }
+}
+
+/// Filters of [`Conn::list_relationships_page`] (issue #1034). Every set filter must hold.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RelFilter<'a> {
+    /// `None` or an empty slice means every group.
+    pub group_ids: Option<&'a [&'a str]>,
+    /// Exact match on `relation_type`.
+    pub relation_types: Option<&'a [String]>,
+    pub source_uuid: Option<&'a str>,
+    pub target_uuid: Option<&'a str>,
+    /// Either endpoint.
+    pub endpoint_uuid: Option<&'a str>,
+    /// Normalised entity kinds of the endpoints.
+    pub source_kind: Option<&'a str>,
+    pub target_kind: Option<&'a str>,
+    /// Point in time: edges valid at it. RFC-3339 or space format.
+    pub valid_at: Option<&'a str>,
+    /// Edges invalidated at or before it. RFC-3339 or space format.
+    pub invalid_at: Option<&'a str>,
+}
+
+thread_local! {
+    /// Parameterized read queries issued by this thread (issue #1041). Read by
+    /// [`query_count`] so a test can show that a composite read issues a number of queries
+    /// independent of the size of the data it reads. Thread-local so concurrently running tests
+    /// do not add noise to each other's measurement.
+    static QUERY_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of [`Conn::query_params`] calls this thread has made so far (monotonic; diff two
+/// readings to measure a span).
+pub fn query_count() -> u64 {
+    QUERY_COUNT.with(|c| c.get())
+}
+
+/// Row order of [`Conn::list_relationships_page`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeOrder {
+    /// `created_at` ascending (NULL last), then `uuid` ascending — the paged order.
+    CreatedAsc,
+    /// `uuid` descending — the legacy unpaged order of `knowledge_list_relationships`.
+    UuidDesc,
+    /// `created_at` descending (NULL last), then `uuid` descending — newest first. Used only by
+    /// `knowledge_entity_context` (issue #1041) to take a bounded newest-edge window; it takes
+    /// no keyset position and never appears in a cursor.
+    CreatedDesc,
+}
+
+/// Keyset position (exclusive) of [`Conn::list_relationships_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EdgeAfter {
+    /// After `(created_at µs | NULL, uuid)` in [`EdgeOrder::CreatedAsc`].
+    Created(Option<i64>, String),
+    /// After `uuid` in [`EdgeOrder::UuidDesc`].
+    UuidDesc(String),
+}
+
+/// A keyset `created_at` bound as the RFC-3339 string a TIMESTAMP_PARAM_NAMES param is typed from.
+fn micros_to_rfc3339(us: i64) -> Result<String, Error> {
+    let dt = time::OffsetDateTime::from_unix_timestamp_nanos(us as i128 * 1_000)
+        .map_err(|e| Error::InvalidCursor(format!("bad position: {e}")))?;
+    Ok(format_datetime_rfc3339_subsecond(dt))
 }
 
 /// Parses a timestamp string in either format this codebase accepts on a `TIMESTAMP` column:
@@ -7539,6 +7973,17 @@ pub struct MoveCandidate {
     pub chunk_id: Option<String>,
     pub write_path: Option<String>,
 }
+
+/// `EpisodeOriginInfo::is_live(t)` as Cypher over an `ep` `Episodic` row (binds `$live_at`):
+/// not superseded by `t`, not part of a revision that was never committed or committed after
+/// `t`, and already ingested at `t` (the episode analogue of an edge's `NotYetIngested`).
+/// Every query that pushes this predicate must also bind `live_at` (as a typed timestamp, it is in
+/// `TIMESTAMP_PARAM_NAMES`); the predicate and the binding travel together.
+const EPISODE_LIVE_AT_PREDICATE: &str =
+    "(ep.superseded_at IS NULL OR ep.superseded_at > $live_at) \
+     AND (ep.revision_id IS NULL \
+          OR (ep.revision_committed_at IS NOT NULL AND ep.revision_committed_at <= $live_at)) \
+     AND (ep.ingested_at IS NULL OR ep.ingested_at <= $live_at)";
 
 /// The canonical "believed now" test on an `ep` `Episodic` row (binds `$live_at`): never
 /// superseded, or superseded only at a *future* instant by a document supersession (#707) or a
@@ -7832,6 +8277,7 @@ const KIND_ANN_OVERSAMPLE: usize = 10;
 fn episodic_where_clause(
     group_ids: Option<&[&str]>,
     origins: Option<&[crate::origin::Origin]>,
+    believed_at_us: Option<i64>,
 ) -> String {
     let mut preds: Vec<&str> = Vec::new();
     if matches!(group_ids, Some(g) if !g.is_empty()) {
@@ -7840,6 +8286,9 @@ fn episodic_where_clause(
     if origins.is_some() {
         preds.push("coalesce(node.origin, '') IN $origins");
     }
+    if believed_at_us.is_some() {
+        preds.push(BELIEVED_EPISODE_PREDICATE);
+    }
     if preds.is_empty() {
         String::new()
     } else {
@@ -7847,11 +8296,22 @@ fn episodic_where_clause(
     }
 }
 
-/// Binds the `$gids` / `$origins` parameters [`episodic_where_clause`] refers to.
+/// Believed-at-`$believed_at` test on a `node` `Episodic` row (issue #1054): the Cypher form of
+/// [`crate::belief::EpisodeSupersession::live_at`]. Not superseded at or before the instant (a
+/// future `superseded_at`, a pending document supersession, is still live — ADR-0707), and not
+/// part of a document revision that had not committed by then (ADR-0785).
+const BELIEVED_EPISODE_PREDICATE: &str = "(node.superseded_at IS NULL \
+     OR node.superseded_at > $believed_at) \
+     AND (node.revision_id IS NULL \
+          OR (node.revision_committed_at IS NOT NULL \
+              AND node.revision_committed_at <= $believed_at))";
+
+/// Binds the `$gids` / `$origins` / `$believed_at` parameters [`episodic_where_clause`] refers to.
 fn add_episodic_filter_params(
     params: &mut serde_json::Value,
     group_ids: Option<&[&str]>,
     origins: Option<&[crate::origin::Origin]>,
+    believed_at_us: Option<i64>,
 ) {
     if let Some(gids) = group_ids {
         if !gids.is_empty() {
@@ -7866,6 +8326,23 @@ fn add_episodic_filter_params(
         }
         params["origins"] = serde_json::json!(names);
     }
+    if let Some(us) = believed_at_us {
+        params["believed_at"] = serde_json::json!(micros_to_rfc3339_lossy(us));
+    }
+}
+
+/// `us` microseconds since the epoch as the RFC-3339 string a `TIMESTAMP_PARAM_NAMES` param is
+/// typed from.
+fn micros_to_rfc3339_lossy(us: i64) -> String {
+    micros_to_rfc3339(us).unwrap_or_else(|_| "9999-12-31T23:59:59.000000+00:00".to_string())
+}
+
+/// Microseconds since the epoch as the zone-less UTC `YYYY-MM-DD HH:MM:SS` form every
+/// passage/episode timestamp on the wire uses (issue #1054), `None` if out of range.
+pub fn format_micros_zoneless(us: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp_nanos(us as i128 * 1_000)
+        .ok()
+        .map(format_datetime)
 }
 
 /// Builds a [`PassageResult`] from a row of the columns
@@ -7895,6 +8372,9 @@ fn passage_from_row(row: &[Value], score: f64, origin_idx: usize) -> PassageResu
         matched_queries: None,
         rerank_score: None,
         belief: None,
+        superseded_at: None,
+        superseded_by: None,
+        supersession_reason: None,
         source_file: value_as_optional_string(&row[origin_idx + 1]),
         chunk_id: value_as_optional_string(&row[origin_idx + 2]),
         legs: None,

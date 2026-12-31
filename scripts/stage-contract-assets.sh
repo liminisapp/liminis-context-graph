@@ -16,7 +16,7 @@
 #   contract-manifest.json  -- exactly the #852 shape and content: result schemas ONLY, one entry
 #     per method, no `kind` field. Existing readers (including ones that key a map by `method`)
 #     are unaffected by #937.
-#       { "lcg_version": "0.19.1", "tag": "v0.19.1", "draft": "draft-07",
+#       { "lcg_version": "0.24.2", "tag": "v0.24.2", "draft": "draft-07",
 #         "schemas": [ { "method": "...", "file": "....schema.json", "sha256": "..." } ] }
 #
 #   contract-manifest-v2.json -- the complete index (#937): every result, params and progress

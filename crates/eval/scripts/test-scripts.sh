@@ -81,7 +81,22 @@ make_fake_repo() {
   cat > "$root/target/release/lcg-eval" <<'STUB'
 #!/bin/sh
 echo "STUB-INVOKED $*" >> "$(dirname "$0")/../../stub-argv.log"
-exit 0
+# STUB_RC lets a test simulate lcg-eval refusing (nonzero exit); STUB_RECORDS=N makes the stub
+# write N records to its --record-cassette path, as a real recording run would.
+if [ -n "${STUB_RECORDS:-}" ]; then
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --record-cassette)
+        path="${2#*=}"; i=0
+        while [ "$i" -lt "$STUB_RECORDS" ]; do
+          printf '{"key": "r%d"}\n' "$i" >> "$path"; i=$((i + 1))
+        done
+        shift ;;
+    esac
+    shift
+  done
+fi
+exit "${STUB_RC:-0}"
 STUB
   chmod +x "$root/target/release/lcg-eval"
   echo "mode: strict" > "$root/crates/core/tests/fixtures/real_corpus_wal/ontology.yaml"
@@ -93,6 +108,18 @@ run06() {
   local repo="$1"; shift
   env LCG_EVAL_REPO="$repo" LCG_EVAL_WORK="$WORKROOT/work" "$@" \
     "$HERE/06-ontology-matrix.sh" 2>&1
+}
+
+run04() {
+  local repo="$1"; shift
+  env LCG_EVAL_REPO="$repo" LCG_EVAL_WORK="$WORKROOT/work" "$@" \
+    "$HERE/04-full-run.sh" 2>&1
+}
+
+run03b() {
+  local repo="$1"; shift
+  env LCG_EVAL_REPO="$repo" LCG_EVAL_WORK="$WORKROOT/work" "$@" \
+    "$HERE/03b-record-baseline.sh" 2>&1
 }
 
 # shellcheck source=/dev/null
@@ -370,6 +397,86 @@ env LCG_EVAL_REPO="$REPO_R7" LCG_EVAL_PRIVATE=1 LCG_EVAL_OUT="$WORKROOT/priv-out
 argv="$(cat "$REPO_R7/retr-argv.log")"
 assert_contains "--private" "$argv" "07 private mode passes --private"
 assert_contains "--judge-cache $WORKROOT/priv-cache.jsonl" "$argv" "07 private mode passes the judge cache"
+
+echo "== 04: cassette coverage guard (#1031) =="
+H=claude-haiku-4-5-20251001
+REPO_C1="$WORKROOT/c1"; make_fake_repo "$REPO_C1"
+make_cassette "$REPO_C1/anthropic-$H.jsonl" 228 b
+make_cassette "$REPO_C1/qwen3.6-27b.jsonl" 25 q
+out="$(run04 "$REPO_C1" ANTHROPIC_API_KEY=x)"; rc=$?
+assert_rc 0 "$rc" "04 reaches lcg-eval with a partial cassette on disk (the key check is lcg-eval's)"
+argv="$(cat "$REPO_C1/stub-argv.log")"
+assert_contains "--min-coverage 90" "$argv" "04 asks lcg-eval to enforce 90% coverage by default"
+assert_contains "--all" "$argv" "04 still requests the full corpus"
+
+: > "$REPO_C1/stub-argv.log"
+out="$(run04 "$REPO_C1" ANTHROPIC_API_KEY=x STUB_RC=1)"; rc=$?
+assert_rc 1 "$rc" "04 fails when lcg-eval refuses"
+assert_contains "03-capture-qwen.sh" "$out" "04 refusal points at the qwen step"
+assert_contains "03b-record-baseline.sh" "$out" "04 refusal points at the baseline step"
+assert_contains "LCG_EVAL_ALLOW_PARTIAL=1" "$out" "04 refusal names the override"
+
+: > "$REPO_C1/stub-argv.log"
+out="$(run04 "$REPO_C1" ANTHROPIC_API_KEY=x LCG_EVAL_ALLOW_PARTIAL=1)"; rc=$?
+assert_rc 0 "$rc" "04 proceeds with LCG_EVAL_ALLOW_PARTIAL=1"
+assert_not_contains "--min-coverage" "$(cat "$REPO_C1/stub-argv.log")" "04 override drops the coverage enforcement"
+assert_contains "NOTE" "$out" "04 override says the shortfall is reported, not silenced"
+
+# Pre-existing guards are unchanged: no key, and an empty cassette, both stop before the binary.
+: > "$REPO_C1/stub-argv.log"
+out="$(run04 "$REPO_C1" ANTHROPIC_API_KEY=)"; rc=$?
+assert_rc 1 "$rc" "04 without ANTHROPIC_API_KEY fails"
+: > "$REPO_C1/qwen3.6-27b.jsonl"
+out="$(run04 "$REPO_C1" ANTHROPIC_API_KEY=x)"; rc=$?
+assert_rc 1 "$rc" "04 with an empty cassette fails"
+assert_contains "03b-record-baseline.sh" "$out" "04 empty-cassette message points at 03b"
+assert_eq "" "$(cat "$REPO_C1/stub-argv.log")" "04 never reaches lcg-eval on those failures"
+
+echo "== 03b: baseline recorder (#1031) =="
+REPO_B1="$WORKROOT/b1"; make_fake_repo "$REPO_B1"
+out="$(run03b "$REPO_B1" ANTHROPIC_API_KEY=)"; rc=$?
+assert_rc 1 "$rc" "03b without ANTHROPIC_API_KEY fails fast"
+assert_contains "ANTHROPIC_API_KEY" "$out" "03b names the missing key"
+assert_eq "" "$(cat "$REPO_B1/stub-argv.log" 2>/dev/null)" "03b without a key never reaches lcg-eval"
+
+REPO_B0="$WORKROOT/b0"; mkdir -p "$REPO_B0"
+out="$(run03b "$REPO_B0" ANTHROPIC_API_KEY=x)"; rc=$?
+assert_rc 1 "$rc" "03b without the release binary fails fast"
+
+out="$(run03b "$REPO_B1" ANTHROPIC_API_KEY=x STUB_RECORDS=228)"; rc=$?
+assert_rc 0 "$rc" "03b full recording succeeds"
+argv="$(cat "$REPO_B1/stub-argv.log")"
+assert_contains "--record-cassette baseline=anthropic-$H.jsonl" "$argv" "03b writes the name 04 reads"
+assert_contains "--all" "$argv" "03b records the full corpus by default"
+assert_not_contains "--judge-cache" "$argv" "03b passes no judge cache"
+assert_not_contains "--output" "$argv" "03b writes no report"
+assert_not_contains "--judge-mode" "$argv" "03b requests no judging"
+assert_eq "1" "$(grep -c STUB-INVOKED "$REPO_B1/stub-argv.log")" "03b runs exactly one lcg-eval invocation"
+assert_eq "1" "$(grep -o -- '--backend' "$REPO_B1/stub-argv.log" | wc -l | tr -d ' ')" "03b runs a single backend"
+assert_eq "228" "$(cassette_records "$REPO_B1/anthropic-$H.jsonl")" "03b produced the cassette 04 expects"
+
+# Re-running moves the existing cassette aside rather than appending to it.
+out="$(run03b "$REPO_B1" ANTHROPIC_API_KEY=x STUB_RECORDS=228)"; rc=$?
+assert_rc 0 "$rc" "03b re-run succeeds"
+assert_contains "moved existing file aside" "$out" "03b backs up an existing baseline"
+assert_eq "228" "$(cassette_records "$REPO_B1/anthropic-$H.jsonl")" "03b re-run did not double the cassette"
+assert_eq "1" "$(ls "$REPO_B1"/anthropic-$H.jsonl.*.bak | wc -l | tr -d ' ')" "03b kept exactly one backup"
+
+# A limited recording uses a distinct name, so 04 can never read it.
+: > "$REPO_B1/stub-argv.log"
+out="$(env LCG_EVAL_REPO="$REPO_B1" LCG_EVAL_WORK="$WORKROOT/work" ANTHROPIC_API_KEY=x STUB_RECORDS=5 "$HERE/03b-record-baseline.sh" 5 2>&1)"; rc=$?
+assert_rc 0 "$rc" "03b LIMIT recording succeeds"
+argv="$(cat "$REPO_B1/stub-argv.log")"
+assert_contains "--limit 5" "$argv" "03b LIMIT passes --limit"
+assert_contains "baseline=anthropic-$H.limit5.jsonl" "$argv" "03b LIMIT writes a .limitN name"
+assert_eq "228" "$(cassette_records "$REPO_B1/anthropic-$H.jsonl")" "03b LIMIT leaves the full baseline untouched"
+out="$(env LCG_EVAL_REPO="$REPO_B1" LCG_EVAL_WORK="$WORKROOT/work" ANTHROPIC_API_KEY=x "$HERE/03b-record-baseline.sh" abc 2>&1)"; rc=$?
+assert_rc 1 "$rc" "03b rejects a non-numeric LIMIT"
+
+# A recording that stops short is caught, not blessed.
+REPO_B2="$WORKROOT/b2"; make_fake_repo "$REPO_B2"
+out="$(run03b "$REPO_B2" ANTHROPIC_API_KEY=x STUB_RECORDS=20)"; rc=$?
+assert_rc 1 "$rc" "03b fails a truncated full recording"
 
 # The identity/duplicate-key-under-LIMIT guard cases formerly tested here, and the
 # validate_report.py report-accounting cases, both moved to lcg-eval itself (#279

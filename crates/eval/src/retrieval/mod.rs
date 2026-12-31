@@ -61,7 +61,7 @@ impl LegsTally {
 
     /// Lexical-only share of returned hits; `None` when no hit was returned.
     pub fn share(&self) -> Option<f64> {
-        (self.total > 0).then(|| self.lexical_only as f64 / self.total as f64)
+        (self.total > 0).then_some(self.lexical_only as f64 / self.total as f64)
     }
 }
 

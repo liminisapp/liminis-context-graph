@@ -221,6 +221,8 @@ pub struct StatusDegraded {
     pub episode_breakdown: EpisodeBreakdownOptIn,
     #[serde(flatten)]
     pub cassette_misses: CassetteMissesOptIn,
+    #[serde(flatten)]
+    pub background: super::health::BackgroundActivityOptIn,
 }
 
 /// Database open and every core table readable.
@@ -267,6 +269,8 @@ pub struct StatusQueryable {
     pub episode_breakdown: EpisodeBreakdownOptIn,
     #[serde(flatten)]
     pub cassette_misses: CassetteMissesOptIn,
+    #[serde(flatten)]
+    pub background: super::health::BackgroundActivityOptIn,
 }
 
 /// Database open but a core table is missing (ADR-0325): counts are `null`, never `0`.
@@ -311,6 +315,8 @@ pub struct StatusNotQueryable {
     pub episode_breakdown: EpisodeBreakdownOptIn,
     #[serde(flatten)]
     pub cassette_misses: CassetteMissesOptIn,
+    #[serde(flatten)]
+    pub background: super::health::BackgroundActivityOptIn,
 }
 
 /// The three `knowledge_status` shapes. They are told apart by their required keys and types

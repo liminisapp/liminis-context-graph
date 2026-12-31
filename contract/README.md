@@ -10,7 +10,7 @@ Three kinds, one file per method each:
 |---|---|---|---|
 | result | `<method>.schema.json` | `<method>.schema.json` | the JSON-RPC `result` of a successful call (`health_check`, `knowledge_status`, `knowledge_lint`, ... all of them) |
 | params | `params/<method>.params.schema.json` | `<method>.params.schema.json` | the `params` object: every top-level key the method reads (aliases included), with types, required-ness and defaults |
-| progress | `progress/<method>.progress.schema.json` | `<method>.progress.schema.json` | the `{"type":"progress",...}` frames a streaming method writes for `_progress_token`; only the nine methods that stream have one |
+| progress | `progress/<method>.progress.schema.json` | `<method>.progress.schema.json` | the `{"type":"progress",...}` frames a streaming method writes for `_progress_token`; only the nine methods that stream have one (a detached `knowledge_process_batch` call, #1039, returns once and does not stream; `knowledge_job_status` is not a streaming method, so the batch's `item` frame schema is the only batch progress schema) |
 
 The result names are the ones published since #852 and do not change. The release carries two
 manifests: `contract-manifest.json` is unchanged since #852 (result schemas only, each entry `method`,

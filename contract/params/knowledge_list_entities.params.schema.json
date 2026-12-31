@@ -8,7 +8,7 @@
       "type": "boolean"
     },
     "cursor": {
-      "description": "Opaque paging cursor (issue #667). Pass an empty string to start paging, then pass back each response's `next_cursor` until it is null. Sending `cursor`, `fields` or `name_prefix` makes the response carry `next_cursor`. A cursor is only valid for the same group, kind and name_prefix filters it was issued for; anything else is rejected.",
+      "description": "Opaque paging cursor (issue #667). Pass an empty string to start paging, then pass back each response's `next_cursor` until it is null. Sending `cursor`, `fields` or `name_prefix` makes the response carry `next_cursor`; a reply cut by the response-size ceiling (`truncated: true`, issue #1034) always carries one. A cursor is only valid for the same group, kind and name_prefix filters it was issued for; anything else is rejected.",
       "type": "string"
     },
     "fields": {

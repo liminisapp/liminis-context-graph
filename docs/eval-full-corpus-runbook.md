@@ -53,10 +53,10 @@ crates/eval/scripts/02-timing-check.sh
 crates/eval/scripts/03-capture-qwen.sh 25        # validation run, first 25 chunks
 crates/eval/scripts/03-capture-qwen.sh           # full corpus
 export ANTHROPIC_API_KEY=sk-ant-...
-DRY_RUN=1 MODES=freeform crates/eval/scripts/06-ontology-matrix.sh   # preview
-MODES=freeform crates/eval/scripts/06-ontology-matrix.sh             # freeform arm
-DRY_RUN=1 crates/eval/scripts/06-ontology-matrix.sh                  # preview
-crates/eval/scripts/06-ontology-matrix.sh                            # open and strict arms
+crates/eval/scripts/03b-record-baseline.sh       # hosted baseline cassette, no judge calls
+crates/eval/scripts/04-full-run.sh               # noise floor + hosted-vs-qwen, freeform
+DRY_RUN=1 crates/eval/scripts/06-ontology-matrix.sh   # preview
+crates/eval/scripts/06-ontology-matrix.sh             # open and strict arms
 ```
 
 1. **`01-start-server.sh`** stops anything listening on the port, starts `mlx_lm.server` with
@@ -77,17 +77,18 @@ crates/eval/scripts/06-ontology-matrix.sh                            # open and 
    F1 is a self-comparison and means nothing; the cassette is the output. It moves an existing
    cassette aside first, then fails if the error rate is over 10% or fewer than 90% of the
    chunks were recorded. The 25-chunk validation run writes the same file, so run the full
-   capture before going on.
-4. **`MODES=freeform 06-ontology-matrix.sh`** runs the freeform arm with three backends:
-   `baseline` and `candidate` are two independent live runs of the hosted model
-   (`claude-haiku-4-5-20251001` by default, `LCG_EVAL_HAIKU`), and `qwen` is the local model.
-   For each leg it replays the cassette if one is at least 90% complete, and otherwise runs the
-   leg live and records it. After step 3 this means it records
-   `anthropic-claude-haiku-4-5-20251001.jsonl` and
-   `anthropic-claude-haiku-4-5-20251001.candidate.jsonl` live and replays `qwen3.6-27b.jsonl`.
-   It judges with `--judge-mode both` (reference F1 and blind pairwise) by default, using the
-   judge cache `eval_judge_cache_266.jsonl`, and writes `eval_report_266_noisefloor_freeform.json`.
-5. **`06-ontology-matrix.sh`** with the default `MODES="open strict"` runs the same three legs
+   capture before going on; `04` refuses a cassette that covers too little of the corpus.
+4. **`03b-record-baseline.sh [N]`** records the hosted baseline cassette,
+   `anthropic-claude-haiku-4-5-20251001.jsonl` (`LCG_EVAL_HAIKU` changes the model), from one live
+   `baseline` backend. It needs `ANTHROPIC_API_KEY` for extraction but makes no judge calls:
+   `lcg-eval` does not judge the reference against itself, and with a single backend there is
+   nothing else to judge. It moves an existing cassette aside first, then fails if fewer than 90%
+   of the chunks were recorded. With `N` it records the first `N` chunks to
+   `anthropic-<model>.limit<N>.jsonl`, a name `04` never reads, so a smoke recording cannot be
+   mistaken for the full baseline.
+5. **`04-full-run.sh`** replays the baseline and qwen cassettes, runs `candidate` live, and
+   judges. See below.
+6. **`06-ontology-matrix.sh`** with the default `MODES="open strict"` runs the same three legs
    under `--ontology crates/core/tests/fixtures/real_corpus_wal/ontology.yaml --ontology-mode
    <mode>`. The ontology changes the rendered prompts, so no freeform cassette can be reused: each
    mode records `anthropic-<mode>-baseline-<model>.jsonl`,
@@ -113,22 +114,17 @@ that `06` made.
 
 - **`04-full-run.sh`** replays `baseline` from `anthropic-<model>.jsonl` and `qwen` from
   `qwen3.6-27b.jsonl`, runs `candidate` live, and records it to `anthropic-<model>.candidate.jsonl`.
-  It needs a baseline cassette that **no script records on its own**: step 4 above records one,
-  or record it by hand before running `04`:
+  The baseline cassette comes from step 4 (`03b-record-baseline.sh`).
 
-  ```bash
-  target/release/lcg-eval \
-    --backend baseline=anthropic:model=claude-haiku-4-5-20251001 \
-    --all \
-    --record-cassette baseline=anthropic-claude-haiku-4-5-20251001.jsonl \
-    --judge-cache eval_judge_cache_248.jsonl \
-    --output baseline-capture.json
-  ```
-
-  With a single backend the report is a self-comparison and can be ignored. With a key set,
-  `lcg-eval` still judges the baseline against itself (three judge calls per chunk); it has no
-  flag to skip that. `04` checks only that the qwen cassette is non-empty, so make sure it is the
-  full capture from step 3, not the 25-chunk one.
+  Before any paid call, `04` has `lcg-eval` check (`--min-coverage 90`) that the baseline and qwen
+  cassettes each cover at least 90% of the requested chunks. Coverage is by cassette key, not
+  line count, so a cassette recorded under a different ontology counts as uncovered. The 90% bar
+  tolerates the few chunks real captures lose (226 and 223 of 228) and refuses the 25-chunk
+  validation capture. A refusal names the cassette, how many chunks it covers, and the script
+  that produces it. To run on a partial cassette on purpose, set `LCG_EVAL_ALLOW_PARTIAL=1`: the
+  shortfall is printed as a note and appears as cassette-miss errors in the report. The existing
+  checks are unchanged: an empty cassette, identical baseline and qwen cassettes, and a corrupt
+  or duplicate-keyed cassette are all refused.
 - **`05-score-only.sh`** replays all three freeform cassettes (`baseline`, `candidate`, `qwen`)
   and makes judge calls only, with no extraction. Use it to finish an `04` run whose judging
   died, or to re-score `04`'s cassettes. To resume a `06` run, re-run `06`: it replays complete
@@ -148,7 +144,8 @@ Each entry in `candidates[]` is keyed by `backend_name` and scored against `--re
   from wording variance.
 - **`qwen`** against `baseline` is the hosted-against-local comparison. Read its judged F1 as a
   share of the `candidate` ceiling, not as a distance from 1.0.
-- **`baseline`** against itself is always perfect; ignore it.
+- **`baseline`** is the reference and is not judged against itself: its `judged_*` fields are
+  `null` (`n/a` in the text report). Its strict F1 is 1.0 by construction.
 
 The noise floor recorded by the last run (2026-07-29/31, `d431a94`, `claude-haiku-4-5-20251001`
 twice, `claude-sonnet-4-6` judge, freeform) was judged F1 **0.956** entities / **0.882** edges /
@@ -207,6 +204,8 @@ target/release/lcg-eval \
   cassette into `baseline` and `candidate`: the noise floor would read as perfect agreement.
   `lcg-eval` refuses two backends that resolve to the same cassette path or byte-identical
   content, before any outbound call, and refuses `--record-cassette` on a `cassette:` backend.
+  Add `--min-coverage <PERCENT>` to also refuse a cassette that holds fewer than that share of
+  the requested chunks (by key).
 - The judge cache keys on the judged content and judge model, so re-running against the same
   `--judge-cache` makes no new calls for anything already scored. Keep one path per run.
 - Add `--dry-run` to any invocation to print the plan (replay or live per backend, cassette

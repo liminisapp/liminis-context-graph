@@ -40,9 +40,22 @@ pub struct Passage {
     /// Cross-encoder relevance logit; only on a reranked passage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rerank_score: Option<f64>,
-    /// `current` or `superseded`; only on a reranked passage.
+    /// `current` or `superseded`, evaluated at the query instant. On every passage whose
+    /// episode's supersession state is known (not only a reranked one); omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub belief: Option<String>,
+    /// When the episode stopped being believed, zone-less UTC `YYYY-MM-DD HH:MM:SS`. Only on a
+    /// superseded passage (returned with `include_superseded: true`) whose episode records it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_at: Option<String>,
+    /// Uuid of the superseding episode, or `doc_id` of the superseding document. Only on a
+    /// superseded passage that records one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    /// Why the episode was superseded (`revision`, `chunk_removed`, `document_superseded`,
+    /// `document_removed`). Only on a superseded passage that records one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supersession_reason: Option<String>,
     /// Omitted for a legacy episode without stored source identity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_file: Option<String>,

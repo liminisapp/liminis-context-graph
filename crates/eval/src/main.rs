@@ -1,5 +1,5 @@
-//! `lcg-eval` — extraction-quality eval harness CLI entry point. See `README.md`'s
-//! "Extraction-quality eval harness" section for usage and cost implications, and
+//! `lcg-eval` — extraction-quality eval harness CLI entry point. See
+//! `docs/testing-and-evaluation.md`'s "Extraction-quality eval harness" section for usage and cost implications, and
 //! `lcg_eval::cli::usage()` for the flag reference.
 
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use lcg_eval::report::{
     validate_recorded_cassette, validate_recorded_cassettes_distinct, PairwiseReportEntry, Report,
 };
 use lcg_eval::runner::{run_backend, BackendRunResult, CountingSink};
-use lcg_eval::scoring::score_candidate;
+use lcg_eval::scoring::score_candidates;
 
 #[tokio::main]
 async fn main() {
@@ -100,9 +100,26 @@ async fn run(cli: Args) -> Result<(), String> {
         corpus_path.display()
     );
 
+    // #1031: loaded before the plan resolves — cassette keys (hence coverage) depend on it.
+    // FR-001: load the ontology once (if given) and thread it through every backend's
+    // extraction calls. FR-002: a missing/malformed/empty ontology file is a loud usage
+    // error here, never a silent fallback to freeform.
+    let ontology: Option<Ontology> = match &cli.ontology {
+        Some(path) => Some(
+            load_ontology_from_path(std::path::Path::new(path), cli.ontology_mode.clone())
+                .map_err(|e| format!("--ontology {path}: {e}"))?,
+        ),
+        None => None,
+    };
+    // FR-003: record which regime produced this report.
+    let ontology_mode_label = match &ontology {
+        Some(o) => o.mode.to_string(),
+        None => "freeform".to_string(),
+    };
+
     // FR-001/User Story 2: `--dry-run` and the real run both resolve through `plan::resolve`
     // so a preview can never drift from what a real run would actually do (ADR-0052).
-    let resolved = resolve_plan(&cli, chunks.len());
+    let resolved = resolve_plan(&cli, &chunks, ontology.as_ref());
     if cli.dry_run {
         println!("{}", render_plan(&resolved));
         return Ok(());
@@ -120,13 +137,13 @@ async fn run(cli: Args) -> Result<(), String> {
             violations
         ));
     }
-    // FR-005: a coverage shortfall shrinks the sample but never aborts (see plan.rs's module
-    // doc) — noted here so it's visible even outside --dry-run.
+    // FR-005: a coverage shortfall shrinks the sample and only aborts under --min-coverage
+    // (see plan.rs's module doc) — noted here so it's visible even outside --dry-run.
     for b in &resolved.backends {
         if let Some(shortfall) = b.coverage_shortfall {
             eprintln!(
-                "lcg-eval: NOTE backend '{}' cassette covers {shortfall} fewer chunk(s) than \
-                 the requested scope ({})",
+                "lcg-eval: NOTE backend '{}' cassette has no entry for {shortfall} of the \
+                 requested chunks ({})",
                 b.name, resolved.scope_label
             );
         }
@@ -138,23 +155,11 @@ async fn run(cli: Args) -> Result<(), String> {
         .clone()
         .expect("parse_args always sets reference");
 
-    // FR-001: load the ontology once (if given) and thread it through every backend's
-    // extraction calls. FR-002: a missing/malformed/empty ontology file is a loud usage
-    // error here, never a silent fallback to freeform.
-    let ontology: Option<Ontology> = match &cli.ontology {
-        Some(path) => Some(
-            load_ontology_from_path(std::path::Path::new(path), cli.ontology_mode.clone())
-                .map_err(|e| format!("--ontology {path}: {e}"))?,
-        ),
-        None => None,
-    };
-    // FR-003: record which regime produced this report.
-    let ontology_mode_label = match &ontology {
-        Some(o) => o.mode.to_string(),
-        None => "freeform".to_string(),
-    };
-
     let mut run_results: Vec<BackendRunResult> = Vec::new();
+    // #1010: each recording backend's writer, kept so the post-run count check can add the
+    // repeated-key writes the recorder skipped.
+    let mut cassette_writers: std::collections::HashMap<String, Arc<CassetteWriter>> =
+        std::collections::HashMap::new();
     for b in &cli.backends {
         let kind = parse_backend_spec(&b.spec)?;
         let sink = Arc::new(CountingSink::new());
@@ -184,8 +189,9 @@ async fn run(cli: Args) -> Result<(), String> {
                 extractor,
                 provider_label(&kind),
                 resolved_model(&kind),
-                writer,
+                Arc::clone(&writer),
             ));
+            cassette_writers.insert(b.name.clone(), writer);
         }
 
         eprintln!(
@@ -247,19 +253,15 @@ async fn run(cli: Args) -> Result<(), String> {
         judge_client.as_deref()
     };
 
-    let mut candidates = Vec::new();
-    for run_result in &run_results {
-        candidates.push(
-            score_candidate(
-                run_result,
-                &reference_result,
-                reference_judge_client,
-                &judge_cache,
-                &cli.judge_model,
-            )
-            .await?,
-        );
-    }
+    let candidates = score_candidates(
+        &run_results,
+        &reference_name,
+        &reference_result,
+        reference_judge_client,
+        &judge_cache,
+        &cli.judge_model,
+    )
+    .await?;
 
     // FR-008/FR-009: pairwise mode covers every configured backend pair, reusing the same
     // `run_results` already produced above — zero additional extraction calls. `None` (not
@@ -281,7 +283,8 @@ async fn run(cli: Args) -> Result<(), String> {
             }
             None => {
                 eprintln!(
-                    "lcg-eval: ANTHROPIC_API_KEY not set — skipping pairwise judging \
+                    "lcg-eval: no judge provider configured (ANTHROPIC_API_KEY, \
+                     ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL) — skipping pairwise judging \
                      (--judge-mode {})",
                     judge_mode_label(cli.judge_mode)
                 );
@@ -301,12 +304,13 @@ async fn run(cli: Args) -> Result<(), String> {
     // FR-006: verify each recorded cassette's record count matches this report's own
     // accounting before printing or writing anything — a truncated capture must never
     // produce a plausible-looking report artifact. Counted via `count_records`, not
-    // `load_records`: the latter hard-rejects duplicate keys, and `classify_entities`/
-    // `classify_relations` cassette keys hash only extracted content, not chunk identity —
-    // two distinct chunks that legitimately extract the same (often empty) content collide,
-    // and that must not discard an already-paid-for, otherwise-valid report (handarbeit-
-    // pruefer review finding on PR #280). `load_records` still enforces uniqueness where it
-    // actually matters: at replay time.
+    // `load_records`: the latter rejects a repeated key whose responses differ, and
+    // `classify_entities`/`classify_relations` cassette keys hash only extracted content, not
+    // chunk identity — two distinct chunks that legitimately extract the same (often empty)
+    // content collide, and that must not discard an already-paid-for, otherwise-valid report
+    // (handarbeit-pruefer review finding on PR #280). `load_records` still enforces
+    // uniqueness where it actually matters: at replay time. Since #1010 the recorder skips
+    // repeated keys, so the writer's skip count is added to the line count (FR-008).
     let mut recorded_hashes = Vec::with_capacity(cli.record_cassette.len());
     for cassette in &cli.record_cassette {
         let candidate = report
@@ -321,7 +325,10 @@ async fn run(cli: Args) -> Result<(), String> {
             })?;
         let actual = lcg_core::cassette::count_records(&cassette.path)
             .map_err(|e| format!("--record-cassette {}: {e}", cassette.path))?;
-        validate_recorded_cassette(candidate, actual)?;
+        let skipped_repeats = cassette_writers
+            .get(&cassette.backend)
+            .map_or(0, |w| w.skipped_repeats());
+        validate_recorded_cassette(candidate, actual, skipped_repeats)?;
         if let Err(e) = lcg_core::cassette::load_records(&cassette.path) {
             eprintln!(
                 "lcg-eval: NOTE backend '{}' cassette {} will not replay safely as recorded \

@@ -11,7 +11,7 @@ use lcg_core::extractor::OaiExtractor;
 use lcg_core::telemetry::{CaptureSink, TelemetryEvent, TelemetrySink};
 use serde_json::{json, Value};
 
-use super::extractor_retry::{spawn_tcp, text_response, Act, Backend, Stub};
+use super::extractor_stub::{spawn_tcp, text_response, Act, Backend, Stub};
 use super::ordered_equivalence::{
     batch_params, chunk_params, corpus, make_state, ok, script, snapshot,
 };

@@ -107,12 +107,26 @@ pub enum TelemetryEvent {
     /// precedence over `"recovered"` when a response is both defensively re-parsed and has
     /// dropped items — the two are orthogonal axes (whole-body re-parse vs. per-item defects),
     /// and a single `outcome` string can't represent both, so item-level data loss is treated as
-    /// the more actionable signal. `call_type` is `"entities"` or `"edges"`.
+    /// the more actionable signal. A repaired response additionally emits a
+    /// [`TelemetryEvent::StructuredOutputRepair`]. `call_type` is `"entities"` or `"edges"`.
     StructuredOutputParse {
         ts_ms: u64,
         model: String,
         call_type: String,
         outcome: String,
+    },
+    /// Emitted *in addition to* a normal `StructuredOutputParse` event when a structurally
+    /// recoverable defect in the model output was repaired before parsing (#1056). Today the only
+    /// `repair` value is `"decoded_string_array"`: the `entities`/`edges` array arrived as a
+    /// JSON-encoded string and was decoded once. Kept as a separate event, not an `outcome`
+    /// value, so the repair is never hidden by `"salvaged"` or `"recovered"` — the orthogonal
+    /// axes ADR-0342 §5 noted a single `outcome` string cannot represent. `call_type` is
+    /// `"entities"` or `"edges"`.
+    StructuredOutputRepair {
+        ts_ms: u64,
+        model: String,
+        call_type: String,
+        repair: String,
     },
     /// The heavier, complete-body sibling of `ExtractionTruncated`/`StructuredOutputParse`
     /// (#306 FR-001/FR-002) — emitted at all three extraction-call failure sites (HTTP error,
@@ -178,7 +192,7 @@ pub enum TelemetryEvent {
     /// Emitted at each phase of autonomous WAL-corruption self-recovery.
     /// Valid `phase` values: `"corruption_detected"`, `"checkpoint_drop_complete"`,
     /// `"cursor_derived"`, `"replay_complete"`, `"index_build_complete"`,
-    /// `"recovery_complete"`, `"fallback_triggered"`.
+    /// `"recovery_complete"`, `"fallback_triggered"`, `"files_set_aside"`.
     WalAutoRecovery {
         ts_ms: u64,
         phase: String,
@@ -363,6 +377,21 @@ mod tests {
         let cost = cost_for_usage("claude-haiku-4-5-20251001", 1_000_000, 0, 0, 0);
         assert!(cost.is_some());
         assert!((cost.unwrap() - 0.80).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cost_for_usage_haiku_alias_matches_dated_id() {
+        // #1010: the `claude-haiku-4-5` alias must be priced, not reported as 0.
+        let alias = cost_for_usage("claude-haiku-4-5", 1_000_000, 500_000, 250_000, 100_000);
+        let dated = cost_for_usage(
+            "claude-haiku-4-5-20251001",
+            1_000_000,
+            500_000,
+            250_000,
+            100_000,
+        );
+        assert!(alias.is_some_and(|c| c > 0.0));
+        assert_eq!(alias, dated);
     }
 
     #[test]

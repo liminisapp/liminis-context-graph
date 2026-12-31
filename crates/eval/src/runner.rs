@@ -31,6 +31,11 @@ pub struct StructuredOutputCounts {
     /// from `recovered` (a whole-body defensive re-parse) and takes precedence over it when a
     /// response is both defensively re-parsed and has dropped items, per #342 FR-006.
     pub salvaged: u64,
+    /// Responses whose `entities`/`edges` array arrived string-encoded and was decoded (#1056).
+    /// Counted from the separate `StructuredOutputRepair` event, *not* an `outcome`, so it is
+    /// orthogonal to the fields above and deliberately excluded from `total()`: a repaired
+    /// response is still tallied once, as `clean`/`recovered`/`salvaged`.
+    pub decoded_string_array: u64,
 }
 
 impl StructuredOutputCounts {
@@ -228,6 +233,11 @@ impl TelemetrySink for CountingSink {
                     _ => {}
                 }
             }
+            TelemetryEvent::StructuredOutputRepair { repair, .. }
+                if repair == "decoded_string_array" =>
+            {
+                self.counts.lock().unwrap().decoded_string_array += 1;
+            }
             TelemetryEvent::ExtractionTruncated {
                 retry_succeeded, ..
             } => {
@@ -279,6 +289,25 @@ pub struct BackendRunResult {
     pub missing_summary: MissingSummaryCounts,
 }
 
+/// The exact `ExtractOptions` `run_backend` hands the extractor for `chunk` (#1031). `pub` so
+/// `plan::resolve`'s cassette-coverage guard derives the same cassette key a replay will look
+/// up — one construction site, so the guard cannot drift from the run.
+pub fn extract_options_for<'a>(
+    chunk: &'a CorpusChunk,
+    ontology: Option<&'a Ontology>,
+) -> ExtractOptions<'a> {
+    ExtractOptions {
+        episode_body: &chunk.prose,
+        group_id: "eval",
+        source_type: SourceType::Text,
+        custom_instructions: None,
+        reference_time: REFERENCE_TIME,
+        ontology,
+        chunk_key: Some(&chunk.title),
+        document_context: None,
+    }
+}
+
 /// Runs `extractor` over every chunk in `chunks`, sequentially (a corpus run is already
 /// bounded by the default 50-chunk subset; sequential execution keeps rate-limit/latency
 /// measurement simple and avoids surprising a locally-hosted single-worker backend with
@@ -299,16 +328,7 @@ pub async fn run_backend(
         .unwrap_or(false);
     let mut vocabulary_compliance = track_vocab.then(VocabularyComplianceCounts::default);
     for chunk in chunks {
-        let opts = ExtractOptions {
-            episode_body: &chunk.prose,
-            group_id: "eval",
-            source_type: SourceType::Text,
-            custom_instructions: None,
-            reference_time: REFERENCE_TIME,
-            ontology,
-            chunk_key: Some(&chunk.title),
-            document_context: None,
-        };
+        let opts = extract_options_for(chunk, ontology);
         let start = Instant::now();
         // Per-chunk drop-count visibility (#342) comes from the StructuredOutputCounts.salvaged
         // telemetry tally below, not from ChunkResult — unwrap to `.result` here so the rest of
@@ -530,6 +550,35 @@ mod tests {
 
         assert_eq!(sink.snapshot().total(), 1);
         assert_eq!(sink.truncated_snapshot().total(), 1);
+    }
+
+    #[test]
+    fn counting_sink_counts_repair_events_without_changing_total() {
+        let sink = CountingSink::new();
+        sink.emit(TelemetryEvent::StructuredOutputParse {
+            ts_ms: 0,
+            model: "test".to_string(),
+            call_type: "entities".to_string(),
+            outcome: "clean".to_string(),
+        });
+        sink.emit(TelemetryEvent::StructuredOutputRepair {
+            ts_ms: 0,
+            model: "test".to_string(),
+            call_type: "entities".to_string(),
+            repair: "decoded_string_array".to_string(),
+        });
+        // An unrecognised repair value is ignored rather than miscounted.
+        sink.emit(TelemetryEvent::StructuredOutputRepair {
+            ts_ms: 0,
+            model: "test".to_string(),
+            call_type: "edges".to_string(),
+            repair: "something_else".to_string(),
+        });
+
+        let counts = sink.snapshot();
+        assert_eq!(counts.decoded_string_array, 1);
+        assert_eq!(counts.clean, 1);
+        assert_eq!(counts.total(), 1, "a repair is not an outcome in the tally");
     }
 
     fn mixed_vocab_extraction() -> ExtractionResult {

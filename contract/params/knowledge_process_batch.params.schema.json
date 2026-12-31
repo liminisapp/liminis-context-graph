@@ -20,6 +20,10 @@
       "minimum": 1,
       "type": "integer"
     },
+    "detach": {
+      "description": "Issue #1039: run the batch as a background job that a disconnect does not cancel. Returns {job_id, total}; poll knowledge_job_status. Default false.",
+      "type": "boolean"
+    },
     "extraction_concurrency": {
       "description": "Extractions in flight at once across the whole batch (default LCG_EXTRACTION_CONCURRENCY, else 4; values below 1 mean 1, the maximum is 32).",
       "type": "integer"

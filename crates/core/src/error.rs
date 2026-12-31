@@ -62,6 +62,49 @@ pub enum Error {
     #[error("invalid `_strict`: expected a JSON boolean (true/false), got {got}")]
     InvalidStrict { got: String },
 
+    /// A read's reply would exceed `LCG_RESPONSE_MAX_BYTES` and the read cannot be cut at an item
+    /// boundary (issue #1034, ADR-1034), or one item alone exceeds it. Nothing oversized is ever
+    /// written. Reported as `-32007` with `reason: "response_too_large"`.
+    #[error(
+        "response too large: the reply to {method} would be {actual_bytes} bytes, over the \
+         {limit_bytes}-byte limit set by {setting}{hint}"
+    )]
+    ResponseTooLarge {
+        method: String,
+        limit_bytes: usize,
+        actual_bytes: usize,
+        setting: &'static str,
+        hint: String,
+    },
+
+    /// A paging `cursor` is malformed, was minted by another method, or was minted for a different
+    /// set of membership- or order-affecting params (issue #1034). Reported as `-32602` with
+    /// `reason: "invalid_cursor"`.
+    #[error("invalid cursor: {0}")]
+    InvalidCursor(String),
+
+    /// A param of a paged read has an invalid value (issue #1034): a non-positive `num_results`, a
+    /// bad filter value or timestamp. Reported as `-32602` with `reason: "invalid_params"`.
+    #[error("invalid param: {0}")]
+    InvalidArgument(String),
+
+    /// A detached ingest job is already running (issue #1039, ADR-1039): at most one runs per
+    /// service. Reported as `-32000` with `reason: "ingest_job_running"` and the running `job_id`.
+    #[error("a detached ingest job is already running: {job_id}")]
+    IngestJobRunning { job_id: String },
+
+    /// A well-formed `job_id` issued by an earlier service process (issue #1039): the job was lost
+    /// to a restart. The host resubmits the same batch. Reported as `-32000` with
+    /// `reason: "job_not_found"` and the current service's start time.
+    #[error(
+        "job_not_found: {job_id} was issued before this service started at {service_started_at}; \
+         resubmit the batch"
+    )]
+    JobNotFound {
+        job_id: String,
+        service_started_at: String,
+    },
+
     /// An error produced once and shared by several requests (issue #914): a joined
     /// `knowledge_process_chunk` receives the failure of the request it joined. Forwards `Display`;
     /// the IPC layer looks through it so structured codes are preserved.
@@ -70,6 +113,26 @@ pub enum Error {
 
     #[error("configuration error: {0}")]
     Config(String),
+
+    /// Windows only (issue #1080, ADR-1080): the database's resolved absolute path contains a
+    /// non-ASCII character, which lbug cannot handle there (LadybugDB/ladybug#1553). Raised
+    /// before lbug opens or creates anything. It is not a damaged database, so the text must
+    /// match none of [`is_recoverable_open_error`]'s substrings. Remove with
+    /// [`crate::db_path_guard`].
+    #[error(
+        "unsupported database path {path}: it contains non-ASCII characters, which lbug cannot \
+         handle on Windows (checkpoints fail and the database may not reopen). Use a workspace or \
+         database path with only ASCII characters. See \
+         https://github.com/LadybugDB/ladybug/issues/1553"
+    )]
+    UnsupportedDatabasePath { path: String },
+
+    /// An lbug log names another version's extension binary and could not be rewritten so that
+    /// lbug skips it (issue #1087, ADR-1087), so the database was not opened: replaying it would
+    /// load that binary. It is not a damaged database, so the text must match none of
+    /// [`is_recoverable_open_error`]'s substrings.
+    #[error("cannot make the lbug database log safe to open: {0}")]
+    LogPreparation(String),
 
     /// Replay found no cassette record matching the request's semantic-content hash (FR-003).
     /// Distinct from `Error::Ipc` so callers/tests can match on it directly rather than
@@ -260,15 +323,58 @@ pub fn is_named_catalog_entry_already_exists_error(err: &Error, name: &str) -> b
     s.contains("Binder exception:") && s.contains(&format!("{name} already exists in catalog"))
 }
 
+/// True if a `Db::open` failure is lbug refusing a frozen log (`<db>.wal.checkpoint`) that ends in
+/// a committed checkpoint but has no shadow file (issue #1088): the state lbug 0.21.2 leaves when
+/// killed between removing `<db>.shadow` and retiring the frozen log. lbug 0.24.1 reaches this
+/// wording only after it has validated the log and found its final checkpoint record, so the data
+/// file is complete. The "graph shadow file" and "partition shadow file" wordings are different
+/// states and do not match.
+///
+/// The message alone is not enough to act on: recovery also checks which files are on disk.
+pub fn is_missing_shadow_checkpoint_error(msg: &str) -> bool {
+    msg.contains("Cannot recover committed checkpoint: shadow file ") && msg.contains(" is missing")
+}
+
+/// True if a `Db::open` failure is another process holding the database.
+pub fn is_database_lock_error(msg: &str) -> bool {
+    msg.contains("Could not set lock on file")
+}
+
+/// True if a `Db::open` failure with this message is one the service can recover from, so it
+/// runs self-recovery or enters degraded mode instead of exiting (ADR-0009, Decision 2).
+///
+/// Damaged lbug WALs surface as one of three wordings: an invalid record type ("Corrupted wal
+/// file. …"), a checksum mismatch ("Checksum verification failed, the WAL file is corrupted."),
+/// or, since lbug 0.23 (issue #930), a record body the replayer rejects ("Corrupted WAL record:
+/// …"). lbug 0.24's "Cannot replay WAL …" wording belongs to
+/// `throw_on_wal_replay_failure = false`, which lcg never sets (ADR-0930).
+pub fn is_recoverable_open_error(msg: &str) -> bool {
+    msg.contains("Corrupted wal file")
+        || msg.contains("the WAL file is corrupted")
+        || msg.contains("Corrupted WAL record")
+        || is_missing_shadow_checkpoint_error(msg)
+        || msg.contains("Permission denied")
+        || msg.contains("No such file or directory")
+}
+
 /// True if `err` is lbug's FTS-index-maintenance failure
 /// `FTS index '<idx>' is inconsistent: term '<t>' is missing during delete. Drop and recreate the
 /// FTS index.` (issue #649). Raised when a write deletes or updates a row whose indexed term is
 /// absent from an index that was *built by an older lbug* — lbug 0.20 → 0.21 changed how
 /// non-ASCII terms are stored without bumping the storage version. Used by `Conn`'s statement-
 /// level backstop (ADR-0649) to rebuild all 3 FTS indexes and retry the statement once.
+///
+/// lbug 0.23 and later (lcg pins 0.24.1, issue #930) detect the same stale-index condition
+/// earlier and report it as
+/// `Detected a stale string primary-key hash index entry (issue #1092): this index was built by
+/// v0.20.x or earlier ... for an FTS index run CALL DROP_FTS_INDEX followed by CALL
+/// CREATE_FTS_INDEX`, so that wording is matched too. For a *non-FTS* table with a non-ASCII
+/// STRING primary key the engine's remedy is to recreate the table; the backstop's rebuild does
+/// not help there, but it retries once and then returns the engine's error unchanged.
 pub fn is_fts_inconsistent_error(err: &Error) -> bool {
     let s = err.to_string();
-    s.contains("FTS index '") && s.contains("is inconsistent")
+    (s.contains("FTS index '") && s.contains("is inconsistent"))
+        || s.contains("stale string primary-key hash index entry")
 }
 
 /// True if `err` is lbug's "table does not exist" binder exception, raised when a query
@@ -291,6 +397,63 @@ pub fn is_missing_table_error(err: &Error) -> bool {
 }
 
 #[cfg(test)]
+mod is_recoverable_open_error_tests {
+    use super::*;
+
+    /// WAL-damage messages as lbug 0.24.1 words them (issue #930). The `Corrupted WAL record`
+    /// ones are copied from the throw sites (`table_insertion_record_replay.cpp`,
+    /// `value_vector.cpp`); ADR-0930's damage cases on 0.24.1 did not produce them.
+    #[test]
+    fn matches_lbug_wal_damage_texts() {
+        for msg in [
+            "Runtime exception: Corrupted wal file. Read out invalid WAL record type.",
+            "Storage exception: Checksum verification failed, the WAL file is corrupted.",
+            "Corrupted WAL record: table insertion has no vectors; discarding torn tail.",
+            "Corrupted WAL record: rel insertion has no vectors; discarding torn tail.",
+            "Corrupted WAL record: vector num_values 4096 exceeds capacity 2048.",
+        ] {
+            assert!(is_recoverable_open_error(msg), "{msg}");
+        }
+    }
+
+    /// Issue #1088: the wording of lbug 0.24.1's `replayCommittedCheckpoint`. The fixture tests in
+    /// `tests/it/frozen_log_recovery.rs` check the same matcher against the real engine.
+    #[test]
+    fn matches_a_committed_checkpoint_without_its_shadow_file() {
+        let msg = "Runtime exception: Cannot recover committed checkpoint: shadow file \
+                   /w/.lcg/db/liminis.db.shadow is missing.";
+        assert!(is_missing_shadow_checkpoint_error(msg));
+        assert!(is_recoverable_open_error(msg));
+    }
+
+    #[test]
+    fn other_checkpoint_failures_are_not_the_missing_shadow_state() {
+        for msg in [
+            "Cannot recover committed checkpoint: graph shadow file /w/g.shadow is missing.",
+            "Cannot recover committed checkpoint: partition shadow file /w/p.shadow is missing.",
+            "Cannot recover committed checkpoint: database file /w/t.db is missing.",
+            "Cannot recover committed checkpoint: shadow file /w/t.db.shadow does not match the \
+             Database ID of /w/t.db.",
+            "Cannot recover checkpoint WAL /w/t.db.wal.checkpoint: shadow file /w/t.db.shadow is \
+             missing with no valid pinned-checkpoint marker.",
+        ] {
+            assert!(!is_missing_shadow_checkpoint_error(msg), "{msg}");
+            assert!(!is_recoverable_open_error(msg), "{msg}");
+        }
+    }
+
+    #[test]
+    fn does_not_match_unrelated_open_failures() {
+        for msg in [
+            "Buffer manager exception: Unable to allocate memory!",
+            "IO exception: Could not set lock on file",
+        ] {
+            assert!(!is_recoverable_open_error(msg), "{msg}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod is_fts_inconsistent_error_tests {
     use super::*;
 
@@ -302,6 +465,21 @@ mod is_fts_inconsistent_error_tests {
             "Query execution failed: Runtime exception: FTS index 'episode_content' is \
              inconsistent: term '\u{2014}' is missing during delete. Drop and recreate the FTS \
              index."
+                .to_string(),
+        );
+        assert!(is_fts_inconsistent_error(&err));
+    }
+
+    /// Text as reported by lbug 0.24.1 against a database whose FTS index was built by lbug 0.20
+    /// (issue #930; `tests/it/fts_lbug020_migration.rs` asserts it against the real engine).
+    #[test]
+    fn matches_stale_hash_index_text() {
+        let err = Error::QueryFailed(
+            "Query execution failed: Runtime exception: Detected a stale string primary-key hash \
+             index entry (issue #1092): this index was built by v0.20.x or earlier and misplaces \
+             non-ASCII keys under the current string hash. Rebuild the index: for an FTS index \
+             run CALL DROP_FTS_INDEX followed by CALL CREATE_FTS_INDEX; for a table with a \
+             non-ASCII STRING primary key, recreate the table."
                 .to_string(),
         );
         assert!(is_fts_inconsistent_error(&err));

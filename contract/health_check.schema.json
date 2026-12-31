@@ -1,6 +1,40 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
+    "ActivityProgress": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RebuildProgress"
+        },
+        {
+          "$ref": "#/definitions/IngestProgress"
+        }
+      ],
+      "description": "Progress of the background job named by `activity`: a rebuild's or an ingest job's."
+    },
+    "IngestProgress": {
+      "description": "Progress of a running detached ingest job (issue #1039; only with `activity: \"ingesting\"`).",
+      "properties": {
+        "done": {
+          "description": "Items whose outcome has been released so far, in list order.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "elapsed_seconds": {
+          "type": "number"
+        },
+        "total": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total",
+        "elapsed_seconds"
+      ],
+      "type": "object"
+    },
     "Providers": {
       "description": "Which providers the process runs: `test` (deterministic built-in), `real`, or `none`.",
       "properties": {
@@ -147,22 +181,22 @@
       "description": "Alive and serving reads, but a write or rebuild holds the write lock.",
       "properties": {
         "activity": {
-          "description": "`rebuilding` or `writing`.",
+          "description": "`rebuilding`, `ingesting` (a detached ingest job, issue #1039) or `writing`.",
           "type": "string"
         },
         "healthy": {
           "type": "boolean"
         },
         "job_id": {
-          "description": "Present with `activity: \"rebuilding\"`.",
+          "description": "Present with `activity: \"rebuilding\"` or `\"ingesting\"`.",
           "type": "string"
         },
         "ok": {
           "type": "boolean"
         },
         "progress": {
-          "$ref": "#/definitions/RebuildProgress",
-          "description": "Present with `activity: \"rebuilding\"`."
+          "$ref": "#/definitions/ActivityProgress",
+          "description": "Present with `activity: \"rebuilding\"` or `\"ingesting\"`."
         },
         "protocol_version": {
           "minimum": 0,

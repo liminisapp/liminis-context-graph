@@ -15,6 +15,7 @@ Everything the service manages lives under `.lcg/` in the workspace:
 │   └── liminis/            # the default group's stream: *.jsonl, .checkpoints/, .wal-bounds.json,
 │                            #   .wal-generation.json, .wal-ontology.json (issue #446)
 ├── db/liminis.db           # LadybugDB files — a derived index, rebuildable from the WAL
+│                            #   (plus any files recovery set aside beside it, issue #1088)
 ├── ontology.yaml           # optional workspace-wide extraction vocabulary (yours to edit)
 ├── ontology/                # optional per-group extraction vocabulary (issue #446)
 │   └── <group_id>.yaml      #   one file per group_id, overrides ontology.yaml for that group
@@ -24,7 +25,9 @@ Everything the service manages lives under `.lcg/` in the workspace:
 ├── identity-set/             # per-group identity-bearing type stamps (issue #616)
 │   └── <group_id>.json      #   which entity types were `identity: true` when the group's
 │                            #   entities were extracted; only written once a group uses the flag
-└── service.sock            # JSON-RPC 2.0 endpoint while the service runs
+├── service.sock            # JSON-RPC 2.0 endpoint while the service runs
+├── service.token           # only with --listen-tcp: the TCP auth token, mode 0600 (issue #1042)
+└── service.tcp.json        # only with --listen-tcp: bound address, port, token-file path; never the token
 ```
 
 **The write-ahead log is the source of truth — and it's just JSON.** Every mutation is appended
@@ -288,8 +291,90 @@ then reopens at the last good checkpoint, replays the WAL tail, and rebuilds ind
 intervention. Recovery progress is observable via the [`wal_auto_recovery` telemetry event](telemetry.md#wal_auto_recovery),
 whose `phase` field steps through `corruption_detected` → `checkpoint_drop_complete` →
 `cursor_derived` → `replay_complete` → `index_build_complete` → `recovery_complete` (or
-`fallback_triggered`, if automatic recovery gives up and manual intervention via
-`knowledge_recover`/`knowledge_recover_full` is needed).
+`fallback_triggered`, when the database cannot be reopened and is rebuilt from the WAL). A
+`files_set_aside` event accompanies every move of a database file. If recovery fails, the service
+stays in degraded mode for `knowledge_recover`/`knowledge_recover_full`.
+
+### A frozen log without its shadow file (upgrades from 0.25.0 and earlier)
+
+If lcg 0.25.0 or earlier was killed in the last moments of a checkpoint (for example while shutting
+down), it can leave `liminis.db.wal.checkpoint` with no `liminis.db.shadow`. The data is all there,
+but the current engine refuses to open it with
+`Cannot recover committed checkpoint: shadow file … is missing`. The service recovers from this by
+itself at startup: it moves **only** that frozen log to
+`liminis.db.wal.checkpoint.set-aside-<YYYYMMDD-HHMMSS>`, keeps and replays an active
+`liminis.db.wal`, opens the database, and runs the usual catch-up replay from the workspace WAL,
+starting just past the position the database records. That position can trail the data (after a
+kill between a write and its position update, or on a database from before lcg recorded positions
+that has not been written since), and the relationship lines in between are then applied a second
+time. It logs one line saying what it moved and where. `knowledge_recover_full` does the same for a
+degraded service. `knowledge_recover {"strategy": "drop_lbug_wal"}` moves and opens the same way but
+runs no catch-up. A frozen log in any other state still holds data the engine needs, and is left in
+place.
+
+If the workspace WAL has been reset since that position was recorded (another generation), the
+catch-up replays nothing from it and says so in the log; `knowledge_rebuild_from_wal` with
+`force_clear` rebuilds from the new stream. Check this before writing to the group: a write records
+the new generation, and the reset is no longer reported after it.
+
+**An interrupted or failed recovery is not resumed.** Nothing records that the catch-up is still owed.
+If the service is killed, or the replay or index build fails, after the log was moved (at startup: the
+log has the `moved …` line but no `startup self-recovery complete`), the next start opens the database normally
+and replays nothing from the workspace WAL. [Catch up by hand](#catching-up-by-hand) before anything
+writes.
+
+If the database file itself is missing while its logs remain (0.25.0's failed
+`rebuild_from_workspace_wal` can leave that), the service does not open an empty database: it sets
+the leftover files aside and rebuilds every group from the workspace WAL.
+
+### Set-aside files: what recovery keeps, and what you may delete
+
+Recovery, rebuild and restore never delete a database file or a log
+([ADR-1088](adr/1088-set-database-files-aside-and-recover-a-frozen-log-without-its-shadow.md)). They
+move it, beside the database, to a name that never overwrites an earlier one:
+
+| Name | What it is | Left by |
+|---|---|---|
+| `liminis.db.wal.checkpoint.set-aside-<ts>` | the frozen log | startup recovery, `knowledge_recover_full`, `drop_lbug_wal` |
+| `liminis.db.wal.corrupt-<ts>` | a damaged active log | the same three |
+| `liminis.db.set-aside-<ts>/` | the whole old database: `liminis.db` and its companion files (including any [`.lcg-orig` log copy](#upgrading-over-a-service-that-did-not-close-cleanly)), under their original names | a full rebuild (automatic or `rebuild_from_workspace_wal`), `restore_from_backup` |
+
+A full rebuild that fails part-way puts the old files back and says so in its error. That includes
+the logs the automatic recovery moved aside just before it, unless the database file has changed
+since (replaying them over it could apply changes twice): then they stay where they are and the
+error names them. A failed `drop_lbug_wal` leaves what it moved aside, and its error names the
+files. Nothing is moved while another process has the database open. If the service is **killed** during a rebuild,
+nothing is put back, and the next start may open an empty or partial database: the old files are in
+the set-aside directory, and `knowledge_recover {"strategy": "rebuild_from_workspace_wal"}` builds the
+database again.
+
+**You may delete any of them** once the service is healthy and you have checked that your data is
+there; nothing reads them again. Until then they cost disk space, and a rebuild needs room for both
+the old and the new database. `knowledge_clear_all` erases the current database and its companion
+files, but not these.
+
+**To go back to a set-aside database**, stop the service, move the current `liminis.db` and every
+`liminis.db.*` companion file out of the way, then move the contents of the
+`liminis.db.set-aside-<ts>/` directory back into `db/` and start the service. A set-aside log
+belongs to the database it was moved from; do not put it back beside a newer one. The database you
+put back is older than the workspace WAL, and starting the service does not replay what it is
+missing: keep writers stopped and [catch up by hand](#catching-up-by-hand) first.
+
+### Catching up by hand
+
+A healthy start replays nothing from the workspace WAL, and neither do `drop_lbug_wal` and
+`restore_from_backup`. When the database is behind the log, do this **before anything writes to the
+graph**: a write records a later position, which skips the gap for good.
+
+1. Call `knowledge_status` and read each group's `applied_seq` and `max_seq`: `wal` for the default
+   group, `wal_groups.<group_id>` for the others.
+2. For each group whose `applied_seq` is above `0` and below its `max_seq`, call `knowledge_rebuild_from_wal
+   {"group_id": "<group_id>", "from_seq": <applied_seq + 1>}`. If the group's log has been reset since
+   the position was recorded, this purges the group and replays it from the start instead
+   ([reset detection](#wal-administration)).
+
+If a write has already happened, or `applied_seq` is `null` or `0`, rebuild the group in full with
+`{"from_seq": 0, "force_clear": true}`. This keeps only what the group's WAL still holds.
 
 **Readiness: a successful connect is not readiness.** Because the socket is bound before the
 database opens, a bare `connect()` to `.lcg/service.sock` can succeed while the service is still
@@ -310,10 +395,16 @@ field of its own) before treating the service as ready.
 **`busy` is alive, not dead.** `health_check` never waits on the write lock: while a write is
 pending or in progress — above all a long `knowledge_rebuild_from_wal` — it answers immediately
 with `{"ok": true, "healthy": false, "state": "busy", "ready_for_reads": true,
-"activity": "rebuilding" | "writing"}`, and for a rebuild job also `job_id` and `progress`
-(mutations replayed, WAL files processed/total, elapsed seconds). Keep polling on `busy`;
+"activity": "rebuilding" | "ingesting" | "writing"}`, and for a rebuild job also `job_id` and
+`progress` (mutations replayed, WAL files processed/total, elapsed seconds). A detached ingest job
+(`knowledge_process_batch` with `detach: true`, #1039) reports `activity: "ingesting"` with its
+`job_id` and `progress` (`done`, `total`, `elapsed_seconds`) for the whole run, which can last
+hours, even while it is only extracting and the write lock is free; `knowledge_status` shows the
+same fields. Keep polling on `busy`;
 **do not restart the service** — a restart mid-rebuild
-discards the replay and starts it over, so on a large corpus the rebuild never completes (#612).
+discards the replay and starts it over, so on a large corpus the rebuild never completes (#612). A
+restart also loses a detached ingest job (its committed items stay; the host resubmits the same
+batch and sees `job_not_found` for the old id).
 Supervisor liveness probes should treat any response with `ok: true` as alive, gate write readiness
 on `healthy: true`, and gate read availability on `ready_for_reads: true` (which stays `true` while
 `busy`, because reads do not take the write lock). The four outcomes are: `busy` = alive, reads
@@ -321,6 +412,197 @@ served, not ready for writes; `healthy` = alive, ready; `degraded` = alive but u
 (`ready_for_reads: false`); no answer = dead or wedged. See
 [ADR-0855](adr/0855-health-check-ready-for-reads.md). Full contract:
 [IPC reference: Health check contract](ipc-mcp-reference.md#health-check-contract).
+
+**Loopback TCP shares these semantics.** With `--listen-tcp`, the TCP listener is bound just
+before the socket, also before the database opens, so an authenticated TCP client reaches
+`health_check` and the recovery methods while the service is degraded, and its requests also queue
+until startup work has finished. Poll `health_check` over TCP the same way.
+
+## Upgrading over a service that did not close cleanly
+
+A service that was killed or crashed leaves an lbug log (`<db>.wal`, or `<db>.wal.checkpoint`) that
+records loading its own extension files. Before opening the database, the service makes lbug skip
+any such record for another extension version, so upgrading needs no manual step and the old files
+are left in place ([ADR-1087](adr/1087-neutralise-old-extension-log-records.md)). It logs one line
+per skipped file:
+
+```text
+liminis-context-graph: not loading an lbug extension built for another version, named in the database log: /opt/lcg/.lbdb/extension/0.21.0/linux_amd64/vector/libvector.lbug_extension
+```
+
+lbug then prints `Warning: skipping WAL replay of LOAD EXTENSION '….lcg_skipped___'` and an
+`Error:` line for the same file. Both are expected, and may repeat on later starts until the log is
+checkpointed.
+
+When a log is rewritten its original is kept beside it as `<db>.wal.lcg-orig` (or
+`<db>.wal.checkpoint.lcg-orig`), and removed once the database has opened.
+
+- **A file that remains means a start did not complete.** Start the service again; do not delete it
+  first.
+- **To roll back to the older version instead,** first copy the database files aside. Rename a
+  `.lcg-orig` file back over its log only if that log is still there and there is no `<db>.shadow`
+  file; the older version cannot open a rewritten log. **If the log is gone, do not rename the
+  backup back:** the new version has already checkpointed those changes into the database, so
+  replaying them would apply them twice, and the older version can no longer open the database
+  (the storage upgrade is one-way).
+- **`Could not set lock on file`** at startup means another process, often the older service, still
+  has the database open. Stop it and start again.
+
+## Windows: non-ASCII database paths are refused
+
+On Windows, lcg refuses to open a database whose absolute path contains any non-ASCII character,
+for example `C:\Users\José\…` or a folder named `データ`. The service exits at startup, before it
+creates, moves or deletes anything, and does not enter degraded mode. The log line is:
+
+```text
+liminis-context-graph: FATAL unsupported database path C:\Users\José\project\.lcg\db\liminis.db: it contains non-ASCII characters, which lbug cannot handle on Windows (checkpoints fail and the database may not reopen). Use a workspace or database path with only ASCII characters. See https://github.com/LadybugDB/ladybug/issues/1553
+```
+
+The cause is an open bug in LadybugDB,
+[LadybugDB/ladybug#1553](https://github.com/LadybugDB/ladybug/issues/1553): the database opens and
+accepts writes, then the checkpoint fails, the database refuses further writes and it may not
+reopen. Every non-ASCII character is refused, including those in your system's code page. macOS and
+Linux are not affected ([ADR-1080](adr/1080-refuse-non-ascii-database-paths-on-windows.md)).
+
+**Troubleshooting.** The message names the path that was refused.
+
+- **Move the workspace to a folder whose whole path is ASCII.** The database is judged after it is
+  made absolute, so the default relative path `.lcg/db/liminis.db` is refused when the working
+  directory is non-ASCII.
+- **Or keep the workspace and move only the database:** set `LCG_DB_PATH` to an absolute ASCII
+  path. If a database already exists, stop the service and move every file whose name starts with
+  the database file name (`liminis.db`, `liminis.db.wal` and any others) together. If you move the
+  whole workspace, the WAL directory (`.lcg/wal`, or `LCG_WAL_DIR`) goes with it.
+- **A legacy `.graphiti/` workspace must be moved.** `LCG_DB_PATH` does not help while its migration
+  is pending, because migration validates the database at `.lcg/db/liminis.db` under the working
+  directory.
+- **`lcg-eval graph-integrity`** opens a copy of the database in the temporary folder, which is
+  under your user profile by default. If your user name is non-ASCII, set `TMP` to an ASCII folder
+  (it takes precedence over `TEMP`).
+
+## Loopback TCP listener: threat model
+
+`--listen-tcp` (issue #1042, [ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md))
+exists for clients the Unix socket cannot serve, above all sandboxed macOS apps, and replaces the
+hand-made `socat` bridge such apps needed. Turning it on changes who can reach the service:
+
+- **Whoever can read the token file can connect, with the full method surface.** Any local
+  process, under any user, can open a loopback TCP port; the token is the only gate. An
+  authenticated connection can call every method a socket client can (reads, writes, admin,
+  `knowledge_query_cypher`, `knowledge_close`). There is one token per service and no per-client
+  identity. Restrict it the same ways as the socket: `--writable-groups` applies to TCP clients
+  identically, and a client that should only read should go through an MCP helper with
+  `--scope=read`.
+- **The socket's filesystem check does not apply to TCP clients.** The socket is protected by the
+  permissions of `.lcg/`; a TCP client is not. Keep the token file `0600` and in a directory only
+  the intended users can read. The service refuses to start with a token file that other users can
+  read, and never tightens it for you, because it may already have been read.
+- **No TLS.** The listener accepts only loopback addresses (`127.0.0.0/8`, `::1`) and never binds
+  a wildcard or a network interface, so traffic never leaves the machine. Remote access is not
+  supported.
+- **Browsers and DNS rebinding are refused.** A web page can make a browser send a request to
+  `127.0.0.1:<port>`, including through a DNS-rebinding hostname. The first line of every TCP
+  connection must be a JSON `auth` request carrying a proof made with the token, which a page
+  cannot read, so a browser's `POST / HTTP/1.1` or `GET /` is refused (`-32008`) and the connection
+  closed before anything runs.
+- **The token never crosses the connection, and clients authenticate the service.** The
+  handshake is a mutual challenge-response (see
+  [IPC reference: Loopback TCP](ipc-mcp-reference.md#loopback-tcp-issue-1042)). The server sends a
+  fresh nonce. The client answers with an HMAC-SHA256, keyed with the token, of the port it
+  dialled and both nonces. The server answers with its own HMAC over its own bound port and both
+  nonces, which the client checks before sending any request. So:
+  - **A port squatter cannot learn the token or relay a session.** While the service is
+    not running (stopped, crashed, or not yet started), any local process can bind its loopback
+    port. On its own, a squatter cannot produce a valid server proof, so a client that connects
+    to it sends neither the token nor any request, and fails with "endpoint … is not the lcg
+    service holding the token". What it sees, a client nonce and a proof bound to its own nonce,
+    cannot be turned into the token or replayed, since the service greets every connection with a
+    fresh nonce. **Both proofs also cover the port.** The client uses the port it dialled, the
+    service its own bound port. So a squatter that relays the handshake to the real service on
+    another port fails: the service refuses the client's proof (`auth_failed`), and a proof from
+    the service would not match the port the client dialled. The usual way this would arise is a
+    port-`0` service that crashed and was restarted on a new port, while a client still dials the
+    old port from a stale endpoint file; that client now gets an authentication failure, not a
+    relayed session. **Residual:** only the port is bound, not the address. A relay on the same
+    port at another loopback address (a stale file naming `127.0.0.2:P` while the service now
+    listens on `127.0.0.1:P`) is not detected. A fixed address and port, as recommended for
+    sandboxed apps, rules this out; with port `0`, re-read the endpoint file before every dial.
+  - **What remains.** A squatter can still make a client fail to connect while it holds the port.
+    It can also observe that a client tried to connect. A fixed port or a stale endpoint file
+    makes the port easy to find, so running the service under a supervisor that restarts it at
+    once (a LaunchAgent or systemd unit) still keeps the port from being free for long.
+  - **The service holds the token itself.** It needs the token to compute HMACs, so it keeps it
+    in memory for its lifetime (never logged, never sent). Anyone who can read the daemon's
+    memory can already read its token file.
+  - **Requests after the handshake are not encrypted or MAC'd.** The handshake authenticates the
+    peer at connect time, not each message. Apart from the residual relay case above, only a process that
+    can read loopback traffic or the service's memory could see or alter later traffic, and such
+    a process can already read the token file.
+  - **Clients must check the server proof.** The bundled attached helper (`--connect tcp://…`)
+    does. A hand-written client that skips the check also sends its *requests* to a squatter that
+    answers by itself; it still never sends the token. A client that proves for a port other than
+    the one it dialled loses the relay protection.
+- **Unauthenticated connections are bounded, which lets a local process block the listener.**
+  Before authenticating, a connection may send one line of at most 4096 bytes, within 10 seconds,
+  and at most 64 connections may be waiting at once (more are closed at accept and logged as
+  `auth_backlog`). The cap is one pool for the whole listener, so any local process, under any
+  user and without the token, can hold all 64 slots by opening idle connections and reopening
+  them every 10 seconds. While it does, every other TCP client, including the intended app and
+  its MCP helper, is refused at accept. It cannot read or change anything, and the listener
+  recovers when it stops; the Unix socket is unaffected. A run of `auth_backlog` lines in the log
+  is the sign. A wrong token closes the connection. Retries are not rate-limited; a generated
+  token carries 256 random bits, so guessing it is not a practical attack (a hand-written token
+  should be as long and random).
+- **Refusals are logged, never the token.** Each refused connection is logged as
+  `tcp connection from <peer> refused: <reason>` (`auth_required`, `auth_failed`, `auth_timeout`,
+  `closed_before_auth`, `auth_backlog`). Neither the expected nor a presented token is ever logged,
+  put in an error, or written to the endpoint file.
+- **The refusal log is rate-limited.** Any local process can open and close connections in a
+  tight loop without the token, so the daemon logs at most 10 refusal lines per 10-second window.
+  The rest are counted by reason and reported as one summary line
+  (`further tcp connection refusals not logged individually … auth_backlog=N …`) at the first
+  refusal of a later window. A flood therefore cannot grow a file-backed stderr log at the
+  attacker's connection rate; a summary line is itself the sign of one. The counts are not
+  flushed on a timer or at shutdown: if a flood stops and no later refusal arrives, its
+  suppressed refusals are never logged, so ten refusal lines in one window can be the only trace
+  of a larger flood.
+
+**Rotating the token.** The token is read once at startup and kept across restarts. To rotate:
+
+1. Stop the service.
+2. Delete the token file (a new one is generated at the next start), or write your own:
+   `umask 077; openssl rand -hex 32 > .lcg/service.token`.
+3. Start the service, and give clients the new token (they re-read the file; an attached
+   `--connect tcp://…` helper re-reads it on every dial).
+
+Connections authenticated before the restart are closed by it; after it, the old token is refused
+with `auth_failed`. The service does not watch the file: replacing it while the service runs has
+no effect until a restart.
+
+**Confirming it is off.** Without `--listen-tcp` and `LCG_LISTEN_TCP`, the service binds no TCP
+port and creates no token or endpoint file. The startup log has a `listening on tcp …` line only
+when the listener is on, and `.lcg/service.tcp.json` exists only while it runs. The
+`tcp_listener` feature in `knowledge_capabilities` reports that the build supports the listener,
+not that it is enabled.
+
+**A machine-wide service for several clients.** Run one daemon from a fixed location rather than a
+per-project working directory, so every client finds it:
+
+```sh
+export LCG_SOCKET_PATH="$HOME/.lcg/service.sock"     # socket
+#  → token file    $HOME/.lcg/service.token          (beside the socket by default)
+#  → endpoint file $HOME/.lcg/service.tcp.json       (always beside the socket)
+liminis-context-graph --listen-tcp 127.0.0.1:44100
+```
+
+The database and WAL still default to `.lcg/` under the working directory, so also set
+`LCG_DB_PATH` and `LCG_WAL_DIR` (or start the daemon from the directory that holds the workspace).
+Use a **fixed port** when a client cannot read the endpoint file (a sandboxed app) or is an
+attached MCP helper (`--connect tcp://127.0.0.1:44100`), since port `0` changes on each restart.
+To let a sandboxed app read the token, put the token file where the app may read it with
+`--tcp-token-file` (see the [integrator guide](integrator-guide.md#sandboxed-macos-apps-replacing-a-socat-bridge)).
+Supervising the daemon (a LaunchAgent, a systemd user unit) is up to you; a LaunchAgent's
+`ProgramArguments` would carry the same flags and its `EnvironmentVariables` the same variables.
 
 ## Memory sizing in containers
 
@@ -418,7 +700,11 @@ A runtime recovery — any `knowledge_recover` strategy (`drop_lbug_wal`,
 `rebuild_from_workspace_wal`, `restore_from_backup`) or `knowledge_recover_full` — also leaves
 `indices_built` correctly `true` on success: `drop_lbug_wal`/`restore_from_backup` reopen an
 already-indexed checkpoint or backup, while `rebuild_from_workspace_wal`/`knowledge_recover_full`
-explicitly rebuild the indices before reporting success. Failure handling differs by strategy:
+explicitly rebuild the indices before reporting success. Every strategy first closes the live
+database, waiting up to 10 seconds for reads in flight (it reports failure rather than move files
+under them), and reopens it if the strategy fails. While it waits and works, other requests are
+refused as if the database were unavailable, including when the strategy then gives up because the
+database stayed busy, so run a recovery against a healthy service when it is idle. Failure handling differs by strategy:
 `rebuild_from_workspace_wal` and `knowledge_recover_full` invalidate indices as part of the
 attempt, so a failure that aborts before the rebuild completes leaves the flag `false` rather than
 reporting stale readiness; `drop_lbug_wal` and `restore_from_backup` never touch indices, so a
@@ -508,9 +794,11 @@ staleness worth investigating — see
 [ADR-0221](adr/0221-secondary-art-index-for-entity-name-lookup.md) for the mechanism.
 
 **`fts_repair_count`** (integer) and **`fts_last_repair_unix_ms`** (integer or `null`) — how many
-times, since this process opened the database, a write hit `FTS index '<idx>' is inconsistent` and
-the service rebuilt all three FTS indexes and retried that statement once, and when the last such
-repair finished (Unix ms; `null` if none). Both are `null` while the service is degraded. A
+times, since this process opened the database, a write hit a stale-index error and the service
+rebuilt all three FTS indexes and retried that statement once, and when the last such repair
+finished (Unix ms; `null` if none). The error reads `Detected a stale string primary-key hash index
+entry (issue #1092) …` on lbug 0.23 and later, and `FTS index '<idx>' is inconsistent` on older
+versions. Both are `null` while the service is degraded. A
 non-zero count means a residual FTS inconsistency that the startup marker did not catch was
 detected and repaired (the classifier matches the error text, not its cause, so it does not by
 itself identify a version mismatch); it normally does not recur. The one-time startup rebuild (marker `fts_built_by_lbug` in
@@ -519,8 +807,12 @@ itself identify a version mismatch); it normally does not recur. The one-time st
 proportional to corpus size. See
 [ADR-0649](adr/0649-fts-index-rebuild-on-lbug-version-change.md).
 
-**Troubleshooting `FTS index '<idx>' is inconsistent`.** Raised by a delete/update on a row whose
-non-ASCII term is missing from an FTS index built by lbug 0.20 (0.15.x and earlier). Releases after
+**Troubleshooting `Detected a stale string primary-key hash index entry (issue #1092) …` and
+`FTS index '<idx>' is inconsistent`.** Both are raised by a delete/update on a row whose non-ASCII
+term is missing from an FTS index built by lbug 0.20 (0.15.x and earlier): the first wording comes
+from lbug 0.23 and later, the second from older versions. The first can also name a table that is
+not an FTS index; rebuilding the FTS indexes does not help there, so the service returns the
+engine's error after its one retry, and the message says what to recreate. Releases after
 0.16.2 rebuild the indexes automatically on first start. On 0.16.0–0.16.2, drop **all three** (not just
 the named one) with `CALL DROP_FTS_INDEX('Entity','node_name_and_summary')`,
 `CALL DROP_FTS_INDEX('RelatesToNode_','edge_name_and_fact')` and

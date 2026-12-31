@@ -175,6 +175,53 @@ fn ipc_enforces_the_allow_list() {
     assert_eq!(node_count(&socket, "b"), 0);
 }
 
+/// SC-006 / FR-022 (issue #1042): an authenticated loopback TCP connection gets exactly the
+/// socket's policy — the same refusal, the same cypher block, the same allowed write.
+#[test]
+fn tcp_enforces_the_allow_list_exactly_like_the_socket() {
+    use common::tcp::{read_token, wait_for_endpoint, TcpClient};
+    let dir = TempDir::new().unwrap();
+    let url = embedder_url();
+    let token_file = dir.path().join("service.token");
+    let (_daemon, socket) = spawn_daemon(&dir, &url, |c| {
+        c.arg("--writable-groups=a")
+            .args(["--listen-tcp", "127.0.0.1:0"])
+            .arg(format!("--tcp-token-file={}", token_file.display()));
+    });
+    let ep = wait_for_endpoint(
+        &dir.path().join("service.tcp.json"),
+        Duration::from_secs(20),
+    );
+    let mut tcp = TcpClient::authenticated(ep.addr, &read_token(&token_file));
+
+    let over_tcp = tcp.call(1, "knowledge_assert_entity", assert_entity_params("b"));
+    assert_ipc_refusal(&over_tcp, "b");
+    let over_socket = socket_request(
+        &socket,
+        "knowledge_assert_entity",
+        assert_entity_params("b"),
+    );
+    assert_eq!(over_tcp["error"], over_socket["error"]);
+    assert_eq!(
+        node_count(&socket, "b"),
+        0,
+        "refused write must not persist"
+    );
+
+    let v = tcp.call(2, "knowledge_assert_entity", assert_entity_params("a"));
+    assert!(v["error"].is_null(), "{v}");
+    assert_eq!(node_count(&socket, "a"), 1);
+
+    let v = tcp.call(
+        3,
+        "knowledge_query_cypher",
+        json!({"query": "MATCH (n) DETACH DELETE n"}),
+    );
+    assert_eq!(v["error"]["code"], -32004, "{v}");
+    assert_eq!(v["error"]["data"]["reason"], "raw_cypher_disabled", "{v}");
+    assert_eq!(node_count(&socket, "a"), 1);
+}
+
 #[test]
 fn unset_leaves_ipc_unchanged() {
     let dir = TempDir::new().unwrap();

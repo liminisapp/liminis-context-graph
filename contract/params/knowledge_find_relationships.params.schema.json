@@ -16,6 +16,10 @@
       "description": "Opt in to belief filtering (issue #705): drop edges the graph did not believe at `as_of` (default now) — e.g. a fact whose only source episode was superseded by a correction. Superseded edges stay readable without this flag. Every returned edge also gains a `belief` object (state, producing_episode_uuids, warrant, valid_at_source). With `as_of` set and this false, edges are annotated but not filtered. Capped reads over-fetch, so fewer than `num_results` edges may come back.",
       "type": "boolean"
     },
+    "cursor": {
+      "description": "Opaque paging cursor (issue #1034). Pass an empty string to start a walk, then pass back each response's `next_cursor` until it is null; every item is returned exactly once. Sending `cursor` makes the response carry `next_cursor` (`fields` alone does not). A reply cut by the response-size ceiling (`truncated: true`) always carries one. A cursor is valid only for the method and the scope / filter / query params it was issued for (changing `fields`, `num_results` or `include` is fine); anything else is rejected as invalid params.",
+      "type": "string"
+    },
     "fields": {
       "description": "Optional projection (issue #1033): return only these keys per edge. Allowed: uuid, name, source_node_uuid, target_node_uuid, group_id, fact, created_at, ingested_at, valid_at, invalid_at, attributes, relation_type, episode_uuids, source_descriptions, episodes, episode_source_descriptions, warrant, valid_at_source, belief, search, support, corroboration. Unknown names are rejected. Naming `episode_uuids` or `source_descriptions` without `include: [\"endpoint_mentions\"]` is an error (never silently dropped, never silently enabled). Omitted: the full default shape.",
       "items": {
@@ -49,7 +53,7 @@
     },
     "num_results": {
       "default": 10,
-      "description": "Maximum number of relationships to return.",
+      "description": "Page size: the maximum number of relationships to return. In a paged call (`cursor` present) a value above 10000 is clamped to 10000; zero or negative is invalid params.",
       "minimum": 1,
       "type": "integer"
     },

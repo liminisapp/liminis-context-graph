@@ -10,9 +10,10 @@
 #
 #   That script pairs baseline against the local candidate and stops. Without a second
 #   independent hosted sample there is no noise floor, and an F1 with no ceiling is not
-#   interpretable: on the freeform corpus Haiku agreed with ITSELF only 0.869 on entities
-#   and 0.422 on edges, so qwen's 0.225 edge score is 53% of achievable rather than the
-#   catastrophe it looks like in isolation. The ontology arms need their own ceiling for
+#   interpretable: on the freeform corpus Haiku agreed with ITSELF only 0.956 on entities
+#   (judged F1) and 0.380 on edges (strict-string F1), so qwen's 0.219 strict edge score is
+#   58% of achievable rather than the catastrophe it looks like in isolation (recorded in
+#   docs/history/extraction-eval-2026-07.md). The ontology arms need their own ceiling for
 #   the same reason — and the ceiling is expected to MOVE, since constraining relation
 #   names should make Haiku more self-consistent. That shift is one of the more
 #   interesting things this matrix can measure, and two backends cannot see it at all.

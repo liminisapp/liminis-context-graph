@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Params of knowledge_entity_context. Request `params` object. Top-level keys that are not listed here are not read by the method: by default the call proceeds and the result carries a `warnings` entry naming each one; with `_strict: true` the call is rejected with JSON-RPC error -32602 (data.reason `unknown_params`) before any side effect. The schema is open so that a client sending extra keys still validates.",
+  "properties": {
+    "_strict": {
+      "default": false,
+      "description": "Strict mode. When true, a request carrying top-level params the method does not read is rejected with JSON-RPC error -32602 before any side effect (nothing is written). Default false: unknown params are ignored and reported in the result's `warnings`. Reserved key; never reported as an unknown param.",
+      "type": "boolean"
+    },
+    "as_of": {
+      "description": "Evaluate belief and episode liveness as of this time (RFC 3339); default now. An episode ingested after it, or superseded by it, is not an excerpt.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "believed_only": {
+      "description": "Default true: drop edges the graph did not believe at `as_of`. False keeps them, annotated with `belief` and ranked last.",
+      "type": "boolean"
+    },
+    "entity_uuid": {
+      "description": "The entity to read. Wins over `name` when both are given.",
+      "type": "string"
+    },
+    "excerpt_chars": {
+      "default": 400,
+      "description": "Maximum characters of each excerpt `text`. Above 4000 is clamped to 4000; 0 is invalid params.",
+      "maximum": 4000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "group_ids": {
+      "description": "Optional group IDs to scope the operation to. Omitting this searches or lists across every group present in the graph — not a default group.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "description": "Entity kind for `name` resolution; with it the lookup is exact and never ambiguous.",
+      "type": "string"
+    },
+    "max_excerpts": {
+      "default": 10,
+      "description": "Most excerpts returned (0 returns none and still reports the total). Above 50 is clamped to 50.",
+      "maximum": 50,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_facts": {
+      "default": 20,
+      "description": "Most facts returned (0 returns none). Above 100 is clamped to 100.",
+      "maximum": 100,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_neighbors": {
+      "default": 20,
+      "description": "Most neighbours returned (0 returns none). Above 100 is clamped to 100. Neighbours derive from the returned facts only.",
+      "maximum": 100,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "mentions_limit": {
+      "default": 20,
+      "description": "Cap on each entity's `episode_uuids` / `source_descriptions` (issue #1033): the newest N mentions, newest first, index-aligned. Default 20; values above 500 are clamped to 500. Each entity also carries `mention_count` (the total) and, only when the list was cut, `mentions_truncated: true`. To read every mention, page `knowledge_get_episodes` with `entity_uuid` and `fields`.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "name": {
+      "description": "Entity name, resolved exactly as `knowledge_resolve_entity` does (case-insensitive; ambiguous across kinds without `kind` is an error). Resolved in each of `group_ids` in order; with no `group_ids`, in the default group.",
+      "type": "string"
+    }
+  },
+  "title": "knowledge_entity_context params",
+  "type": "object"
+}

@@ -24,14 +24,6 @@ use lcg_core::rebuild_job::{JobStatus, RebuildJob};
 use lcg_core::{handlers, ipc::IpcRequest};
 use serde_json::{json, Value};
 
-/// Methods whose every reachable shape is exercised below are not listed. These shapes cannot be
-/// driven from an in-process test; their schemas were derived from the code instead.
-const UNEXERCISED: &[(&str, &str)] = &[(
-    "knowledge_recover (restart_required: true)",
-    "the handler calls std::process::exit(0) 100ms after replying, which would kill the test \
-     process; the shape is the same struct as the success case with restart_required flipped",
-)];
-
 const G: &str = "g1";
 
 fn assert_object(method: &str, result: &Value) {
@@ -659,15 +651,40 @@ async fn rebuild_background_job_and_status() {
     assert_eq!(started["status"], "running");
     let job_id = started["job_id"].as_str().unwrap().to_string();
 
-    // A second call while the job runs acknowledges the same job.
+    // A second call while the job runs acknowledges the same job. Whether the
+    // job is still running when the call lands depends on scheduling (the
+    // seeded WAL is tiny), so the test accepts both outcomes (#966):
+    //  - first job still `running` after the call returned: status only moves
+    //    forward, so it was running for the whole call and the server must
+    //    have acknowledged it with the same `job_id`;
+    //  - first job already terminal: a new job with a new `job_id` is correct
+    //    server behaviour; wait for it so it cannot outlive the test.
+    // The deterministic "ack while running" check is
+    // `rebuild_status_running_failed_and_not_found`, which inserts a synthetic
+    // Running job.
     let again = ok(
         &s,
         "knowledge_rebuild_from_wal",
         json!({"group_id": G, "force_clear": true}),
     )
     .await;
-    if again.get("job_id").is_some() {
-        assert_eq!(again["job_id"], job_id.as_str());
+    let again_id = again["job_id"]
+        .as_str()
+        .expect("second rebuild call returns a job_id")
+        .to_string();
+    let first_after = ok(&s, "knowledge_rebuild_status", json!({"job_id": job_id})).await;
+    if first_after["status"] == "running" {
+        assert_eq!(
+            again_id, job_id,
+            "first job {job_id} was still running after the second call, \
+             which must acknowledge it, but it returned job {again_id}: {again}"
+        );
+    } else if again_id != job_id {
+        let second = wait_for_job(&s, &again_id).await;
+        assert_eq!(
+            second["status"], "completed",
+            "second job {again_id} (started after first job {job_id} finished): {second}"
+        );
     }
 
     let done = wait_for_job(&s, &job_id).await;
@@ -1043,13 +1060,5 @@ async fn close() {
             set(&mut bad, "/status", json!(true));
             assert_invalid(Kind::Result, "knowledge_close", "boolean status", &bad);
         }
-    }
-}
-
-#[test]
-fn unexercised_shapes_are_documented() {
-    assert!(!UNEXERCISED.is_empty());
-    for (what, why) in UNEXERCISED {
-        assert!(!what.is_empty() && !why.is_empty());
     }
 }

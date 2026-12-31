@@ -316,6 +316,18 @@
       },
       "type": "array"
     },
+    "next_cursor": {
+      "default": null,
+      "description": "Cursor for the next page of edges (issue #1034); `null` on the last page. Present only\nwhen the request passed `cursor`, or the reply was cut by the response-size\nceiling.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "node_count": {
       "description": "Number of entries in `nodes`.",
       "minimum": 0,
@@ -327,6 +339,10 @@
         "$ref": "#/definitions/GraphEntity"
       },
       "type": "array"
+    },
+    "truncated": {
+      "description": "Present (`true`) only when the reply was cut at an edge boundary by the response-size\nceiling (`LCG_RESPONSE_MAX_BYTES`); `next_cursor` then continues from the cut.",
+      "type": "boolean"
     },
     "warnings": {
       "description": "Human-readable notices. Present only when there is something to report: the request carried top-level params the method does not read (each is named, and was ignored; `_strict: true` rejects them instead), or the method itself reports warnings.",

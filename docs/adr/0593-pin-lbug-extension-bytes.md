@@ -158,3 +158,35 @@ compatible by schedule. Pins were regenerated from origin (cache-busted fetch an
 They were verified against a 0.21.0 core: macOS arm64 full lcg suite, and Windows 11 vector 45/45
 and fts 10/10 row-asserting runs. 0.21.0 keeps storage version 47, so there's no migration from 0.20.x.
 The mechanism in this ADR is unchanged. A future republish of `v0.21.0` fails the build the same way.
+
+## Addendum (2026-12-30): lbug 0.24.1 with the 0.24.0 extensions
+
+Issue #930 moves the core to lbug 0.24.1 (storage version 55, with the Windows CHECKPOINT fix,
+#719). The 0.24.1 core still defines `LBUG_EXTENSION_VERSION="0.24.0"` (`v0.24.1/` returns 404), so
+`LBUG_EXTENSION_VERSION` is `0.24.0` and all eight pins were regenerated from the `v0.24.0/` files
+(CDN Last-Modified 2026-12-19 23:12 GMT on every platform). Two independent downloads on 2026-12-30
+agree.
+
+Each platform's pair has been loaded under the 0.24.1 core:
+
+- `osx_arm64`: the lcg suite, run locally.
+- `linux_amd64`: the test jobs in `ci.yml`.
+- `win_amd64`: `socket_service_e2e` in `windows.yml`.
+- `linux_arm64`: **by hand only.** No CI job or release step loads it (`release.yml` stages the
+  files but never opens a database). On 2026-12-30, in an `aarch64` `rust:trixie` container with the
+  network disconnected, `socket_service_e2e` (vector and FTS index create and query over populated
+  data) and the v42 and v47 migration tests passed against the pinned files; with no staged
+  extensions the v47 tests failed, so the passes used those files. Repeat this on every re-pin.
+
+**Lesson from the unreleased 0.23.0 attempt.** The first `v0.23.0/` files fetched (CDN
+Last-Modified 2026-11-23) predated that release and were not the release build: the vector extension
+failed `CALL CREATE_VECTOR_INDEX` against the 0.23.0 core with `mutex lock failed: Invalid
+argument`, which also broke opening a storage-47 database with persisted HNSW indexes. Upstream
+republished the path (LadybugDB/ladybug#1707). A hash pin cannot catch this, since the bytes were
+the ones served at the time, so a newly published version path needs the same load-and-use test
+before it is pinned as a republished one. The v47 migration test (`storage_v47_migration.rs`)
+exercises vector-index load and search on every platform CI runs it on.
+
+Windows row-asserting vector (45) and fts (10) pairing runs, as done for #619, are a maintainer
+step; upstream has overwritten version directories before (#709), so re-fetch and compare before
+releasing.
