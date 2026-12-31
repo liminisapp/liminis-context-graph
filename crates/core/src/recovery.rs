@@ -261,6 +261,10 @@ pub fn run_full_recovery_sequence(
     sink: Arc<dyn TelemetrySink>,
     embedder_ctx: EmbedderContext,
 ) -> Result<(Db, RecoveryReport), Error> {
+    // Issue #1080 (LadybugDB/ladybug#1553): refuse before the WAL is renamed. Without this, the
+    // refused open in the checkpoint-drop step would fall back to `full_rebuild`, which deletes
+    // the database. Remove with `db_path_guard`.
+    crate::db_path_guard::check_database_path(db_path)?;
     let wal_dir = crate::wal_group::group_wal_dir(wal_root, group_id)?;
     sink.emit(TelemetryEvent::WalAutoRecovery {
         ts_ms: now_ms(),

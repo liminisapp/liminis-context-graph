@@ -114,6 +114,19 @@ pub enum Error {
     #[error("configuration error: {0}")]
     Config(String),
 
+    /// Windows only (issue #1080, ADR-1080): the database's resolved absolute path contains a
+    /// non-ASCII character, which lbug cannot handle there (LadybugDB/ladybug#1553). Raised
+    /// before lbug opens or creates anything. It is not a damaged database, so the text must
+    /// match none of [`is_recoverable_open_error`]'s substrings. Remove with
+    /// [`crate::db_path_guard`].
+    #[error(
+        "unsupported database path {path}: it contains non-ASCII characters, which lbug cannot \
+         handle on Windows (checkpoints fail and the database may not reopen). Use a workspace or \
+         database path with only ASCII characters. See \
+         https://github.com/LadybugDB/ladybug/issues/1553"
+    )]
+    UnsupportedDatabasePath { path: String },
+
     /// Replay found no cassette record matching the request's semantic-content hash (FR-003).
     /// Distinct from `Error::Ipc` so callers/tests can match on it directly rather than
     /// string-sniffing an error message. See `crate::cassette` for the record/replay design.

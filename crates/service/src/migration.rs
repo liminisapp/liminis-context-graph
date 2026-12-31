@@ -60,6 +60,31 @@ impl std::error::Error for MigrationError {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+/// The database [`migrate_workspace`] would open for validation, or `None` when it would open
+/// none. Reads only. Startup judges this path before migration moves anything (issue #1080): it
+/// is hard-coded, so it can differ from the configured database path.
+///
+/// Keep in step with [`migrate_workspace`] and `fix_broken_lcg_layout`.
+pub fn pending_validation_target(workspace: &Path) -> Option<PathBuf> {
+    let legacy = workspace.join(".graphiti");
+    let new_dir = workspace.join(".lcg");
+    let partial_marker = new_dir.join("db").join("liminis.db");
+
+    let opens = match (legacy.exists(), new_dir.exists()) {
+        (false, false) => false,
+        // The broken-layout fix, when `.lcg/db` is a file.
+        (false, true) => {
+            let lcg_db = new_dir.join("db");
+            lcg_db.exists() && !lcg_db.is_dir()
+        }
+        // Partial-migration resume; without the marker it is a schism.
+        (true, true) => partial_marker.exists(),
+        // Clean migration.
+        (true, false) => legacy.join("db").is_file(),
+    };
+    opens.then_some(partial_marker)
+}
+
 /// Migrate workspace from legacy `.graphiti/` layout to new `.lcg/` layout.
 ///
 /// State machine:
@@ -731,6 +756,79 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    // ── Issue #1080: the validation target predicted before migration ──────────
+
+    /// Checks the prediction, then runs the migration and checks that it agrees: it opens a
+    /// database exactly when one was predicted.
+    fn assert_validation_target(workspace: &Path, expect_open: bool) {
+        let expected = expect_open.then(|| workspace.join(".lcg").join("db").join("liminis.db"));
+        assert_eq!(pending_validation_target(workspace), expected);
+
+        let sink = noop();
+        let _ = migrate_workspace(workspace, &workspace.join(".lcg").join("wal"), &sink);
+        let p = phases(&sink);
+        let opened = p.iter().any(|phase| phase.starts_with("db_validat"));
+        assert_eq!(opened, expect_open, "phases: {p:?}");
+    }
+
+    fn make_db(path: &Path) {
+        drop(open_db_serialized(path.to_str().unwrap()));
+    }
+
+    #[test]
+    fn validation_target_for_clean_migration_with_a_db_file() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".graphiti")).unwrap();
+        make_db(&tmp.path().join(".graphiti").join("db"));
+        assert_validation_target(tmp.path(), true);
+    }
+
+    #[test]
+    fn validation_target_for_partial_resume() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".graphiti")).unwrap();
+        std::fs::create_dir_all(tmp.path().join(".lcg").join("db")).unwrap();
+        make_db(&tmp.path().join(".lcg").join("db").join("liminis.db"));
+        assert_validation_target(tmp.path(), true);
+    }
+
+    #[test]
+    fn validation_target_for_broken_lcg_layout() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".lcg")).unwrap();
+        make_db(&tmp.path().join(".lcg").join("db"));
+        assert_validation_target(tmp.path(), true);
+    }
+
+    #[test]
+    fn no_validation_target_for_a_fresh_workspace() {
+        let tmp = TempDir::new().unwrap();
+        assert_validation_target(tmp.path(), false);
+    }
+
+    #[test]
+    fn no_validation_target_for_an_already_migrated_workspace() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".lcg").join("db")).unwrap();
+        make_db(&tmp.path().join(".lcg").join("db").join("liminis.db"));
+        assert_validation_target(tmp.path(), false);
+    }
+
+    #[test]
+    fn no_validation_target_for_a_schism() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".graphiti")).unwrap();
+        std::fs::create_dir(tmp.path().join(".lcg")).unwrap();
+        assert_validation_target(tmp.path(), false);
+    }
+
+    #[test]
+    fn no_validation_target_for_a_legacy_workspace_without_a_db() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".graphiti")).unwrap();
+        assert_validation_target(tmp.path(), false);
     }
 
     // ── SC-004: Idempotency ────────────────────────────────────────────────────

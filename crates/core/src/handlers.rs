@@ -4249,6 +4249,9 @@ async fn handle_clear_all(req: &IpcRequest, state: Arc<AppState>) -> Result<Valu
     let preserve_wal = req.params["preserve_wal"].as_bool().unwrap_or(false);
 
     let db_path = state.db_path.clone();
+    // Issue #1080 (LadybugDB/ladybug#1553): refuse before anything is dropped or deleted.
+    // Remove with `db_path_guard`.
+    crate::db_path_guard::check_database_path(&db_path)?;
     let wal_root = state.wal_root.clone();
     let embedding_dim = state.embedder.dim();
 
@@ -7719,6 +7722,9 @@ async fn handle_knowledge_recover(req: &IpcRequest, state: Arc<AppState>) -> Res
     }
 
     let db_path = state.db_path.clone();
+    // Issue #1080 (LadybugDB/ladybug#1553): every strategy renames, deletes or overwrites files
+    // before it opens, so refuse first. Remove with `db_path_guard`.
+    crate::db_path_guard::check_database_path(&db_path)?;
     // "rebuild_from_workspace_wal" wipes and replays the *entire* embedded DB (every group's
     // data), so it needs the WAL root, not one group's own subdirectory — every group found
     // under it is replayed back in (issue #378: FR-009's single-group-parity guarantee must not

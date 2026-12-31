@@ -21,8 +21,11 @@ name: Windows
 #   ("ab" * 8192 + "second", as STRING and as UINT8/INT8 values) survives CHECKPOINT and reopen
 #   exactly (lbug <= 0.21.2 is reported to store it as CONSTANT on MSVC). The same test target also
 #   covers nearly-constant columns, which are not known to trigger the bug: do not rely on them.
-#   These use ASCII database paths. Non-ASCII paths are NOT covered on Windows: CHECKPOINT fails
-#   on them (LadybugDB/ladybug#1553), so that test is ignored here.
+#   These use ASCII database paths. CHECKPOINT fails on non-ASCII ones
+#   (LadybugDB/ladybug#1553), so that test is ignored here.
+# - (issue #1080) lcg refuses a database at a non-ASCII path, before anything is created, moved or
+#   deleted: Db::open and the recovery/clear methods in the same lcg-core target, and service
+#   startup (including a pending legacy migration) in socket_service_e2e.
 #   Only this one filtered lcg-core test target runs, not the whole suite.
 #
 # A second job, fetch-lbug-selftest (issue #1083), runs the liblbug prefetch self-test on
@@ -162,7 +165,9 @@ jobs:
       # extensions: write the upstream report's byte sequence (plus nearly-constant columns) as
       # STRING and INT8/UINT8 under an ASCII path with a space, CHECKPOINT, reopen, and require
       # exact read-back.
-      - name: "#719 regression: CHECKPOINT keeps STRING and INT8/UINT8 data (lcg-core)"
+      # Issue #1080: the same target checks that Db::open and the recovery/clear methods refuse a
+      # non-ASCII database path and leave the files there alone.
+      - name: "#719 regression and #1080 non-ASCII path refusal (lcg-core)"
         run: cargo test -p lcg-core --test windows_checkpoint_719
 
       # Run the e2e with a PATH *built from an allowlist*, not filtered from the inherited one. The
