@@ -351,13 +351,17 @@ lbug then prints `Warning: skipping WAL replay of LOAD EXTENSION '….lcg_skippe
 `Error:` line for the same file. Both are expected, and may repeat on later starts until the log is
 checkpointed.
 
-While a log is being rewritten its original is kept beside it as `<db>.wal.lcg-orig` (or
+When a log is rewritten its original is kept beside it as `<db>.wal.lcg-orig` (or
 `<db>.wal.checkpoint.lcg-orig`), and removed once the database has opened.
 
 - **A file that remains means a start did not complete.** Start the service again; do not delete it
   first.
-- **To roll back to the older version instead,** after a start that never completed, rename each
-  `.lcg-orig` file back over its log first. The older version cannot open a rewritten log.
+- **To roll back to the older version instead,** first copy the database files aside. Rename a
+  `.lcg-orig` file back over its log only if that log is still there and there is no `<db>.shadow`
+  file; the older version cannot open a rewritten log. **If the log is gone, do not rename the
+  backup back:** the new version has already checkpointed those changes into the database, so
+  replaying them would apply them twice, and the older version can no longer open the database
+  (the storage upgrade is one-way).
 - **`Could not set lock on file`** at startup means another process, often the older service, still
   has the database open. Stop it and start again.
 

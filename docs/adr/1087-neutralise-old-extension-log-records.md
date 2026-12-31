@@ -46,13 +46,16 @@ as it already does when the old files have been removed.
   the open. The lock is taken only when a rewrite is needed.
 - **Never in place.** The log is copied to `<log>.lcg-orig`, the replacement is written to
   `<log>.lcg-tmp`, synced and renamed over the log. Being killed leaves either the whole original or
-  the whole replacement, and the new build opens both.
+  the whole replacement, and the new build opens both. A filesystem that cannot sync a directory is
+  not an error, as for lbug's own `syncParentDirectory`.
 - **Restore after a failed open.** If `Database::new` fails and the rewritten log is byte-identical
   to what was written, the original is renamed back. This keeps recovery's view unchanged, and keeps
   a rollback possible: lbug 0.21.2 does not catch a failed extension load, so it cannot open a
   rewritten log. A log lbug has changed is left alone.
 - **Remove backups only after success.** They are deleted when the whole `Db::open` succeeds. A
-  failure after `Database::new` keeps them.
+  failure after `Database::new` keeps them. By then closing the failed database has usually
+  checkpointed the log away, so such a backup is a copy to keep, not something to rename back:
+  replaying it over the checkpointed database would apply its changes twice.
 
 ### Errors
 
