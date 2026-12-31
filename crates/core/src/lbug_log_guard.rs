@@ -401,17 +401,42 @@ fn replace_log(log: &Path, contents: &[u8]) -> Result<(), Error> {
     sync_parent(log)
 }
 
-/// Makes a creation or rename in `path`'s directory durable. Windows has no equivalent.
+/// Makes a creation or rename in `path`'s directory durable. A filesystem that cannot sync a
+/// directory is not an error, as for lbug's own `syncParentDirectory`: failing here would stop a
+/// database opening that lbug itself can open.
+#[cfg(unix)]
 fn sync_parent(path: &Path) -> Result<(), Error> {
-    if cfg!(windows) {
-        return Ok(());
-    }
     let Some(parent) = path.parent() else {
         return Ok(());
     };
     File::open(parent)
         .and_then(|dir| dir.sync_all())
-        .map_err(|e| failure("sync the directory", parent, &e))
+        .or_else(|e| {
+            if e.raw_os_error().is_some_and(directory_sync_unsupported) {
+                Ok(())
+            } else {
+                Err(failure("sync the directory", parent, &e))
+            }
+        })
+}
+
+#[cfg(unix)]
+fn directory_sync_unsupported(code: i32) -> bool {
+    // A list, not a `match`: ENOTSUP and EOPNOTSUPP are the same number on Linux.
+    [
+        libc::EBADF,
+        libc::EINVAL,
+        libc::EISDIR,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+    ]
+    .contains(&code)
+}
+
+/// Windows has no equivalent.
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) -> Result<(), Error> {
+    Ok(())
 }
 
 // ── lbug's database lock ─────────────────────────────────────────────────────
@@ -779,6 +804,18 @@ mod tests {
         assert!(matches!(prepare(&db), Err(Error::LogPreparation(_))));
         assert_eq!(fs::read(&frozen).unwrap(), original);
         assert_eq!(fs::read(&wal).unwrap(), original);
+    }
+
+    /// A filesystem that cannot sync a directory must not stop the database opening.
+    #[cfg(unix)]
+    #[test]
+    fn only_unsupported_directory_syncs_are_ignored() {
+        for code in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP] {
+            assert!(directory_sync_unsupported(code), "{code}");
+        }
+        for code in [libc::EIO, libc::EACCES, libc::ENOSPC] {
+            assert!(!directory_sync_unsupported(code), "{code}");
+        }
     }
 
     #[test]
