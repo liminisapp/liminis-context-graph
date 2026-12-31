@@ -32,8 +32,9 @@ could be built.
   it created is removed and the old files are moved back.
 - A name is reserved (`create_new` / `create_dir`) before anything moves to it, so nothing is
   overwritten, and lcg never removes a set-aside file.
-- Nothing is moved while another process holds the database (`fcntl(F_GETLK)` on Unix). A failed
-  move ends the recovery with an error; it never falls through to a rebuild.
+- Nothing is moved while another process holds the database: recovery asks first
+  (`fcntl(F_GETLK)` on Unix, a `LockFileEx` probe on Windows). A failed move ends the recovery with
+  an error; it never falls through to a rebuild.
 - `knowledge_clear_all` is an explicit request to erase, and deletes the current database and its
   companion files. Set-aside files stay.
 
@@ -90,5 +91,5 @@ generation. It applies to every catch-up, not only this state; `cursor_reason` r
   room for both; if the disk fills, the rebuild fails and the old database is put back.
 - A rebuild killed part-way keeps every old file, but the next start may open the partial new
   database. Detecting that is not part of this decision.
-- The lock probe is a no-op on Windows. There, moving a file another process holds open fails, and
-  because the database file moves first, nothing is moved.
+- Windows needs the probe as much as Unix does. lbug opens its files with `FILE_SHARE_DELETE`, so a
+  rename of a database another process has open succeeds there.

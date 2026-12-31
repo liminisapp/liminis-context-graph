@@ -93,11 +93,27 @@ pub fn held_by_another_process(db_path: &str) -> bool {
     rc != -1 && lock.l_type != libc::F_UNLCK as libc::c_short
 }
 
-/// Windows: no probe. The database file is moved first, and renaming a file another process has
-/// open fails there, so nothing gets moved.
+/// Windows: lbug opens the database with `FILE_SHARE_DELETE`, so renaming a held database
+/// **succeeds** there and only its lock can tell. lbug locks one byte far past the end of the data
+/// (`LockFileEx`); `try_lock` asks for the whole range, that byte included. Windows locks belong to
+/// the handle, so the probe disturbs no one else's lock. A `Db` open in this process is reported
+/// too.
 #[cfg(not(unix))]
-pub fn held_by_another_process(_db_path: &str) -> bool {
-    false
+pub fn held_by_another_process(db_path: &str) -> bool {
+    if !fs::metadata(db_path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(file) = fs::File::open(db_path) else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(fs::TryLockError::WouldBlock) => true,
+        Err(fs::TryLockError::Error(_)) => false,
+    }
 }
 
 fn timestamp() -> String {
