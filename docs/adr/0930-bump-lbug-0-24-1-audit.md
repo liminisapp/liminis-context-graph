@@ -126,6 +126,11 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
   `throw_on_wal_replay_failure(true)`. Those log lines are expected on such a first start.
   `crashed_storage_v47_database_replays_its_0_21_2_wal` keeps the files-removed case under test.
   Not tried on Windows.
+  **Correction (2026-12-31, #1087):** this holds only for macOS and Linux, and there the old
+  binary is still loaded into the process. On Windows, loading the old files during replay corrupts
+  the heap and the process dies. lcg now rewrites those records before opening, so no platform
+  loads them and the warnings name a `.lcg_skipped___` file: see
+  [ADR-1087](1087-neutralise-old-extension-log-records.md).
 - **Extensions:** the eight `v0.24.0/` files (CDN Last-Modified 2026-12-19) were downloaded twice,
   independently, with identical hashes. The macOS arm64 pair was loaded by the lcg suite;
   `ci.yml` loads `linux_amd64` and `windows.yml` loads `win_amd64`. Nothing automated loads
