@@ -446,8 +446,8 @@ pub struct RebuildStats {
 /// Replaces the database at `db_path` with the one `build` makes there, destroying nothing
 /// (issue #1088): the database file and all of lbug's companion files are first moved into a
 /// set-aside directory, so none of them can affect the new database. If `build` fails, whatever it
-/// created is removed and the old files are moved back; the error says where they are. After a
-/// success they stay set aside.
+/// created is removed and the old files are moved back; the error says where they are. A panic in
+/// `build` is such a failure too. After a success they stay set aside.
 ///
 /// No `Db` for `db_path` may be open in this process, and `build` must not leave one open when it
 /// fails: a `Db` checkpoints by path as it drops, so it has to be gone before the old files return.
@@ -464,7 +464,17 @@ pub fn replace_database<T>(
         report_files_moved(sink, &aside.describe());
     }
 
-    build().map_err(|cause| {
+    // A panic must not skip the restore. Unwinding has already dropped whatever `build` held.
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)).unwrap_or_else(|p| {
+        let what = p
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown cause".to_string());
+        Err(Error::Ipc(format!("the replacement panicked: {what}")))
+    });
+
+    built.map_err(|cause| {
         let restored = match &aside {
             Some(aside) => aside.restore(db_path),
             // There was nothing here before, so everything here now is from this attempt.
@@ -619,7 +629,8 @@ fn persist_positions(
 /// 1. Reopen at the last checkpoint with [`reopen_at_checkpoint`].
 ///    On failure, or when the database file is missing → [`rebuild_database`]. A file that could
 ///    not be moved, or a database held by another process, ends the sequence with an error.
-/// 2. Derive episode-cursor (`from_seq`) from the last episode in the DB.
+/// 2. Derive `from_seq` with [`derive_resume_cursor`]: just past the position the database
+///    records, else from its last episode. A position from another WAL generation replays nothing.
 /// 3. Drop FTS indexes, replay WAL mutations at `seq >= from_seq`, rebuild indexes.
 /// 4. Return recovered `Db` with report.
 ///
@@ -978,6 +989,33 @@ mod tests {
         // A recorded generation that can no longer be read is unknown (ADR-0414).
         std::fs::remove_file(&generation_file).unwrap();
         assert_eq!(resume(), (8, CursorReason::GenerationMismatch));
+    }
+
+    // FR-006: a panic part-way through a replacement is a failure like any other.
+    #[test]
+    fn a_panic_while_replacing_the_database_puts_the_old_files_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("t.db").to_str().unwrap().to_string();
+        std::fs::write(&db_path, "old database").unwrap();
+        std::fs::write(format!("{db_path}.wal"), "old log").unwrap();
+        let sink: Arc<dyn TelemetrySink> = Arc::new(crate::telemetry::NoopSink);
+
+        let result: Result<(), Error> = replace_database(&db_path, &sink, || {
+            std::fs::write(&db_path, "partial")?;
+            std::fs::write(format!("{db_path}.shadow"), "partial")?;
+            panic!("replay blew up");
+        });
+
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("replay blew up"), "{message}");
+        assert!(message.contains("put back"), "{message}");
+        assert_eq!(std::fs::read_to_string(&db_path).unwrap(), "old database");
+        assert_eq!(
+            std::fs::read_to_string(format!("{db_path}.wal")).unwrap(),
+            "old log"
+        );
+        assert!(!Path::new(&format!("{db_path}.shadow")).exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     // Issue #1087 with #1088: a log that could not be prepared ends the recovery, and what the

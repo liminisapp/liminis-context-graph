@@ -7911,7 +7911,8 @@ async fn reopen_released_database(state: &Arc<AppState>, indices_were_built: boo
     }
 }
 
-/// Single-call full recovery: checkpoint-drop → episode-cursor → resume-replay → reindex.
+/// Single-call full recovery: checkpoint-drop → resume cursor (`derive_resume_cursor`) →
+/// resume-replay → reindex.
 /// Idempotent: if the engine is already healthy, returns a no-op response (FR-007).
 /// Exempt from the degraded-mode guard so it can be called when DB is None.
 async fn handle_knowledge_recover_full(
