@@ -229,6 +229,7 @@ Numbers are project-local and immutable once assigned. See [ADR-0001](0001-recor
 | [1042](1042-opt-in-loopback-tcp-listener-token-auth.md) | Opt-in Loopback TCP Listener with Token Authentication | 2026-12-07 |
 | [1054](1054-passage-search-excludes-superseded-by-default.md) | Passage Search Excludes Superseded Episodes by Default | 2026-12-08 |
 | [1055](1055-document-mode-adopts-docless-chunk-rows.md) | Document Mode Adopts Doc-less Chunk-Mode Episodes by Source Identity | 2026-12-08 |
+| [1080](1080-refuse-non-ascii-database-paths-on-windows.md) | Refuse a Non-ASCII Database Path on Windows | 2026-12-30 |
 
 ## Historical numbering
 

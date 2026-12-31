@@ -335,6 +335,38 @@ before the socket, also before the database opens, so an authenticated TCP clien
 `health_check` and the recovery methods while the service is degraded, and its requests also queue
 until startup work has finished. Poll `health_check` over TCP the same way.
 
+## Windows: non-ASCII database paths are refused
+
+On Windows, lcg refuses to open a database whose absolute path contains any non-ASCII character,
+for example `C:\Users\José\…` or a folder named `データ`. The service exits at startup, before it
+creates, moves or deletes anything, and does not enter degraded mode. The log line is:
+
+```text
+liminis-context-graph: FATAL unsupported database path C:\Users\José\project\.lcg\db\liminis.db: it contains non-ASCII characters, which lbug cannot handle on Windows (checkpoints fail and the database may not reopen). Use a workspace or database path with only ASCII characters. See https://github.com/LadybugDB/ladybug/issues/1553
+```
+
+The cause is an open bug in LadybugDB,
+[LadybugDB/ladybug#1553](https://github.com/LadybugDB/ladybug/issues/1553): the database opens and
+accepts writes, then the checkpoint fails, the database refuses further writes and it may not
+reopen. Every non-ASCII character is refused, including those in your system's code page. macOS and
+Linux are not affected ([ADR-1080](adr/1080-refuse-non-ascii-database-paths-on-windows.md)).
+
+**Troubleshooting.** The message names the path that was refused.
+
+- **Move the workspace to a folder whose whole path is ASCII.** The database is judged after it is
+  made absolute, so the default relative path `.lcg/db/liminis.db` is refused when the working
+  directory is non-ASCII.
+- **Or keep the workspace and move only the database:** set `LCG_DB_PATH` to an absolute ASCII
+  path. If a database already exists, stop the service and move every file whose name starts with
+  the database file name (`liminis.db`, `liminis.db.wal` and any others) together. If you move the
+  whole workspace, the WAL directory (`.lcg/wal`, or `LCG_WAL_DIR`) goes with it.
+- **A legacy `.graphiti/` workspace must be moved.** `LCG_DB_PATH` does not help while its migration
+  is pending, because migration validates the database at `.lcg/db/liminis.db` under the working
+  directory.
+- **`lcg-eval graph-integrity`** opens a copy of the database in the temporary folder, which is
+  under your user profile by default. If your user name is non-ASCII, set `TMP` to an ASCII folder
+  (it takes precedence over `TEMP`).
+
 ## Loopback TCP listener: threat model
 
 `--listen-tcp` (issue #1042, [ADR-1042](adr/1042-opt-in-loopback-tcp-listener-token-auth.md))

@@ -81,7 +81,7 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
 | #1375 a connection stays usable after a refused BEGIN | **Noted, no change.** | Neutral to positive. |
 | #1507, #1516, #1520 COPY commit gating, BEGIN lock order, torn WAL tail reads | **Adapted.** | A damaged record body can surface as `Corrupted WAL record: …`, which the recoverability check did not match; it does now. `test_degraded_mode_from_corrupt_wal` builds a real WAL and damages it rather than writing junk. |
 | A stale pre-0.21 FTS index entry is reported as `Detected a stale string primary-key hash index entry (issue #1092) …` instead of `FTS index '<idx>' is inconsistent` | **Adapted.** | `is_fts_inconsistent_error` matches both, so the ADR-0649 backstop still rebuilds the FTS indexes and retries. The wording is unchanged in 0.24.1, and `fts_lbug020_migration` passes against the real engine. |
-| #1496, #1534 Windows path-separator normalisation; relative paths resolved via UTF-8 | **Partly covered. Non-ASCII database paths are a known Windows limitation** (see Consequences). | Windows CI opens databases under ASCII paths, one with a space. It does not cover non-ASCII paths: checkpoint cleanup fails on them (LadybugDB/ladybug#1553, open, still in 0.24.1), and that test is ignored on Windows. |
+| #1496, #1534 Windows path-separator normalisation; relative paths resolved via UTF-8 | **Partly covered. Non-ASCII database paths are a known Windows limitation** (see Consequences). | Windows CI opens databases under ASCII paths, one with a space. It does not cover non-ASCII paths: checkpoint cleanup fails on them (LadybugDB/ladybug#1553, open, still in 0.24.1), and that test is ignored on Windows. lcg now refuses such paths on Windows ([ADR-1080](1080-refuse-non-ascii-database-paths-on-windows.md)). |
 | #1378, #1379, #1380, #1513 checkpoint-crash recovery and primary-key fixes | **Noted only.** | Not used by lcg directly. |
 | C API / `lbug_cli` changes | **Not applicable.** | lcg uses the Rust crate only. |
 
@@ -152,8 +152,9 @@ This also **closes a risk the 0.23.0 version of this ADR recorded**: 0.23.0 disc
   `.string()`, which uses the ANSI code page. In Windows CI (run 52846364917) an explicit
   `CHECKPOINT` failed with `Checkpoint cleanup failed; the database refuses further writes until
   restart … No mapping for the Unicode character exists in the target multi-byte code page`. The
-  upstream report says the next open can fail too. lcg adds no workaround or startup check; that is
-  a separate decision. For context, 0.21.2 does not include LadybugDB/ladybug#1144, whose author
+  upstream report says the next open can fail too. That decision was taken in
+  [ADR-1080](1080-refuse-non-ascii-database-paths-on-windows.md) (#1080): lcg now refuses to open a
+  database at a non-ASCII path on Windows. For context, 0.21.2 does not include LadybugDB/ladybug#1144, whose author
   reports that creating a database under a non-ASCII Windows path always failed before it; lcg has
   not tested that. `non_ascii_database_path_survives_checkpoint_and_reopen` runs on macOS and Linux
   and is ignored on Windows until upstream fixes it.

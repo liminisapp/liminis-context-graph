@@ -37,4 +37,5 @@
   path contains non-ASCII characters (a user or workspace folder name, for example), checkpoint
   cleanup can fail with `No mapping for the Unicode character exists in the target multi-byte code
   page`, and the database then refuses further writes until restart. The upstream report says
-  reopening can fail too. The bug is open upstream. macOS and Linux are not affected.
+  reopening can fail too. The bug is open upstream, so lcg now refuses to open a database at such a
+  path on Windows (#1080). macOS and Linux are not affected.
