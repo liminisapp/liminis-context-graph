@@ -3,6 +3,9 @@
 #
 # Covers the retry contract (SC-001), the fail-fast-naming-the-URL contract (SC-004), the cache
 # hit path (SC-002), and the key shape that must match lbug's build.rs prebuilt_cache_key().
+# For the Windows .zip it also covers both extractors (#1083): `unzip`, and Windows' bsdtar with
+# unzip hidden. Off Windows bsdtar is a stand-in that checks how it is called; only a Windows run
+# proves the real one. No zip case is ever skipped.
 #
 # Run: scripts/test-fetch-lbug-prebuilt.sh
 # Portable to Linux, macOS (Bash 3.2) and Git Bash on Windows (#1083).
@@ -47,7 +50,7 @@ printf '# LBUG_VERSION = "9.9.9" in a comment must be ignored\n[env]\nLBUG_VERSI
 
 export LBUG_FETCH_CONFIG="$cfg"
 export LBUG_FETCH_BACKOFF_BASE=0
-unset GITHUB_ENV LBUG_FETCH_URL_OVERRIDE LBUG_FETCH_ATTEMPTS
+unset GITHUB_ENV LBUG_FETCH_URL_OVERRIDE LBUG_FETCH_ATTEMPTS LBUG_FETCH_UNZIP
 
 # run <triple> <cache> — leaves stdout+stderr in $tmp/out, status in $rc.
 run() {
@@ -77,16 +80,114 @@ if [ $rc -eq 0 ] && [ -s "$tmp/c2b/version-1.2.3-linux-aarch64-compat/lib/liblbu
   ok 'linux aarch64: key carries the -compat suffix'
 else bad "linux aarch64 fetch (rc=$rc): $(cat "$tmp/out")"; fi
 
-if command -v zip >/dev/null 2>&1; then
-  (cd "$tmp/src" && zip -q "$tmp/good.zip" lbug.lib lbug.h lbug.hpp)
-  rm -rf "$tmp/c2c"
-  LBUG_FETCH_URL_OVERRIDE="$url_base/good.zip" run x86_64-pc-windows-msvc "$tmp/c2c"
-  if [ $rc -eq 0 ] && [ -s "$tmp/c2c/version-1.2.3-windows-x86_64/lib/lbug.lib" ]; then
-    ok 'windows: zip extracted, lbug.lib expected, no variant suffix'
-  else bad "windows fetch (rc=$rc): $(cat "$tmp/out")"; fi
-else
-  echo "  skip  windows zip case (no zip binary)"
+# Synthetic zip. Windows usually has no `zip`, so build it with the built-in bsdtar there.
+wintar="${SYSTEMROOT:-}/System32/tar.exe"
+build_zip() { # <out>
+  if command -v zip >/dev/null 2>&1; then
+    (cd "$tmp/src" && zip -q "$1" lbug.lib lbug.h lbug.hpp)
+  elif [ $windows -eq 1 ] && [ -x "$wintar" ]; then
+    "$wintar" -a -cf "$(cygpath -w "$1")" -C "$(cygpath -w "$tmp/src")" lbug.lib lbug.h lbug.hpp
+  else
+    return 1
+  fi
+}
+build_zip "$tmp/good.zip" || bad "cannot build good.zip (need zip, or Windows' System32/tar.exe)"
+printf 'not a zip' >"$tmp/garbage.zip"
+mkdir "$tmp/empty-root"
+
+# Off Windows, stand in for cygpath and $SYSTEMROOT/System32/tar.exe. The fake tar insists on the
+# WIN: prefix, which only a `cygpath -w` conversion adds, and logs its arguments.
+if [ $windows -eq 0 ]; then
+  mkdir -p "$tmp/fake/bin" "$tmp/fake/root/System32"
+  cat >"$tmp/fake/bin/cygpath" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  -w) printf 'WIN:%s\n' "$2" ;;
+  -m) printf '%s\n' "$2" ;;
+  *) exit 1 ;;
+esac
+EOS
+  cat >"$tmp/fake/root/System32/tar.exe" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_TAR_LOG"
+[ "$1" = -xf ] && [ "$3" = -C ] || exit 2
+case "$2" in WIN:*) ;; *) exit 2 ;; esac
+case "$4" in WIN:*) ;; *) exit 2 ;; esac
+exec unzip -q -o "${2#WIN:}" -d "${4#WIN:}"
+EOS
+  chmod +x "$tmp/fake/bin/cygpath" "$tmp/fake/root/System32/tar.exe"
 fi
+
+# run_nounzip <triple> <cache> — like run, with unzip hidden so the fallback extractor is used.
+run_nounzip() {
+  if [ $windows -eq 1 ]; then
+    LBUG_FETCH_UNZIP=no-such-unzip run "$@"
+  else
+    : >"$tmp/tar.log"
+    LBUG_FETCH_UNZIP=no-such-unzip SYSTEMROOT="$tmp/fake/root" FAKE_TAR_LOG="$tmp/tar.log" \
+      PATH="$tmp/fake/bin:$PATH" run "$@"
+  fi
+}
+
+# run_noextractor <triple> <cache> — neither unzip nor the Windows fallback.
+run_noextractor() {
+  LBUG_FETCH_UNZIP=no-such-unzip SYSTEMROOT="$tmp/empty-root" run "$@"
+}
+
+if command -v unzip >/dev/null 2>&1; then default_extractor="with unzip"; else default_extractor="System32/tar.exe"; fi
+rm -rf "$tmp/c2c"
+LBUG_FETCH_URL_OVERRIDE="$url_base/good.zip" run x86_64-pc-windows-msvc "$tmp/c2c"
+if [ $rc -eq 0 ] && [ -s "$tmp/c2c/version-1.2.3-windows-x86_64/lib/lbug.lib" ] \
+   && grep -qF "$default_extractor" "$tmp/out"; then
+  ok 'windows: zip extracted, lbug.lib expected, no variant suffix'
+else bad "windows fetch (rc=$rc): $(cat "$tmp/out")"; fi
+
+echo "zip without unzip (#1083):"
+# The extraction paths come from TMPDIR, which macOS `mktemp -d` ignores: there only the cache dir
+# has spaces. Linux and Git Bash honour it.
+mkdir "$tmp/tmp dir"
+TMPDIR="$tmp/tmp dir" LBUG_FETCH_URL_OVERRIDE="$url_base/good.zip" \
+  run_nounzip x86_64-pc-windows-msvc "$tmp/cache dir"
+lib="$tmp/cache dir/version-1.2.3-windows-x86_64/lib"
+used="$(sed -n 's/^.* extracting [^ ]* with //p' "$tmp/out" | tail -n1)"
+stand_in=""
+logged=1
+if [ $windows -eq 0 ]; then
+  stand_in=" (stand-in)"
+  [ -s "$tmp/tar.log" ] || logged=0
+fi
+if [ $rc -eq 0 ] && [ -s "$lib/lbug.lib" ] && [ -s "$lib/lbug.h" ] && [ -s "$lib/lbug.hpp" ] \
+   && grep -qF 'System32/tar.exe' "$tmp/out" && [ $logged -eq 1 ]; then
+  ok "no unzip, paths with spaces: extracted with $used$stand_in"
+else bad "no unzip (rc=$rc): $(cat "$tmp/out")"; fi
+
+rm -rf "$tmp/c10"
+LBUG_FETCH_URL_OVERRIDE="$url_base/garbage.zip $url_base/good.zip" run_nounzip x86_64-pc-windows-msvc "$tmp/c10"
+if [ $rc -eq 0 ] && [ -s "$tmp/c10/version-1.2.3-windows-x86_64/lib/lbug.lib" ] \
+   && grep -q 'attempt 2/5' "$tmp/out" && grep -qF 'System32/tar.exe' "$tmp/out"; then
+  ok 'no unzip: corrupt zip on attempt 1 is retried'
+else bad "no unzip, retry (rc=$rc): $(cat "$tmp/out")"; fi
+
+rm -rf "$tmp/c11"
+LBUG_FETCH_URL_OVERRIDE="$url_base/garbage.zip" LBUG_FETCH_ATTEMPTS=2 run_nounzip x86_64-pc-windows-msvc "$tmp/c11"
+if [ $rc -ne 0 ] && grep -qF "could not fetch $url_base/garbage.zip after 2 attempts" "$tmp/out" \
+   && grep -qF 'System32/tar.exe' "$tmp/out" && [ ! -e "$tmp/c11/version-1.2.3-windows-x86_64/lib" ]; then
+  ok 'no unzip: every attempt corrupt, non-zero, leaves no partial lib dir'
+else bad "no unzip, all-fail (rc=$rc): $(cat "$tmp/out")"; fi
+
+echo "no extractor at all (#1083):"
+rm -rf "$tmp/c12"
+LBUG_FETCH_URL_OVERRIDE="$url_base/good.zip" run_noextractor x86_64-pc-windows-msvc "$tmp/c12"
+if [ $rc -ne 0 ] && grep -qF "neither unzip nor Windows' \$SYSTEMROOT/System32/tar.exe" "$tmp/out" \
+   && ! grep -q 'attempt ' "$tmp/out" && [ ! -e "$tmp/c12/version-1.2.3-windows-x86_64/lib" ]; then
+  ok 'dies before downloading, naming both extractors'
+else bad "no extractor (rc=$rc): $(cat "$tmp/out")"; fi
+
+LBUG_FETCH_URL_OVERRIDE="$url_base/does-not-exist.zip" LBUG_FETCH_ATTEMPTS=1 \
+  run_noextractor x86_64-pc-windows-msvc "$tmp/c10"
+if [ $rc -eq 0 ] && grep -q 'cache hit, no download' "$tmp/out"; then
+  ok 'complete cache entry needs no extractor'
+else bad "no extractor, cache hit (rc=$rc): $(cat "$tmp/out")"; fi
 
 echo "retry (SC-001):"
 rm -rf "$tmp/c3"
