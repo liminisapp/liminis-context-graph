@@ -38,8 +38,9 @@ could be built.
 - `knowledge_clear_all` is an explicit request to erase, and deletes the current database and its
   companion files. Set-aside files stay.
 
-The database file moves **first**. An interrupted rebuild then leaves "no database file, logs
-present", which startup recognises, instead of a database that silently opens without its log.
+The database file moves **first**. An interruption part-way through the move then leaves "no database
+file, logs present", which startup recognises, instead of a database that silently opens without its
+log. This covers only the move itself (see Consequences).
 
 ### 2. A frozen log without its shadow file is moved aside, and only that
 
@@ -96,7 +97,12 @@ appeared or vanished counts as a change.
 - Each rebuild or restore leaves a copy of the old database on disk until an operator deletes it.
   This costs disk space, which is preferred over any risk of losing the only copy. A rebuild needs
   room for both; if the disk fills, the rebuild fails and the old database is put back.
-- A rebuild killed part-way keeps every old file, but the next start may open the partial new
-  database. Detecting that is not part of this decision.
+- A rebuild killed part-way keeps every old file, but the next start may open an empty database (when
+  every file had been moved and the new one not yet created) or a partial one. Detecting that is not
+  part of this decision.
+- Nothing records that a catch-up is owed. If the process dies, or the replay or index build fails,
+  after a log was moved aside, the next start opens the database normally and does not replay. The
+  operator catches up with `knowledge_rebuild_from_wal` before the next write
+  (`docs/operations.md`, "Catching up by hand").
 - Windows needs the probe as much as Unix does. lbug opens its files with `FILE_SHARE_DELETE`, so a
   rename of a database another process has open succeeds there.

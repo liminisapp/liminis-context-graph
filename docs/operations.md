@@ -305,13 +305,21 @@ itself at startup: it moves **only** that frozen log to
 `liminis.db.wal.checkpoint.set-aside-<YYYYMMDD-HHMMSS>`, keeps and replays an active
 `liminis.db.wal`, opens the database, and runs the usual catch-up replay from the workspace WAL,
 starting just past the position the database records (so nothing it already holds is applied twice).
+It logs one line saying what it moved and where. `knowledge_recover_full` does the same for a
+degraded service. `knowledge_recover {"strategy": "drop_lbug_wal"}` moves and opens the same way but
+runs no catch-up. A frozen log in any other state still holds data the engine needs, and is left in
+place.
+
 If the workspace WAL has been reset since that position was recorded (another generation), the
 catch-up replays nothing from it and says so in the log; `knowledge_rebuild_from_wal` with
 `force_clear` rebuilds from the new stream. Check this before writing to the group: a write records
 the new generation, and the reset is no longer reported after it.
-It logs one line saying what it moved and where. `knowledge_recover {"strategy": "drop_lbug_wal"}` does
-the same for a degraded service. A frozen log in any other state still holds data the engine needs,
-and is left in place.
+
+**An interrupted or failed recovery is not resumed.** Nothing records that the catch-up is still owed.
+If the service is killed, or the replay or index build fails, after the log was moved (at startup: the
+log has the `moved …` line but no `startup self-recovery complete`), the next start opens the database normally
+and replays nothing from the workspace WAL. [Catch up by hand](#catching-up-by-hand) before anything
+writes.
 
 If the database file itself is missing while its logs remain (0.25.0's failed
 `rebuild_from_workspace_wal` can leave that), the service does not open an empty database: it sets
@@ -330,7 +338,10 @@ move it, beside the database, to a name that never overwrites an earlier one:
 | `liminis.db.set-aside-<ts>/` | the whole old database: `liminis.db` and its companion files, under their original names | a full rebuild (automatic or `rebuild_from_workspace_wal`), `restore_from_backup` |
 
 A full rebuild that fails part-way puts the old files back and says so in its error. Nothing is
-moved while another process has the database open.
+moved while another process has the database open. If the service is **killed** during a rebuild,
+nothing is put back, and the next start may open an empty or partial database: the old files are in
+the set-aside directory, and `knowledge_recover {"strategy": "rebuild_from_workspace_wal"}` builds the
+database again.
 
 **You may delete any of them** once the service is healthy and you have checked that your data is
 there; nothing reads them again. Until then they cost disk space, and a rebuild needs room for both
@@ -340,7 +351,25 @@ files, but not these.
 **To go back to a set-aside database**, stop the service, move the current `liminis.db` and every
 `liminis.db.*` companion file out of the way, then move the contents of the
 `liminis.db.set-aside-<ts>/` directory back into `db/` and start the service. A set-aside log
-belongs to the database it was moved from; do not put it back beside a newer one.
+belongs to the database it was moved from; do not put it back beside a newer one. The database you
+put back is older than the workspace WAL, and starting the service does not replay what it is
+missing: keep writers stopped and [catch up by hand](#catching-up-by-hand) first.
+
+### Catching up by hand
+
+A healthy start replays nothing from the workspace WAL, and neither do `drop_lbug_wal` and
+`restore_from_backup`. When the database is behind the log, do this **before anything writes to the
+graph**: a write records a later position, which skips the gap for good.
+
+1. Call `knowledge_status` and read each group's `applied_seq` and `max_seq`: `wal` for the default
+   group, `wal_groups.<group_id>` for the others.
+2. For each group whose `applied_seq` is above `0` and below its `max_seq`, call `knowledge_rebuild_from_wal
+   {"group_id": "<group_id>", "from_seq": <applied_seq + 1>}`. If the group's log has been reset since
+   the position was recorded, this purges the group and replays it from the start instead
+   ([reset detection](#wal-administration)).
+
+If a write has already happened, or `applied_seq` is `null` or `0`, rebuild the group in full with
+`{"from_seq": 0, "force_clear": true}`. This keeps only what the group's WAL still holds.
 
 **Readiness: a successful connect is not readiness.** Because the socket is bound before the
 database opens, a bare `connect()` to `.lcg/service.sock` can succeed while the service is still

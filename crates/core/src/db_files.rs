@@ -205,9 +205,10 @@ impl SetAside {
 /// directory. Returns `None` when there is nothing to move. If any move fails, the earlier ones
 /// are undone and nothing has changed.
 ///
-/// The database file moves first, so that an interruption leaves "no database plus leftovers",
-/// which [`has_leftovers_without_database`] recognises, rather than a database silently opened
-/// without its logs.
+/// The database file moves first, so that an interruption between moves leaves "no database plus
+/// leftovers", which [`has_leftovers_without_database`] recognises, rather than a database silently
+/// opened without its logs. It covers only the moves: once they are all done, nothing is left at
+/// `db_path` to show that a rebuild was under way.
 pub fn set_aside_database(db_path: &str) -> Result<Option<SetAside>, Error> {
     let db = PathBuf::from(db_path);
     let mut sources = Vec::new();
