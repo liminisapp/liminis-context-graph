@@ -25,6 +25,9 @@ name: Windows
 #   on them (LadybugDB/ladybug#1553), so that test is ignored here.
 #   Only this one filtered lcg-core test target runs, not the whole suite.
 #
+# A second job, fetch-lbug-selftest (issue #1083), runs the liblbug prefetch self-test on
+# windows-2022, the release runner's image, where Git Bash may have no `unzip`. It builds nothing.
+#
 # lcg-core's suite also passes on Windows (verified on a real machine for #581) but is not run
 # here yet: it roughly doubles the job time, and it has no Windows-specific code paths.
 
@@ -39,6 +42,8 @@ on:
       - "LBUG_EXTENSION_HASHES"
       - "scripts/stage-openssl-windows.sh"
       - "scripts/stage-lbug-extensions.sh"
+      - "scripts/fetch-lbug-prebuilt.sh"
+      - "scripts/test-fetch-lbug-prebuilt.sh"
       - ".github/workflows/windows.yml"
   push:
     branches: [main]
@@ -63,6 +68,19 @@ env:
   OPENSSL_DLL_TRIPLET: x64-windows
 
 jobs:
+  # Deliberately GitHub-hosted, matching the Windows release runner (release.yml): do not route it
+  # through WINDOWS_RUNNER, whose tools differ.
+  fetch-lbug-selftest:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: fetch-lbug-prebuilt self-test
+        run: bash scripts/test-fetch-lbug-prebuilt.sh
+
   windows:
     # WINDOWS_RUNNER (a repo variable) routes this job to the self-hosted Windows runner; unset it
     # to fall back to windows-latest. Pull requests from forks always run hosted: this repo is
