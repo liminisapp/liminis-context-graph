@@ -31,12 +31,24 @@ pub const COMPANION_SUFFIXES: &[&str] = &[
     ".pinned.tmp",
     ".tmp",
     ".lock",
+    // lbug_log_guard's copies of a log it rewrote (issue #1087). The next successful open removes
+    // any left at the database path, so they move, return and are erased with their database.
+    ".wal.lcg-orig",
+    ".wal.lcg-tmp",
+    ".wal.checkpoint.lcg-orig",
+    ".wal.checkpoint.lcg-tmp",
 ];
 
 /// The companions that can hold data. One of these without a database file means the database was
 /// removed or moved while there was still something beside it (FR-010). Lock and temporary files
 /// alone do not.
-const DATA_SUFFIXES: &[&str] = &[WAL_SUFFIX, FROZEN_LOG_SUFFIX, SHADOW_SUFFIX];
+const DATA_SUFFIXES: &[&str] = &[
+    WAL_SUFFIX,
+    FROZEN_LOG_SUFFIX,
+    SHADOW_SUFFIX,
+    ".wal.lcg-orig",
+    ".wal.checkpoint.lcg-orig",
+];
 
 /// `<db_path><suffix>`.
 pub fn companion(db_path: &str, suffix: &str) -> PathBuf {

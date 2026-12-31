@@ -28,7 +28,9 @@ could be built.
 - A whole database (full rebuild, `restore_from_backup`) moves into a new directory
   `<db>.set-aside-<ts>/`, keeping the file names: the database file, then every companion file
   (`.wal`, `.wal.checkpoint`, `.shadow`, `.checkpoint.intent.lock`, `.checkpoint.apply.lock`,
-  `.pinned.tmp`, `.tmp`, `.lock`). If the replacement cannot be opened, replayed and indexed, what
+  `.pinned.tmp`, `.tmp`, `.lock`, and the `.lcg-orig` / `.lcg-tmp` log copies of
+  [ADR-1087](1087-neutralise-old-extension-log-records.md), which the next successful open would
+  otherwise remove). If the replacement cannot be opened, replayed and indexed, what
   it created is removed and the old files are moved back.
 - A name is reserved (`create_new` / `create_dir`) before anything moves to it, so nothing is
   overwritten, and lcg never removes a set-aside file.
@@ -41,6 +43,10 @@ could be built.
 The database file moves **first**. An interruption part-way through the move then leaves "no database
 file, logs present", which startup recognises, instead of a database that silently opens without its
 log. This covers only the move itself (see Consequences).
+
+A log that could not be prepared for replay (`Error::LogPreparation`, ADR-1087) is not damage: lbug
+was never asked to open the database. Recovery stops there, puts back any log it had moved, and
+never goes on to a rebuild.
 
 ### 2. A frozen log without its shadow file is moved aside, and only that
 
@@ -59,7 +65,7 @@ lbug's frame layout and checksum into lcg, and drift with every engine bump. The
 ### 3. A missing database file is not an empty database
 
 `Db::open` creates a database that does not exist. If there is no database file but a `.wal`,
-`.wal.checkpoint` or `.shadow` is present (what 0.25.0's failed rebuild can leave), the service does
+`.wal.checkpoint`, `.shadow` or `.lcg-orig` log copy is present (what 0.25.0's failed rebuild can leave), the service does
 not open it: it sets the leftovers aside and rebuilds every group from the workspace WAL.
 
 ### 4. `knowledge_recover` closes its own database first

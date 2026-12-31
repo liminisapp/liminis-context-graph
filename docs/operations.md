@@ -335,7 +335,7 @@ move it, beside the database, to a name that never overwrites an earlier one:
 |---|---|---|
 | `liminis.db.wal.checkpoint.set-aside-<ts>` | the frozen log | startup recovery, `knowledge_recover_full`, `drop_lbug_wal` |
 | `liminis.db.wal.corrupt-<ts>` | a damaged active log | the same three |
-| `liminis.db.set-aside-<ts>/` | the whole old database: `liminis.db` and its companion files, under their original names | a full rebuild (automatic or `rebuild_from_workspace_wal`), `restore_from_backup` |
+| `liminis.db.set-aside-<ts>/` | the whole old database: `liminis.db` and its companion files (including any [`.lcg-orig` log copy](#upgrading-over-a-service-that-did-not-close-cleanly)), under their original names | a full rebuild (automatic or `rebuild_from_workspace_wal`), `restore_from_backup` |
 
 A full rebuild that fails part-way puts the old files back and says so in its error. Nothing is
 moved while another process has the database open. If the service is **killed** during a rebuild,

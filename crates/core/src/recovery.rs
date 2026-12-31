@@ -980,6 +980,49 @@ mod tests {
         assert_eq!(resume(), (8, CursorReason::GenerationMismatch));
     }
 
+    // Issue #1087 with #1088: a log that could not be prepared ends the recovery, and what the
+    // reopen had moved goes back.
+    #[test]
+    fn a_log_preparation_failure_aborts_and_puts_the_moved_log_back() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let original = dir.path().join("t.db.wal");
+        let current = dir.path().join("t.db.wal.corrupt-x");
+        std::fs::write(&current, "moved").unwrap();
+        let moved = [(original.clone(), current.clone())];
+
+        let cause = Error::LogPreparation("could not write".to_string());
+        assert!(matches!(
+            classify_open_failure(cause),
+            ReopenError::Abort(_)
+        ));
+        let cause = Error::LogPreparation("could not write".to_string());
+        assert!(matches!(
+            abort_reopen(&moved, cause),
+            ReopenError::Abort(Error::LogPreparation(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), "moved");
+        assert!(!current.exists());
+    }
+
+    #[test]
+    fn putting_a_log_back_never_overwrites_and_needs_a_preparation_failure() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let original = dir.path().join("t.db.wal");
+        let current = dir.path().join("t.db.wal.corrupt-x");
+        std::fs::write(&current, "moved").unwrap();
+        let moved = [(original.clone(), current.clone())];
+
+        // Another failure: the log stays set aside.
+        abort_reopen(&moved, Error::Ipc("held".to_string()));
+        assert!(!original.exists());
+
+        // Something else has since written the original path.
+        std::fs::write(&original, "newer").unwrap();
+        abort_reopen(&moved, Error::LogPreparation("could not write".to_string()));
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), "newer");
+        assert_eq!(std::fs::read_to_string(&current).unwrap(), "moved");
+    }
+
     // FR-012 (d): empty DB → from_seq = 0, CursorReason::NoEpisodes
     #[test]
     fn cursor_no_episodes() {
