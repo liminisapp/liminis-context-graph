@@ -1352,7 +1352,7 @@ dependencies = [
 name = "lcg-service"
 version = "0.26.0"
 dependencies = [
- "getrandom 0.3.4",
+ "getrandom 0.4.2",
  "jsonschema",
  "lbug",
  "lcg-core",
