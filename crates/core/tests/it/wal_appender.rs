@@ -127,10 +127,7 @@ fn test_seq_resumes_from_existing_wal() {
     let all_files = jsonl_files(dir.path());
     let new_file = all_files
         .iter()
-        .find(|f| {
-            f.file_name().unwrap().to_str().unwrap().starts_with("2026")
-                && !f.file_name().unwrap().to_str().unwrap().contains("aabbcc")
-        })
+        .find(|f| !f.file_name().unwrap().to_str().unwrap().contains("aabbcc"))
         .expect("new WAL file should exist");
 
     let content = fs::read_to_string(new_file).unwrap();
