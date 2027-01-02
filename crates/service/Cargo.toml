@@ -32,7 +32,7 @@ getrandom = "0.3"
 # Named-pipe transport (src/transport.rs, #581): owner-only pipe DACL. Same major as tokio's own
 # windows-sys, so no second copy is compiled.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

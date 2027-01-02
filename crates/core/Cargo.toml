@@ -41,7 +41,7 @@ regex-automata = { version = "0.4", features = ["dfa-search", "nfa", "perf"] }
 # beside them (see lbug_extension_home::expose_extension_dependencies). Same major as tokio's own
 # windows-sys, so no second copy is compiled.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
