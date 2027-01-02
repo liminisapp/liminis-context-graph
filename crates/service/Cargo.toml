@@ -27,7 +27,7 @@ sha2 = { workspace = true }
 libc = "0.2"
 signal-hook-registry = "1"
 # Token generation for the loopback TCP listener (#1042). Already in the lockfile transitively.
-getrandom = "0.3"
+getrandom = "0.4"
 
 # Named-pipe transport (src/transport.rs, #581): owner-only pipe DACL. Same major as tokio's own
 # windows-sys, so no second copy is compiled.
